@@ -1,38 +1,38 @@
-//! GitHub Copilot chat through OpenCode, on the GitHub account signed in there. Text only: the
-//! OpenCode config turns every tool off, and each turn starts only after OpenCode confirms it.
+//! Text chat through OpenCode. Only Copilot requires a GitHub subscription.
 use super::{EventTx, ModelOption, ProviderEvent, StderrTail};
+use crate::db::{Cloud, Provider};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 
-const PROVIDER: &str = "github-copilot";
+pub const COPILOT: &str = "github-copilot";
 const PROMPT: &str = "You are a familiar in Grimoire, a Mac app, chatting with the person who set you up. \
     You have no tools: you can't read files, run commands, or browse. Reply in plain text or Markdown.";
 pub const NOT_SIGNED_IN: &str = "Sign in to GitHub Copilot in Models & plans, then try again.";
-const NOT_INSTALLED: &str = "Install OpenCode from opencode.ai and sign in to GitHub Copilot, then try again.";
+const NOT_INSTALLED: &str = "Install OpenCode from opencode.ai, then try again.";
 const TOOLS_UNCONFIRMED: &str =
     "OpenCode didn't confirm that its tools are off, so Grimoire didn't send the message. Update OpenCode, then try again.";
-const TOOL_REFUSED: &str = "GitHub Copilot tried to use a tool, so Grimoire stopped the reply.";
+const TOOL_REFUSED: &str = "OpenCode tried to use a tool, so Grimoire stopped the reply.";
 
-/// What OpenCode keeps from Grimoire's environment. API keys and tokens never reach it, so a turn
-/// can only use the Copilot sign-in, never a key that bills separately.
-const KEPT_VARS: &[&str] = &[
+/// Use credentials saved in OpenCode, never API keys inherited from Grimoire.
+pub(super) const KEPT_VARS: &[&str] = &[
     "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE",
     "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME",
     "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "ALL_PROXY", "https_proxy", "http_proxy", "no_proxy", "all_proxy",
     "SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS",
 ];
 
-/// Only Copilot loads, nothing runs on its own (titles, summaries, compaction, updates, sharing),
+/// Nothing runs on its own (titles, summaries, compaction, updates, sharing),
 /// and every tool is off, for all agents and again for the one Grimoire runs.
-pub fn config() -> String {
+fn config(providers: &[&str]) -> String {
     let tools = json!({"*": false});
     let permission = json!({"*": "deny"});
     json!({
-        "enabled_providers": [PROVIDER],
+        "enabled_providers": providers,
         "share": "disabled",
         "autoupdate": false,
         "snapshot": false,
@@ -60,7 +60,7 @@ fn workdir() -> Result<PathBuf, String> {
     Ok(dir)
 }
 
-fn opencode(args: &[&str]) -> Result<Command, String> {
+fn opencode(providers: &[&str], args: &[&str]) -> Result<Command, String> {
     let home = std::env::var("HOME").unwrap_or_default();
     let mut cmd = Command::new("opencode");
     cmd.env_clear();
@@ -71,7 +71,7 @@ fn opencode(args: &[&str]) -> Result<Command, String> {
     }
     // The OpenCode installer puts it in ~/.opencode/bin and adds that to .zshrc only.
     cmd.env("PATH", format!("{}:{home}/.opencode/bin", super::cli_path()))
-        .env("OPENCODE_CONFIG_CONTENT", config())
+        .env("OPENCODE_CONFIG_CONTENT", config(providers))
         // Grimoire keeps the chat, so OpenCode saves no sessions.
         .env("OPENCODE_DB", ":memory:")
         .env("OPENCODE_DISABLE_CLAUDE_CODE", "1")
@@ -101,19 +101,37 @@ pub struct Output {
     pub text: String,
 }
 
+// OpenCode 1.18 can truncate model and agent details to a pipe. Unlink the file before it gets any data.
+fn output_file() -> std::io::Result<std::fs::File> {
+    let path = std::env::temp_dir().join(format!("grimoire-models-{}", uuid::Uuid::new_v4()));
+    let file = std::fs::File::create_new(&path)?;
+    std::fs::remove_file(path)?;
+    Ok(file)
+}
+
 /// Runs a short OpenCode command that sends nothing to a model.
-pub async fn output(args: &[&str]) -> Result<Output, String> {
-    let run = opencode(args)?.output();
+pub async fn output(providers: &[&str], args: &[&str]) -> Result<Output, String> {
+    use std::io::{Read, Seek};
+    let mut file = output_file().map_err(|e| e.to_string())?;
+    let run = opencode(providers, args)?
+        .stdout(file.try_clone().map_err(|e| e.to_string())?)
+        .spawn()
+        .map_err(spawn_error)?
+        .wait_with_output();
     let out = tokio::time::timeout(Duration::from_secs(20), run)
         .await
         .map_err(|_| "OpenCode didn't answer in time. Try again.".to_string())?
         .map_err(spawn_error)?;
-    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    let mut stdout = String::new();
+    file.rewind().and_then(|()| file.read_to_string(&mut stdout)).map_err(|e| e.to_string())?;
     let text = format!("{stdout}{}", String::from_utf8_lossy(&out.stderr)).trim().to_string();
     Ok(Output { ok: out.status.success(), stdout, text })
 }
 
-fn explain(text: &str) -> String {
+fn explain(provider: &str, text: &str) -> String {
+    if provider != COPILOT {
+        return "OpenCode couldn't complete the request. Check your provider and model in Models & plans.".into();
+    }
     if text.contains("Provider not found") || text.contains("No providers found") {
         return NOT_SIGNED_IN.into();
     }
@@ -148,7 +166,7 @@ fn parse_models(text: &str) -> Vec<ModelOption> {
 }
 
 pub async fn signed_in() -> Result<Option<bool>, String> {
-    let out = output(&["auth", "list"]).await?;
+    let out = output(&[COPILOT], &["auth", "list"]).await?;
     Ok(if out.ok { crate::status::parse_opencode_auth(&out.text) } else { None })
 }
 
@@ -160,13 +178,68 @@ async fn require_subscription() -> Result<(), String> {
     }
 }
 
-pub async fn models() -> Result<Vec<ModelOption>, String> {
+pub async fn copilot_models() -> Result<Vec<ModelOption>, String> {
     require_subscription().await?;
-    let out = output(&["models", PROVIDER]).await?;
+    let out = output(&[COPILOT], &["models", COPILOT]).await?;
     if !out.ok {
-        return Err(explain(&out.text));
+        return Err(explain(COPILOT, &out.text));
     }
     Ok(parse_models(&out.stdout))
+}
+
+// OpenRouter and Groq use namespaced ids such as vendor/model:free.
+pub fn cloud_id(id: &str) -> bool {
+    id.len() <= 256 && id.split('/').all(|part| {
+        !matches!(part, "" | "." | "..")
+            && part.chars().all(|c| c.is_ascii_alphanumeric() || ".-_:~".contains(c))
+            && !part.split(['-', '.', '_', ':']).any(|s| s.eq_ignore_ascii_case("auto"))
+    })
+}
+
+// Each verbose entry is a provider/model line followed by one JSON object.
+fn parse_catalog(mut text: &str, providers: &[&str]) -> Result<HashMap<String, Vec<ModelOption>>, String> {
+    let mut catalog = HashMap::<String, Vec<ModelOption>>::new();
+    let invalid = "Couldn't read OpenCode's model list. Update OpenCode and refresh.";
+    while !text.trim().is_empty() {
+        let (header, rest) = text.trim_start().split_once('\n').ok_or(invalid)?;
+        let mut stream = serde_json::Deserializer::from_str(rest).into_iter::<Value>();
+        let model = stream.next().and_then(Result::ok).ok_or(invalid)?;
+        text = &rest[stream.byte_offset()..];
+        let (provider, id) = header.trim().split_once('/').ok_or(invalid)?;
+        let caps = &model["capabilities"];
+        if !providers.contains(&provider) || !cloud_id(id) || model["providerID"] != provider || model["id"] != id
+            || caps["input"]["text"] != true || caps["output"]["text"] != true {
+            continue;
+        }
+        let name = model["name"].as_str().unwrap_or(id);
+        catalog.entry(provider.to_string()).or_default().push(ModelOption {
+            id: id.into(),
+            name: name.into(),
+            description: if name == id { String::new() } else { id.into() },
+            efforts: vec![],
+            default_effort: None,
+            is_default: false,
+        });
+    }
+    Ok(catalog)
+}
+
+async fn catalog(providers: &[&str]) -> Result<HashMap<String, Vec<ModelOption>>, String> {
+    let out = output(providers, &["models", "--verbose"]).await?;
+    if !out.ok {
+        return Err("Couldn't list OpenCode models. Check Models & plans.".into());
+    }
+    parse_catalog(&out.stdout, providers)
+}
+
+pub async fn models(service: Cloud) -> Result<Vec<ModelOption>, String> {
+    Ok(catalog(&[service.id()]).await?.remove(service.id()).unwrap_or_default())
+}
+
+#[tauri::command]
+pub async fn opencode_model_counts() -> Result<HashMap<String, usize>, String> {
+    let all = catalog(&Cloud::ALL.map(Cloud::id)).await?;
+    Ok(all.into_iter().map(|(id, models)| (id, models.len())).collect())
 }
 
 /// Whether OpenCode's resolved agent has every tool off and denies every permission. After the
@@ -182,7 +255,7 @@ pub fn tools_off(text: &str) -> bool {
 }
 
 /// One message with the memory, the earlier turns, and the new prompt, since each turn is a new OpenCode session.
-fn transcript(messages: &[Value]) -> String {
+pub(super) fn transcript(messages: &[Value]) -> String {
     let text = |m: &Value| m["content"].as_str().unwrap_or_default().to_string();
     let Some((last, earlier)) = messages.split_last() else { return String::new() };
     let mut parts = vec![];
@@ -204,7 +277,17 @@ fn transcript(messages: &[Value]) -> String {
     parts.join("\n\n---\n\n")
 }
 
-fn error_text(error: &Value) -> String {
+fn error_text(provider: &str, error: &Value) -> String {
+    if provider != COPILOT {
+        // Provider messages can include request details. Report the cause without echoing them.
+        return match error["data"]["statusCode"].as_u64() {
+            Some(401 | 403) => "The provider denied access. Check your account and model in Models & plans.".into(),
+            Some(402) => "The provider requires payment. Check your credits or billing settings.".into(),
+            Some(429) => "The provider's usage limit was reached. Check your quota or try again later.".into(),
+            Some(500..=599) => "The provider is unavailable. Try again later.".into(),
+            _ => explain(provider, ""),
+        };
+    }
     let message = error["data"]["message"].as_str().or(error["name"].as_str()).unwrap_or("unknown error");
     if message.starts_with("Unexpected server error") {
         return "GitHub Copilot couldn't reply. Check that this model is on your Copilot plan, or choose another.".into();
@@ -213,7 +296,7 @@ fn error_text(error: &Value) -> String {
 }
 
 /// Reads OpenCode's JSON events. Ok(true) when a reply came, and no tool call or error.
-async fn read_events(stream: impl tokio::io::AsyncBufRead + Unpin, tx: &EventTx) -> Result<bool, String> {
+async fn read_events(provider: &str, stream: impl tokio::io::AsyncBufRead + Unpin, tx: &EventTx) -> Result<bool, String> {
     let mut lines = stream.lines();
     let mut answered = false;
     let (mut input, mut output) = (0, 0);
@@ -238,28 +321,41 @@ async fn read_events(stream: impl tokio::io::AsyncBufRead + Unpin, tx: &EventTx)
                 output += count(&tokens["output"]) + count(&tokens["reasoning"]);
                 let _ = tx.send(ProviderEvent::Usage { input, output });
             }
-            Some("error") => return Err(error_text(&event["error"])),
+            Some("error") => return Err(error_text(provider, &event["error"])),
             _ => {}
         }
     }
     Ok(answered)
 }
 
-pub async fn reply(model: &str, messages: Vec<Value>, tx: &EventTx) -> Result<(), String> {
-    if !model_id(model) {
-        return Err("Choose a GitHub Copilot model.".into());
-    }
-    let (subscription, result) = tokio::join!(require_subscription(), output(&["debug", "agent", "grimoire"]));
-    subscription?;
+pub async fn reply(source: &Provider, model: &str, messages: Vec<Value>, tx: &EventTx) -> Result<(), String> {
+    let provider = match source {
+        Provider::Copilot if model_id(model) => COPILOT,
+        Provider::Cloud(service) if cloud_id(model) => service.id(),
+        _ => return Err("Choose an OpenCode chat model.".into()),
+    };
+    let verify = async {
+        if let Provider::Cloud(service) = source {
+            if !models(*service).await?.iter().any(|m| m.id == model) {
+                return Err("OpenCode no longer lists this model. Check Models & plans or choose another model.".into());
+            }
+            Ok(())
+        } else {
+            require_subscription().await
+        }
+    };
+    let enabled = [provider];
+    let (available, result) = tokio::join!(verify, output(&enabled, &["debug", "agent", "grimoire"]));
+    available?;
     let check = result?;
     if !check.ok {
-        return Err(explain(&check.text));
+        return Err(explain(provider, &check.text));
     }
     if !tools_off(&check.stdout) {
         return Err(TOOLS_UNCONFIRMED.into());
     }
-    let target = format!("{PROVIDER}/{model}");
-    let mut child = opencode(&["run", "--format", "json", "--agent", "grimoire", "--title", "Grimoire", "--model", &target])?
+    let target = format!("{provider}/{model}");
+    let mut child = opencode(&[provider], &["run", "--format", "json", "--agent", "grimoire", "--title", "Grimoire", "--model", &target])?
         .stdin(Stdio::piped())
         .spawn()
         .map_err(spawn_error)?;
@@ -273,13 +369,13 @@ pub async fn reply(model: &str, messages: Vec<Value>, tx: &EventTx) -> Result<()
     }
     let _ = tx.send(ProviderEvent::Model(model.into()));
     let stdout = child.stdout.take().ok_or("OpenCode has no output.")?;
-    let answered = read_events(BufReader::new(stdout), tx).await?;
+    let answered = read_events(provider, BufReader::new(stdout), tx).await?;
     let status = child.wait().await.map_err(|e| e.to_string())?;
     if !status.success() {
-        return Err(explain(&stderr.final_text().await));
+        return Err(explain(provider, &stderr.final_text().await));
     }
     if !answered {
-        return Err("GitHub Copilot didn't finish the reply. Try again.".into());
+        return Err("OpenCode didn't finish the reply. Try again.".into());
     }
     Ok(())
 }
@@ -287,6 +383,27 @@ pub async fn reply(model: &str, messages: Vec<Value>, tx: &EventTx) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lists_only_text_models_for_the_selected_provider() {
+        let entry = |provider: &str, id: &str, text: bool| {
+            let data = json!({"providerID":provider, "id":id, "name":"Test", "capabilities":{"input":{"text":true},"output":{"text":text}}});
+            format!("{provider}/{id}\n{data:#}\n")
+        };
+        let list = entry("openrouter", "vendor/model:free", true)
+            + &entry("openrouter", "image", false)
+            + &entry("openrouter", "openrouter/auto", true)
+            + &entry("github-copilot", "test", true);
+        let catalog = parse_catalog(&list, &["openrouter"]).unwrap();
+        assert_eq!(catalog.len(), 1);
+        assert_eq!(catalog["openrouter"].len(), 1);
+        assert_eq!(catalog["openrouter"][0].id, "vendor/model:free");
+        assert!(parse_catalog("google/model\n{", &["google"]).is_err());
+        assert!(!cloud_id("a/../b") && !cloud_id("a b") && !cloud_id("/x"));
+        let config: Value = serde_json::from_str(&config(&["openrouter"])).unwrap();
+        assert_eq!(config["enabled_providers"], json!(["openrouter"]));
+        assert_eq!(config["agent"]["grimoire"]["permission"], json!({"*":"deny"}));
+    }
 
     #[test]
     fn offers_named_copilot_models_only() {
@@ -298,7 +415,7 @@ mod tests {
 
     #[test]
     fn config_turns_tools_off_and_loads_only_copilot() {
-        let config: Value = serde_json::from_str(&config()).unwrap();
+        let config: Value = serde_json::from_str(&config(&[COPILOT])).unwrap();
         assert_eq!(config["enabled_providers"], json!(["github-copilot"]));
         assert_eq!(config["tools"], json!({"*": false}));
         assert_eq!(config["agent"]["grimoire"]["permission"], json!({"*": "deny"}));
@@ -344,24 +461,33 @@ mod tests {
         let text = r#"{"type":"text","part":{"type":"text","text":"Hi"}}"#;
         let finish = r#"{"type":"step_finish","part":{"reason":"stop","tokens":{"input":5,"output":2,"reasoning":1,"cache":{"read":3,"write":0}}}}"#;
         let stream = format!("{{\"type\":\"step_start\"}}\n{text}\n{finish}\n");
-        assert_eq!(read_events(stream.as_bytes(), &tx).await, Ok(true));
+        assert_eq!(read_events(COPILOT, stream.as_bytes(), &tx).await, Ok(true));
         assert_eq!(rx.try_recv().unwrap(), ProviderEvent::Delta("Hi".into()));
         assert_eq!(rx.try_recv().unwrap(), ProviderEvent::Usage { input: 8, output: 3 });
-        assert_eq!(read_events(finish.as_bytes(), &tx).await, Ok(false));
+        assert_eq!(read_events(COPILOT, finish.as_bytes(), &tx).await, Ok(false));
 
         let tool = r#"{"type":"tool_use","part":{"tool":"bash"}}"#;
         let calls = r#"{"type":"step_finish","part":{"reason":"tool-calls"}}"#;
         for refused in [tool, calls] {
-            assert_eq!(read_events(refused.as_bytes(), &tx).await, Err(TOOL_REFUSED.into()));
+            assert_eq!(read_events(COPILOT, refused.as_bytes(), &tx).await, Err(TOOL_REFUSED.into()));
         }
         let error = r#"{"type":"error","error":{"name":"APIError","data":{"message":"quota exceeded"}}}"#;
-        assert_eq!(read_events(error.as_bytes(), &tx).await, Err("GitHub Copilot couldn't reply: quota exceeded".into()));
+        assert_eq!(read_events(COPILOT, error.as_bytes(), &tx).await, Err("GitHub Copilot couldn't reply: quota exceeded".into()));
+    }
+
+    #[test]
+    fn explains_cloud_errors_without_echoing_request_details() {
+        for (code, hint) in [(401, "account"), (402, "credits"), (429, "quota"), (503, "unavailable")] {
+            let message = error_text("google", &json!({"data":{"message":"private detail", "statusCode":code}}));
+            assert!(message.contains(hint));
+            assert!(!message.contains("private detail"));
+        }
     }
 
     #[test]
     fn says_to_sign_in_when_copilot_is_missing() {
-        assert_eq!(explain("Error: Provider not found: github-copilot"), NOT_SIGNED_IN);
-        assert_eq!(explain("Error: No providers found"), NOT_SIGNED_IN);
-        assert!(!explain("boom\n\nprivate detail\n").contains("private detail"));
+        assert_eq!(explain(COPILOT, "Error: Provider not found: github-copilot"), NOT_SIGNED_IN);
+        assert_eq!(explain(COPILOT, "Error: No providers found"), NOT_SIGNED_IN);
+        assert!(!explain(COPILOT, "boom\n\nprivate detail\n").contains("private detail"));
     }
 }

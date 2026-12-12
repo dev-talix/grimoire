@@ -1,6 +1,7 @@
-import { api, isTextOnly, type Agent, type ModelOption, type Provider } from "./api";
+import { api, CLOUD_NAMES, isCloud, isLocal, isTextOnly, PROVIDER_NAMES, type CloudProvider, type Agent, type ModelOption, type Provider } from "./api";
 
-export const PROVIDERS = ["codex", "claude", "copilot", "ollama", "lmstudio"] as const;
+export const CLOUD_PROVIDERS = Object.keys(CLOUD_NAMES) as CloudProvider[];
+export const PROVIDERS = ["codex", "claude", "copilot", "ollama", "lmstudio", ...CLOUD_PROVIDERS, "acp"] as const;
 export const DEFAULT_PROVIDER_KEY = "grimoire-new-provider";
 
 export function preferredProvider(): Provider {
@@ -25,6 +26,23 @@ export function modelCatalog(provider: Provider): Promise<ModelOption[]> {
   return catalog;
 }
 
+export function modelListHint(provider: Provider, catalog: ModelOption[] | null | undefined, retry: string): string {
+  if (catalog === undefined) return provider === "acp" ? "Checking agents…" : "Checking models…";
+  if (catalog?.length) return "";
+  if (provider === "acp") return catalog === null ? "Couldn't load saved agents. Try refreshing." : `Add an ACP agent in Models & plans, then ${retry}.`;
+  const name = PROVIDER_NAMES[provider];
+  if (isCloud(provider)) return catalog === null
+    ? `Check OpenCode in Models & plans, then ${retry}.`
+    : `Connect ${name} in Models & plans, then ${retry}.`;
+  if (provider === "copilot") return catalog === null
+    ? `Sign in to GitHub Copilot in Models & plans, then ${retry}.`
+    : "OpenCode lists no GitHub Copilot models.";
+  if (isLocal(provider)) return catalog === null
+    ? `Start ${name} on this Mac, then ${retry}.`
+    : `Download a chat model, then ${retry}.`;
+  return catalog === null ? "Could not load the model list. Default still works." : "";
+}
+
 const EFFORT_NAMES: Record<string, string> = {
   low: "Low",
   medium: "Medium",
@@ -47,6 +65,7 @@ export function modelName(id: string, catalog: ModelOption[] = []): string {
 }
 
 export function runningModelName(agent: Agent, catalog: ModelOption[] = []): string {
+  if (agent.provider === "acp" && agent.model) return agent.model.split("#")[0];
   if (isTextOnly(agent.provider) && agent.model) return agent.model;
   if (agent.model) {
     const resolved = agent.activeModel?.includes(agent.model) ? agent.activeModel : agent.model;

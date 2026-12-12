@@ -107,7 +107,7 @@ pub fn parse_opencode_auth(text: &str) -> Option<bool> {
 /// GitHub Copilot through OpenCode. OpenCode runs without Grimoire's environment, as it does for a turn,
 /// so a token in the environment doesn't count as signed in.
 pub async fn check_copilot() -> ProviderStatus {
-    use crate::providers::copilot;
+    use crate::providers::opencode;
     let status = |installed, version, signed_in, detail: &str| ProviderStatus {
         provider: "copilot",
         installed,
@@ -117,11 +117,11 @@ pub async fn check_copilot() -> ProviderStatus {
         plan: None,
         detail: (!detail.is_empty()).then(|| detail.to_string()),
     };
-    let version = match copilot::output(&["--version"]).await {
+    let version = match opencode::output(&[opencode::COPILOT], &["--version"]).await {
         Ok(out) if out.ok => first_version(&out.text),
         _ => return status(false, None, None, "Install OpenCode from opencode.ai, then check again."),
     };
-    match copilot::signed_in().await.ok().flatten() {
+    match opencode::signed_in().await.ok().flatten() {
         Some(true) => status(true, version, Some(true), ""),
         Some(false) => status(true, version, Some(false), "Click Sign in and choose GitHub Copilot, or run `opencode auth login` in a terminal."),
         None => status(true, version, None, "Could not read the sign-in state. Refresh to try again."),

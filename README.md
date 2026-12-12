@@ -8,7 +8,7 @@
 <h1 align="center">Grimoire</h1>
 
 <p align="center">
-  Persistent AI familiars for your Mac. Use Codex or Claude, or chat with a model running in Ollama or LM Studio.
+  Persistent AI familiars for your Mac. Use Codex or Claude, chat through OpenCode, or run a model in Ollama or LM Studio.
 </p>
 
 <p align="center">
@@ -157,6 +157,38 @@ limits each tool reports, and pick a default provider for new familiars on this 
 through Terminal, then click **Refresh**. Claude reports limits after a turn. The default
 doesn't change existing familiars or the billing method. Claude's **API key** setting still
 uses your environment and can incur separate charges. See [Claude billing](#how-it-works).
+
+For **chat providers via OpenCode**, install [OpenCode](https://opencode.ai) on this Mac.
+In **Settings > Models & plans**, search for OpenCode Zen, Google Gemini, xAI Grok, DeepSeek,
+OpenRouter, Mistral, Groq, Moonshot AI, Z.AI or MiniMax. Choose **Connect**, finish signing in
+through Terminal, then click **Refresh**. Zen also lists some free models without sign-in.
+OpenCode stores your credentials. Grimoire ignores
+API keys in its environment for these chats.
+
+Summon a familiar and choose a provider and model. To switch models, click the model name
+below the chat box and search by name or ID. OpenCode sends the provider your message,
+up to 12 recent exchanges and the familiar's memory. The provider may charge for usage.
+These familiars can't use files, tools or remote hosts. If the model disappears or OpenCode
+can't confirm that tools are off, Grimoire stops the turn before sending your message.
+
+For **ACP agents**, open **Settings > Models & plans > Browse agents**. Search the
+[ACP Registry](https://agentclientprotocol.com/get-started/registry) or choose **Local ACP command**.
+Review the executable and arguments before adding it. Install the executable or package runner
+on this Mac and sign in through Terminal. Registry entries that use `npx` or `uvx` can download
+the listed package version on first use. Other entries need an installed binary. Keep secrets
+out of arguments because Grimoire stores the command in plain text on this Mac.
+
+Choose **ACP** when summoning a familiar, select a saved agent and turn on **Allow full access**.
+Only use agents you trust. The agent runs with your Mac account's permissions, including during
+scheduled turns. It can change files outside its workspace, run commands and send data over the
+network. Grimoire declines ACP permission requests, but the agent can use its own tools.
+Choose a workspace folder when creating the familiar, or let Grimoire create one in `~/Grimoire`.
+Each turn starts a fresh ACP v1 session with the agent's default model, recent chat and memory.
+After five minutes Grimoire asks the agent to cancel, then stops the process two seconds later.
+To switch agents or disable access, click the agent name below the chat box. Both actions stop
+active turns when you save. Removing an agent stops its familiars until you select another
+agent and grant access again.
+Backups omit the commands and imported ACP familiars start disabled.
 
 For **GitHub Copilot**, install [OpenCode](https://opencode.ai), choose **Sign in** in Models & plans,
 select GitHub Copilot in Terminal and finish signing in with GitHub. Refresh and choose a named model.

@@ -278,6 +278,39 @@
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent);
 }
 
+.provider-logo {
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+}
+
+span.provider-logo {
+  background: currentColor;
+  -webkit-mask-size: contain;
+  mask-size: contain;
+}
+
+.model-settings .connector-search:not(.acp-search) {
+  margin: 12px 0 8px;
+}
+
+.model-settings .cloud-providers {
+  overflow: hidden;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr));
+  gap: 1px;
+  background: var(--line);
+}
+
+.model-settings .cloud-providers .list-row {
+  background: var(--surface);
+  border: 0;
+}
+
+.cloud-providers .list-row:last-child:nth-child(odd) {
+  grid-column: 1 / -1;
+}
+
 .model-settings .settings-row {
   align-items: flex-start;
 }
@@ -361,4 +394,10 @@
   height: auto;
   margin: 12px 0;
   image-rendering: pixelated;
+}
+
+.acp-results {
+  height: min(360px, 44vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }

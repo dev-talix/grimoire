@@ -1,5 +1,5 @@
 //! The first-run wizard's backend: whether to show it, installing the Codex and Claude CLIs, and
-//! opening Terminal to sign in, also to GitHub Copilot through OpenCode. Every command it runs is
+//! opening Terminal to sign in, including providers through OpenCode. Every command it runs is
 //! fixed here; the window only names a provider.
 
 use crate::providers::{cli_path, command};
@@ -13,6 +13,8 @@ pub(crate) enum Cli {
     Codex,
     Claude,
     Copilot,
+    #[serde(untagged)]
+    Cloud(crate::db::Cloud),
 }
 
 const DONE: &str = "onboarding_done";
@@ -33,17 +35,17 @@ pub fn install_script(provider: &Cli) -> &'static str {
              else echo 'Install Homebrew from https://brew.sh or Node.js from https://nodejs.org, then try again.' >&2; exit 127; fi"
         }
         // Grimoire doesn't install OpenCode. It only signs in to it.
-        Cli::Copilot => "echo 'Install OpenCode from https://opencode.ai, then try again.' >&2; exit 127",
+        Cli::Copilot | Cli::Cloud(_) => "echo 'Install OpenCode from https://opencode.ai, then try again.' >&2; exit 127",
     }
 }
 
-/// The command that signs the CLI in. Each opens a browser and waits for it. OpenCode first asks
-/// which provider, and only a GitHub Copilot sign-in counts.
-pub fn sign_in_command(provider: &Cli) -> &'static str {
+/// Only provider ids from the compiled catalog reach the Terminal script.
+pub fn sign_in_command(provider: &Cli) -> String {
     match provider {
-        Cli::Claude => "claude auth login",
-        Cli::Codex => "codex login",
-        Cli::Copilot => "echo 'Choose GitHub Copilot, then follow the steps.'; echo\nexport PATH=\"$PATH:$HOME/.opencode/bin\"\nopencode auth login",
+        Cli::Claude => "claude auth login".into(),
+        Cli::Codex => "codex login".into(),
+        Cli::Copilot => "echo 'Choose GitHub Copilot, then follow the steps.'; echo\nexport PATH=\"$PATH:$HOME/.opencode/bin\"\nopencode auth login".into(),
+        Cli::Cloud(service) => format!("export PATH=\"$PATH:$HOME/.opencode/bin\"\nopencode auth login --pure --provider {}", service.id()),
     }
 }
 
@@ -119,12 +121,12 @@ async fn install(provider: &Cli) -> Result<(), String> {
 pub(crate) async fn open_sign_in(app: AppHandle, provider: Cli) -> Result<(), String> {
     let dir = app.path().app_cache_dir().map_err(|e| e.to_string())?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let name = match provider {
-        Cli::Claude => "sign-in-claude.command",
-        Cli::Codex => "sign-in-codex.command",
-        Cli::Copilot => "sign-in-copilot.command",
-    };
-    let path = dir.join(name);
+    let path = dir.join(match provider {
+        Cli::Claude => "sign-in-claude.command".into(),
+        Cli::Codex => "sign-in-codex.command".into(),
+        Cli::Copilot => "sign-in-copilot.command".into(),
+        Cli::Cloud(service) => format!("sign-in-{}.command", service.id()),
+    });
     std::fs::write(&path, sign_in_script(&provider, &cli_path())).map_err(|e| format!("Could not write the sign-in script: {e}"))?;
     #[cfg(unix)]
     {
@@ -158,6 +160,9 @@ mod tests {
 
     #[test]
     fn signs_in_on_the_path_grimoire_found_the_cli_on() {
+        let google: Cli = serde_json::from_str(r#""google""#).unwrap();
+        assert!(sign_in_script(&google, "/bin").contains("opencode auth login --pure --provider google\n"));
+        assert!(serde_json::from_str::<Cli>(r#""google;echo""#).is_err());
         let script = sign_in_script(&Cli::Claude, "/Users/me/.local/bin:/usr/bin");
         assert!(script.starts_with("#!/bin/bash\nexport PATH='/Users/me/.local/bin:/usr/bin'\nclaude auth login\n"));
         assert!(script.ends_with("exit $status\n"));

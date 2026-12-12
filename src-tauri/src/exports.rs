@@ -474,7 +474,7 @@ pub fn plan(db: &Db, themes_dir: &Path, file: GrimoireFile, home: &Path, keep_fu
     let now = now_ms();
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
 
-    let full_access = file.familiars.iter().any(|f| f.access == Access::Full);
+    let full_access = file.familiars.iter().any(|f| f.provider != Provider::Acp && f.access == Access::Full);
     // Names this file gives to more than one familiar, which a skill's owner or assignment can't name safely.
     let mut seen_names = std::collections::HashSet::new();
     let shared_names: std::collections::HashSet<String> = file.familiars.iter().map(|f| f.name.trim().to_lowercase()).filter(|n| !seen_names.insert(n.clone())).collect();
@@ -519,6 +519,10 @@ pub fn plan(db: &Db, themes_dir: &Path, file: GrimoireFile, home: &Path, keep_fu
             line.notes.push(format!("Brings {} chat messages.", doc.history.len()));
         }
         let access = match doc.access {
+            _ if doc.provider == Provider::Acp => {
+                line.notes.push("Review the saved ACP agent and allow full access in Familiar settings before it can run.".into());
+                Access::Workspace
+            }
             Access::Full if keep_full_access => {
                 line.notes.push("Keeps full access: it can run any command on this Mac, outside its folder and without a sandbox.".into());
                 Access::Full
@@ -1214,6 +1218,12 @@ mod tests {
         };
         assert_eq!(access(false), Access::Workspace);
         assert_eq!(access(true), Access::Full);
+        let mut file = parse(&text).unwrap();
+        file.familiars[0].provider = Provider::Acp;
+        file.familiars[0].model = Some(format!("Example#{}", uuid::Uuid::new_v4()));
+        let imported = plan(&db, &themes, file, &home, true).unwrap();
+        assert!(!imported.preview.full_access);
+        assert_eq!(imported.familiars[0].agent.access, Access::Workspace);
         std::fs::remove_dir_all(themes).unwrap();
         std::fs::remove_dir_all(home).unwrap();
     }

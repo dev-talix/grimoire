@@ -249,6 +249,7 @@ export default function Chat(props: {
   // A familiar on a linked Mac: chat and stop work here; its settings, chats, memory, and files stay on that Mac.
   const remote = () => isRemote(props.agent);
   const local = () => isTextOnly(props.agent.provider);
+  const acp = () => props.agent.provider === "acp";
   const filesAllowed = () => !remote() && !local();
   const offline = () => homeOffline(props.agent);
   // The familiar the confirm sheet is for, held so switching familiars can't retarget the delete.
@@ -775,20 +776,21 @@ export default function Chat(props: {
           <div class="composer-footer">
             <button
               class="chip"
-              aria-haspopup="menu"
-              aria-expanded={picking() ? "true" : "false"}
+              aria-haspopup={acp() ? undefined : "menu"}
+              aria-expanded={acp() ? undefined : picking() ? "true" : "false"}
               title={
-                props.agent.home
+                acp() ? "Review the ACP agent in Familiar settings" : props.agent.home
                   ? `Change the model on ${props.agent.home.name}`
                   : props.agent.activeModel
                     ? `Running ${props.agent.activeModel}`
                     : "Choose a model"
               }
               disabled={remote()}
-              onClick={() => setPicking(!picking())}
+              onClick={(e) => acp() ? props.onEdit(e.currentTarget) : setPicking(!picking())}
             >
               <span class="chip-provider">{PROVIDER_NAMES[props.agent.provider]}</span>
               <span class="chip-model">{modelLabel()}</span>
+              <Show when={acp()}><span class="chip-effort">{props.agent.access === "full" ? "Full access" : "Disabled"}</span></Show>
               <Show when={props.agent.effort}>{(effort) => <span class="chip-effort">{effortName(effort())}</span>}</Show>
             </button>
             <Show when={picking()}>

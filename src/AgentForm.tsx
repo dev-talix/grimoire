@@ -2,9 +2,9 @@ import { createEffect, createSignal, For, onCleanup, onSettled, Show } from "sol
 import AvatarStudio from "./AvatarStudio";
 import { Segmented, Toggle } from "./ui";
 import { inkFor, randomAvatar, type Avatar } from "./avatar";
-import { api, createFetch, errorText, isLocal, isTextOnly, onEvent, onMountAsync, PROVIDER_NAMES, shortPath, type Access, type Agent, type CliProvider, type Coven, type HostCheck, type MacApp, type Peer, type Provider } from "./api";
+import { api, createFetch, errorText, isCloud, isLocal, isTextOnly, onEvent, onMountAsync, PROVIDER_NAMES, shortPath, type Access, type Agent, type CliProvider, type Coven, type HostCheck, type MacApp, type Peer, type Provider } from "./api";
 import { runsOnOptions } from "./linked";
-import { effortName, modelCatalog, modelName, preferredProvider, PROVIDERS } from "./models";
+import { effortName, modelCatalog, modelListHint, modelName, preferredProvider, PROVIDERS } from "./models";
 import { BudgetField } from "./BudgetControls";
 import { formatTokens, parseTokens, type BudgetPeriod } from "./budgets";
 import { ExportButton } from "./ImportExport";
@@ -50,12 +50,23 @@ export default function AgentForm(props: {
   const [model, setModel] = createSignal(props.agent?.model ?? "");
   const [effort, setEffort] = createSignal(props.agent?.effort ?? "");
   const [coven, setCoven] = createSignal(props.agent?.covenId ?? "");
-  // Text-only chat on this Mac: local models and GitHub Copilot.
   const local = () => isTextOnly(provider());
-  const copilot = () => provider() === "copilot";
+  const cloud = () => isCloud(provider());
+  const acp = () => provider() === "acp";
   const [refresh, setRefresh] = createSignal(0);
   const catalog = createFetch(() => [provider(), refresh()] as const, ([id]) => modelCatalog(id));
   const models = () => catalog() ?? [];
+  const chatHint = () => {
+    const hint = modelListHint(provider(), catalog(), "refresh");
+    if (hint) return hint;
+    if (acp()) return model() && !models().some((m) => m.id === model())
+      ? "This agent was removed. Choose a saved agent."
+      : "The agent receives chat history and memory and uses its default model. Usage may cost money.";
+    if (model() && !models().some((m) => m.id === model())) return "The saved model is unavailable. Choose another.";
+    if (cloud()) return "OpenCode sends text and memory to this provider. Usage may cost money. No files or tools.";
+    if (provider() === "copilot") return "Text and memory only. GitHub may bill additional usage if you enabled it. No files, apps or tools.";
+    return "Text and memory only. Local models can't use files, apps or tools.";
+  };
   const efforts = () =>
     models().find((m) => m.id === model())?.efforts ??
     models().find((m) => m.isDefault)?.efforts ?? ["low", "medium", "high", "xhigh", "max"];
@@ -65,7 +76,7 @@ export default function AgentForm(props: {
   };
   const chooseProvider = (next: Provider) => {
     if (provider() === next) return;
-    if (isTextOnly(next)) {
+    if (acp() || isTextOnly(next)) {
       setRunsOn("here");
       setAccess("workspace");
     }
@@ -181,11 +192,17 @@ export default function AgentForm(props: {
   let confirmTimer: number | undefined;
   onCleanup(() => clearTimeout(confirmTimer));
 
+  const needsAgent = () => acp() && (!editing || access() === "full") && (access() !== "full" || !models().some((m) => m.id === model()));
+
   const submit = async (e: SubmitEvent) => {
     e.preventDefault();
     setError("");
+    if (needsAgent()) {
+      setError("Choose a saved ACP agent and allow full access.");
+      return;
+    }
     if (local() && !model()) {
-      setError(copilot() ? "Choose a GitHub Copilot model first." : "Choose a downloaded model first.");
+      setError(isLocal(provider()) ? "Choose a downloaded model first." : `Choose a ${PROVIDER_NAMES[provider()]} model first.`);
       return;
     }
     const tokens = parseTokens(budget());
@@ -221,7 +238,7 @@ export default function AgentForm(props: {
                   name: name(),
                   provider: provider(),
                   model: model(),
-                  workspace: local() ? "" : workspace(),
+                  workspace: local() && !acp() ? "" : workspace(),
                   access: access(),
                   avatar: avatar(),
                   effort: effort(),
@@ -311,7 +328,7 @@ export default function AgentForm(props: {
                   <span>Runs on</span>
                   <p class="readonly">
                     {PROVIDER_NAMES[provider()]}
-                    {local() ? " on this Mac" : `${props.agent!.host ? ` on ${props.agent!.host}` : ""} in ${shortPath(props.agent!.workspace)}`}
+                    {cloud() ? " via OpenCode" : local() && !acp() ? " on this Mac" : `${props.agent!.host ? ` on ${props.agent!.host}` : ""} in ${shortPath(props.agent!.workspace)}`}
                   </p>
                 </div>
                 <Show when={props.agent!.host}>
@@ -335,21 +352,22 @@ export default function AgentForm(props: {
             <label class="field">
               <span>Provider</span>
               <select value={provider()} onChange={(e) => chooseProvider(e.currentTarget.value as Provider)}>
-                <For each={PROVIDERS}>{(id) => <option value={id}>{PROVIDER_NAMES[id]}{isLocal(id) ? " (local)" : id === "copilot" ? " (chat only)" : ""}</option>}</For>
+                <For each={PROVIDERS}>{(id) => <option value={id}>{PROVIDER_NAMES[id]}{id === "acp" ? " (local command)" : isLocal(id) ? " (local)" : isTextOnly(id) ? " (chat only)" : ""}</option>}</For>
               </select>
             </label>
           </Show>
 
           <label class={["field", { wide: local() }]}>
-            <span>Model</span>
+            <span>{acp() ? "ACP agent" : "Model"}</span>
             <select value={model()} required={local()} disabled={local() && !models().length} onChange={(e) => {
+              if (acp()) setAccess("workspace");
               setModel(e.currentTarget.value);
               if (!efforts().includes(effort())) setEffort("");
             }}>
-              <option value="" disabled={local()}>{local() ? (catalog() === undefined ? "Checking models…" : copilot() ? "Choose a model" : "Choose a downloaded model") : defaultLabel()}</option>
-              <For each={models()}>{(option) => <option value={option.id}>{option.name}</option>}</For>
+              <option value="" selected={!model()} disabled={local()}>{acp() ? "Choose an agent" : local() ? (catalog() === undefined ? "Checking models…" : isLocal(provider()) ? "Choose a downloaded model" : "Choose a model") : defaultLabel()}</option>
+              <For each={models()}>{(option) => <option value={option.id} selected={option.id === model()}>{option.name}{cloud() && option.description ? ` · ${option.id}` : ""}</option>}</For>
               <Show when={model() && !models().some((m) => m.id === model())}>
-                <option value={model()}>{local() ? model() : modelName(model())}</option>
+                <option value={model()} selected>{acp() ? model().split("#")[0] : local() ? model() : modelName(model())}</option>
               </Show>
             </select>
           </label>
@@ -365,19 +383,19 @@ export default function AgentForm(props: {
           }>
             <div class="field wide">
               <div class="model-heading">
-                <p class="hint" role="status">
-                  {copilot()
-                    ? catalog() === null ? "Sign in to GitHub Copilot in Models & plans, then refresh."
-                      : catalog()?.length === 0 ? "OpenCode lists no GitHub Copilot models."
-                      : model() && catalog() && !models().some((m) => m.id === model()) ? "OpenCode no longer lists this model. Choose another."
-                      : "Text and memory only. GitHub may bill additional usage if you enabled it. No files, apps or tools."
-                    : catalog() === null ? `Start ${PROVIDER_NAMES[provider()]} on this Mac, then refresh.`
-                    : catalog()?.length === 0 ? "Download a chat model, then refresh."
-                    : model() && catalog() && !models().some((m) => m.id === model()) ? "The saved model is unavailable. Load it or choose another."
-                    : "Text and memory only. Local models can't use files, apps or tools."}
-                </p>
-                <button type="button" class="ghost small" disabled={catalog() === undefined} onClick={() => setRefresh((n) => n + 1)}>Refresh models</button>
+                <p class="hint" role="status">{chatHint()}</p>
+                <button type="button" class="ghost small" disabled={catalog() === undefined} onClick={() => setRefresh((n) => n + 1)}>{acp() ? "Refresh agents" : "Refresh models"}</button>
               </div>
+            </div>
+          </Show>
+
+          <Show when={acp()}>
+            <div class="field wide">
+              <div class="model-heading">
+                <span>Allow full access</span>
+                <Toggle label="Allow full access" checked={access() === "full"} onChange={(on) => setAccess(on ? "full" : "workspace")} />
+              </div>
+              <p class="hint">This agent can run commands and change files outside its workspace, even during scheduled turns. Saving with access off stops active turns and blocks new ones.</p>
             </div>
           </Show>
 
@@ -440,19 +458,20 @@ export default function AgentForm(props: {
                 )}
               </Show>
             </Show>
-            <Show when={!linkedMac()}>
-              <label class="field">
-                <span>{remote() ? "Workspace on that Mac" : "Workspace folder"}</span>
-                <input
-                  value={workspace()}
-                  onInput={(e) => setWorkspace(e.currentTarget.value)}
-                  placeholder={remote() ? "A new folder in ~/Grimoire there" : "A new folder in ~/Grimoire"}
-                  autocapitalize="off"
-                  autocorrect="off"
-                  spellcheck={false}
-                />
-              </label>
-            </Show>
+          </Show>
+
+          <Show when={!editing && !linkedMac() && (!local() || acp())}>
+            <label class="field">
+              <span>{remote() ? "Workspace on that Mac" : "Workspace folder"}</span>
+              <input
+                value={workspace()}
+                onInput={(e) => setWorkspace(e.currentTarget.value)}
+                placeholder={remote() ? "A new folder in ~/Grimoire there" : "A new folder in ~/Grimoire"}
+                autocapitalize="off"
+                autocorrect="off"
+                spellcheck={false}
+              />
+            </label>
           </Show>
 
           <Show when={!linkedMac()}>
@@ -575,7 +594,7 @@ export default function AgentForm(props: {
           <Show
             when={savedPending()}
             fallback={
-              <button class="primary" type="submit" disabled={saving() || !name().trim() || (local() && !model())}>
+              <button class="primary" type="submit" disabled={saving() || !name().trim() || needsAgent() || (local() && !model())}>
                 {editing ? "Save changes" : "Summon familiar"}
               </button>
             }

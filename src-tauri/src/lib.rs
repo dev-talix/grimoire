@@ -247,7 +247,7 @@ async fn create_agent(app: AppHandle, state: State<'_, AppState>, input: NewAgen
             return Err("A familiar on a linked Mac runs on that Mac, so it can't have an SSH host too.".into());
         }
         if input.provider.text_only() {
-            return Err("Choose This Mac for local models and GitHub Copilot.".into());
+            return Err("Choose This Mac for text-only chat.".into());
         }
         input.avatar.validate()?;
         let familiar = link::NewFamiliar {
@@ -273,6 +273,9 @@ async fn new_agent(db: &Db, input: NewAgent) -> Result<remote::AgentStatus, Stri
     let id = uuid::Uuid::new_v4().to_string();
     let host = remote::clean_host(input.host.as_deref())?;
     providers::local::validate(&input.provider, input.model.as_deref(), host.as_deref())?;
+    if input.provider == Provider::Acp {
+        providers::acp_registry::resolve(db, input.model.as_deref().unwrap_or_default(), &input.access)?;
+    }
     let effort = clean_effort(input.effort)?;
     let coven_id = clean_coven(db, input.coven_id)?;
     let mut setup_pending = false;
@@ -324,6 +327,9 @@ async fn update_agent(
     let mut agent = state.db.get_agent(&agent_id)?.ok_or("That familiar no longer exists.")?;
     changes.avatar.validate()?;
     providers::local::validate(&agent.provider, changes.model.as_deref(), agent.host.as_deref())?;
+    if agent.provider == Provider::Acp && changes.access == Access::Full {
+        providers::acp_registry::resolve(&state.db, changes.model.as_deref().unwrap_or_default(), &changes.access)?;
+    }
     let settings_changed = agent.model != clean_model(changes.model.clone()) || agent.access != changes.access;
     agent.name = clean_name(&changes.name)?;
     agent.model = clean_model(changes.model);
@@ -333,7 +339,11 @@ async fn update_agent(
     agent.coven_id = next_coven(&state.db, agent.coven_id.take(), changes.coven_id)?;
     state.db.update_agent(&agent)?;
     if settings_changed {
-        state.runtime.settings_changed(&agent_id).await;
+        if agent.provider == Provider::Acp {
+            state.runtime.stop_acp(&agent_id)?;
+        } else {
+            state.runtime.settings_changed(&agent_id).await;
+        }
     }
     let _ = app.emit("agents_changed", ());
     Ok(agent)
@@ -903,6 +913,10 @@ pub fn run() {
             rooms::room_prompt,
             get_settings,
             list_models,
+            providers::opencode::opencode_model_counts,
+            providers::acp_registry::acp_registry,
+            providers::acp_registry::add_acp_agent,
+            providers::acp_registry::remove_acp_agent,
             dock_edge,
             dock_resize,
             dock::dock_hidden,

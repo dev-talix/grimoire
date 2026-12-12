@@ -319,13 +319,20 @@ impl Runtime {
     pub async fn list_models(&self, provider: &Provider) -> Result<Vec<crate::providers::ModelOption>, String> {
         match provider {
             Provider::Ollama | Provider::LmStudio => crate::providers::local::models(provider).await,
-            Provider::Copilot => crate::providers::copilot::models().await,
+            Provider::Copilot => crate::providers::opencode::copilot_models().await,
+            Provider::Acp => crate::providers::acp_registry::models(&self.db),
+            Provider::Cloud(service) => crate::providers::opencode::models(*service).await,
             Provider::Claude => Ok(crate::providers::claude::models()),
             Provider::Codex => {
                 let home = std::env::var("HOME").unwrap_or_else(|_| "/".into());
                 self.codex.list_models(&home).await
             }
         }
+    }
+
+    pub fn stop_acp(&self, agent_id: &str) -> Result<(), String> {
+        self.local.stop_familiar(agent_id);
+        self.drain_queue(agent_id, &TurnOutcome::Stopped)
     }
 
     pub async fn settings_changed(&self, agent_id: &str) {
@@ -476,8 +483,8 @@ impl Runtime {
         let prompt = crate::side::framed(asker, message);
         let (tx, rx) = mpsc::unbounded_channel();
         let started = match agent.provider {
-            Provider::Ollama | Provider::LmStudio | Provider::Copilot => crate::providers::local::history(&self.db, message_id)
-                .and_then(|history| self.local.start(&agent, &lane.key, history, &prompt, tx)),
+            Provider::Ollama | Provider::LmStudio | Provider::Copilot | Provider::Acp | Provider::Cloud(_) => crate::providers::local::history(&self.db, message_id)
+                .and_then(|history| self.local.start(&self.db, &agent, &lane.key, history, &prompt, tx)),
             Provider::Codex => self.codex_for(&agent).start_turn_in(&agent, Some(&lane), &prompt, &[], tx).await,
             Provider::Claude => self.claude.start_turn_in(&agent, Some(&lane), &prompt, &[], tx).await,
         };
@@ -529,7 +536,7 @@ impl Runtime {
         }
         let (tx, rx) = mpsc::unbounded_channel();
         let started = match agent.provider {
-            Provider::Ollama | Provider::LmStudio | Provider::Copilot => self.local.start(&agent, &lane.key, vec![], prompt, tx),
+            Provider::Ollama | Provider::LmStudio | Provider::Copilot | Provider::Acp | Provider::Cloud(_) => self.local.start(&self.db, &agent, &lane.key, vec![], prompt, tx),
             Provider::Codex => self.codex.start_turn_in(&agent, Some(&lane), prompt, &[], tx).await,
             Provider::Claude => self.claude.start_turn_in(&agent, Some(&lane), prompt, &[], tx).await,
         };
@@ -545,7 +552,7 @@ impl Runtime {
     pub async fn start_lane(&self, agent: &Agent, lane: &Lane, prompt: &str, tx: mpsc::UnboundedSender<ProviderEvent>) -> Result<(), String> {
         crate::remote::ready(&self.db, agent, crate::remote::quick_setup, crate::remote::probe).await?;
         match agent.provider {
-            Provider::Ollama | Provider::LmStudio | Provider::Copilot => self.local.start(agent, &lane.key, vec![], prompt, tx),
+            Provider::Ollama | Provider::LmStudio | Provider::Copilot | Provider::Acp | Provider::Cloud(_) => self.local.start(&self.db, agent, &lane.key, vec![], prompt, tx),
             Provider::Codex => self.codex_for(agent).start_turn_in(agent, Some(lane), prompt, &[], tx).await,
             Provider::Claude => self.claude.start_turn_in(agent, Some(lane), prompt, &[], tx).await,
         }
@@ -595,8 +602,8 @@ impl Runtime {
         }
         let (tx, rx) = mpsc::unbounded_channel();
         let started = match agent.provider {
-            Provider::Ollama | Provider::LmStudio | Provider::Copilot => crate::providers::local::history(&self.db, message_id)
-                .and_then(|history| self.local.start(&agent, agent_id, history, &input.text, tx)),
+            Provider::Ollama | Provider::LmStudio | Provider::Copilot | Provider::Acp | Provider::Cloud(_) => crate::providers::local::history(&self.db, message_id)
+                .and_then(|history| self.local.start(&self.db, &agent, agent_id, history, &input.text, tx)),
             Provider::Codex => self.codex_for(&agent).start_turn(&agent, &input.text, &input.images, tx).await,
             Provider::Claude => self.claude.start_turn(&agent, &input.text, &input.images, tx).await,
         };
@@ -605,7 +612,7 @@ impl Runtime {
                 // A stop that came while the turn was starting found nothing to interrupt yet.
                 if self.take_stop(agent_id) {
                     match agent.provider {
-                        Provider::Ollama | Provider::LmStudio | Provider::Copilot => self.local.stop(agent_id),
+                        Provider::Ollama | Provider::LmStudio | Provider::Copilot | Provider::Acp | Provider::Cloud(_) => self.local.stop(agent_id),
                         Provider::Codex => drop(self.codex_for(&agent).stop(agent_id).await),
                         Provider::Claude => self.claude.stop(agent_id).await,
                     }

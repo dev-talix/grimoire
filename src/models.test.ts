@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { Agent, ModelOption } from "./api";
-import { modelName, runningModelName } from "./models";
+import { modelListHint, modelName, runningModelName } from "./models";
 
 const codex: ModelOption[] = [
   { id: "gpt-6.2-sol", name: "GPT-6.2-Sol", description: "", efforts: ["low"], defaultEffort: "low", isDefault: true },
@@ -27,4 +27,17 @@ test("the running model prefers the choice, then what the agent reported, then t
   expect(runningModelName({ ...agent, activeModel: "claude-haiku-5-5" }, codex)).toBe("Haiku 5.5");
   expect(runningModelName({ ...agent, model: "opus", activeModel: "claude-haiku-5-5" })).toBe("Opus");
   expect(runningModelName({ ...agent, model: "opus", activeModel: "claude-opus-5-5" })).toBe("Opus 5.5");
+});
+
+test("cloud chat directs setup to the right provider and preserves exact model ids", () => {
+  expect(modelListHint("google", [], "refresh")).toContain("Connect Google Gemini");
+  expect(modelListHint("google", null, "refresh")).toContain("Check OpenCode");
+  expect(modelListHint("copilot", null, "refresh")).toContain("Sign in to GitHub Copilot");
+  expect(modelListHint("ollama", [], "refresh")).toContain("Download");
+  expect(runningModelName({ provider: "openrouter", model: "vendor/model:free" } as Agent)).toBe("vendor/model:free");
+});
+
+test("ACP shows the saved name and directs empty catalogs to setup", () => {
+  expect(runningModelName({ provider: "acp", model: "Gemini CLI#unique-id" } as Agent)).toBe("Gemini CLI");
+  expect(modelListHint("acp", [], "refresh")).toContain("Add an ACP agent");
 });

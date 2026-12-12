@@ -13,11 +13,40 @@ import type { Ledger } from "./ledgers";
 import type { CheckInRun, CheckInSettings, CheckInStatus } from "./checkins";
 
 export type CliProvider = "codex" | "claude";
-export type Provider = CliProvider | "ollama" | "lmstudio" | "copilot";
+export const CLOUD_NAMES = {
+  opencode: "OpenCode Zen",
+  google: "Google Gemini",
+  xai: "xAI Grok",
+  deepseek: "DeepSeek",
+  openrouter: "OpenRouter",
+  mistral: "Mistral",
+  groq: "Groq",
+  moonshotai: "Moonshot AI (Kimi)",
+  zai: "Z.AI (GLM)",
+  minimax: "MiniMax",
+};
+export type CloudProvider = keyof typeof CLOUD_NAMES;
+export type Provider = CliProvider | "ollama" | "lmstudio" | "copilot" | "acp" | CloudProvider;
+export const isCloud = (provider: Provider): provider is CloudProvider => Object.hasOwn(CLOUD_NAMES, provider);
 
 export const isLocal = (provider: Provider): provider is "ollama" | "lmstudio" => provider === "ollama" || provider === "lmstudio";
-/** Chat through Grimoire's own text runner: no tools, files, or other Macs. */
-export const isTextOnly = (provider: Provider): provider is "ollama" | "lmstudio" | "copilot" => isLocal(provider) || provider === "copilot";
+/** Text turns without Grimoire tools, file uploads or remote hosts. ACP can run its own tools. */
+export const isTextOnly = (provider: Provider): provider is Exclude<Provider, CliProvider> => isLocal(provider) || provider === "copilot" || provider === "acp" || isCloud(provider);
+export interface AcpLaunch {
+  name: string;
+  program: string;
+  args: string[];
+  env: Record<string, string>;
+}
+
+export interface AcpEntry {
+  id: string;
+  description: string;
+  version: string;
+  website: string | null;
+  launch: AcpLaunch;
+}
+
 export type Access = "workspace" | "full";
 
 /** Background mode, for an always-on Mac. */
@@ -33,7 +62,7 @@ export interface BackgroundSettings {
 
 export type BackgroundSwitch = "runInBackground" | "startAtLogin" | "keepAwake";
 
-export const PROVIDER_NAMES: Record<Provider, string> = { codex: "Codex", claude: "Claude", ollama: "Ollama", lmstudio: "LM Studio", copilot: "GitHub Copilot" };
+export const PROVIDER_NAMES: Record<Provider, string> = { codex: "Codex", claude: "Claude", ollama: "Ollama", lmstudio: "LM Studio", copilot: "GitHub Copilot", acp: "ACP", ...CLOUD_NAMES };
 
 export interface Agent {
   id: string;
@@ -810,7 +839,11 @@ export const api = {
   onboardingNeeded: () => invoke<boolean>("onboarding_needed"),
   finishOnboarding: () => invoke<void>("finish_onboarding"),
   installProvider: (provider: CliProvider) => invoke<void>("install_provider", { provider }),
-  openSignIn: (provider: CliProvider | "copilot") => invoke<void>("open_sign_in", { provider }),
+  acpRegistry: () => invoke<AcpEntry[]>("acp_registry"),
+  addAcpAgent: (launch: AcpLaunch) => invoke<boolean>("add_acp_agent", { launch }),
+  removeAcpAgent: (id: string) => invoke<void>("remove_acp_agent", { id }),
+  opencodeModelCounts: () => invoke<Partial<Record<CloudProvider, number>>>("opencode_model_counts"),
+  openSignIn: (provider: CliProvider | "copilot" | CloudProvider) => invoke<void>("open_sign_in", { provider }),
   savePermissions: (permissions: Permissions) => invoke<Permissions>("save_permissions", { permissions }),
   getDelegation: () => invoke<Delegation>("get_delegation"),
   saveDelegation: (settings: Delegation) => invoke<Delegation>("save_delegation", { settings }),
