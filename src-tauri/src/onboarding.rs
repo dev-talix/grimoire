@@ -1,11 +1,17 @@
 //! The first-run wizard's backend: whether to show it, installing the Codex and Claude CLIs, and
 //! opening Terminal to sign in. Every command it runs is fixed here; the window only names a provider.
 
-use crate::db::Provider;
 use crate::providers::{cli_path, command};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tauri::{AppHandle, Manager, State};
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Cli {
+    Codex,
+    Claude,
+}
 
 const DONE: &str = "onboarding_done";
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(600);
@@ -16,10 +22,10 @@ static INSTALLING: AtomicBool = AtomicBool::new(false);
 /// The official installer for each CLI, run by /bin/bash with the PATH Grimoire uses for the CLIs.
 /// Claude ships a native installer that needs nothing else. Codex comes from Homebrew, or npm when
 /// Homebrew is missing. `pipefail` makes a failed download fail the install.
-pub fn install_script(provider: &Provider) -> &'static str {
+pub fn install_script(provider: &Cli) -> &'static str {
     match provider {
-        Provider::Claude => "set -o pipefail; curl -fsSL https://claude.ai/install.sh | bash",
-        Provider::Codex => {
+        Cli::Claude => "set -o pipefail; curl -fsSL https://claude.ai/install.sh | bash",
+        Cli::Codex => {
             "if command -v brew >/dev/null 2>&1; then brew install --cask codex; \
              elif command -v npm >/dev/null 2>&1; then npm install -g @openai/codex; \
              else echo 'Install Homebrew from https://brew.sh or Node.js from https://nodejs.org, then try again.' >&2; exit 127; fi"
@@ -28,16 +34,16 @@ pub fn install_script(provider: &Provider) -> &'static str {
 }
 
 /// The command that signs the CLI in. Both open a browser and wait for it.
-pub fn sign_in_command(provider: &Provider) -> &'static str {
+pub fn sign_in_command(provider: &Cli) -> &'static str {
     match provider {
-        Provider::Claude => "claude auth login",
-        Provider::Codex => "codex login",
+        Cli::Claude => "claude auth login",
+        Cli::Codex => "codex login",
     }
 }
 
 /// A Terminal script that runs the sign-in with `path`, the PATH Grimoire found the CLI on, and says
 /// whether it worked.
-pub fn sign_in_script(provider: &Provider, path: &str) -> String {
+pub fn sign_in_script(provider: &Cli, path: &str) -> String {
     let quoted = format!("'{}'", path.replace('\'', "'\\''"));
     format!(
         "#!/bin/bash\nexport PATH={quoted}\n{}\nstatus=$?\necho\nif [ $status -eq 0 ]; then echo 'Signed in. Close this window and go back to Grimoire.'; else echo \"Sign-in failed (exit $status). Close this window and try again from Grimoire.\"; fi\nexit $status\n",
@@ -70,7 +76,7 @@ pub(crate) fn finish_onboarding(state: State<'_, crate::AppState>) -> Result<(),
 }
 
 #[tauri::command]
-pub(crate) async fn install_provider(provider: Provider) -> Result<(), String> {
+pub(crate) async fn install_provider(provider: Cli) -> Result<(), String> {
     if INSTALLING.swap(true, Ordering::SeqCst) {
         return Err("Another install is still running. Wait for it to finish.".into());
     }
@@ -79,7 +85,7 @@ pub(crate) async fn install_provider(provider: Provider) -> Result<(), String> {
     result
 }
 
-async fn install(provider: &Provider) -> Result<(), String> {
+async fn install(provider: &Cli) -> Result<(), String> {
     let home = crate::home()?;
     let mut cmd = command("/bin/bash", &home.to_string_lossy());
     // Its own process group, so a timeout stops the package manager's children too.
@@ -104,12 +110,12 @@ async fn install(provider: &Provider) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub(crate) async fn open_sign_in(app: AppHandle, provider: Provider) -> Result<(), String> {
+pub(crate) async fn open_sign_in(app: AppHandle, provider: Cli) -> Result<(), String> {
     let dir = app.path().app_cache_dir().map_err(|e| e.to_string())?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let name = match provider {
-        Provider::Claude => "sign-in-claude.command",
-        Provider::Codex => "sign-in-codex.command",
+        Cli::Claude => "sign-in-claude.command",
+        Cli::Codex => "sign-in-codex.command",
     };
     let path = dir.join(name);
     std::fs::write(&path, sign_in_script(&provider, &cli_path())).map_err(|e| format!("Could not write the sign-in script: {e}"))?;
@@ -137,24 +143,24 @@ mod tests {
 
     #[test]
     fn runs_only_the_official_installers() {
-        assert_eq!(install_script(&Provider::Claude), "set -o pipefail; curl -fsSL https://claude.ai/install.sh | bash");
-        let codex = install_script(&Provider::Codex);
+        assert_eq!(install_script(&Cli::Claude), "set -o pipefail; curl -fsSL https://claude.ai/install.sh | bash");
+        let codex = install_script(&Cli::Codex);
         assert!(codex.contains("brew install --cask codex") && codex.contains("npm install -g @openai/codex"));
         assert!(codex.contains("exit 127"), "says what to install when neither package manager is there");
     }
 
     #[test]
     fn signs_in_on_the_path_grimoire_found_the_cli_on() {
-        let script = sign_in_script(&Provider::Claude, "/Users/me/.local/bin:/usr/bin");
+        let script = sign_in_script(&Cli::Claude, "/Users/me/.local/bin:/usr/bin");
         assert!(script.starts_with("#!/bin/bash\nexport PATH='/Users/me/.local/bin:/usr/bin'\nclaude auth login\n"));
         assert!(script.ends_with("exit $status\n"));
-        assert!(sign_in_script(&Provider::Codex, "/a'b").contains("export PATH='/a'\\''b'\ncodex login\n"));
+        assert!(sign_in_script(&Cli::Codex, "/a'b").contains("export PATH='/a'\\''b'\ncodex login\n"));
     }
 
     #[test]
     fn a_failed_download_fails_the_install() {
         // The same pipeline with curl replaced by a failing command.
-        let script = install_script(&Provider::Claude).replace("curl -fsSL https://claude.ai/install.sh", "false");
+        let script = install_script(&Cli::Claude).replace("curl -fsSL https://claude.ai/install.sh", "false");
         let status = std::process::Command::new("/bin/bash").args(["-c", &script]).status().unwrap();
         assert!(!status.success());
     }

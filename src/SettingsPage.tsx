@@ -1,7 +1,7 @@
 import { getVersion } from "@tauri-apps/api/app";
 import { createEffect, createSignal, For, Match, onSettled, Show, Switch } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { api, createFetch, errorText, PROVIDER_NAMES, type Agent, type DockEdge, type Provider, type ProviderStatus, type Settings } from "./api";
+import { api, createFetch, errorText, type Agent, type DockEdge, type Settings } from "./api";
 import BotAvatar from "./BotAvatar";
 import { Page, Segmented, Toggle } from "./ui";
 import { ThemePicker } from "./ThemeEditor";
@@ -10,7 +10,7 @@ import { BackgroundSection } from "./BackgroundSettings";
 import { appIcon, readMode, setAppIcon, setMode, type AppIconSetting, type ModeSetting } from "./themeStore";
 import nightIcon from "./assets/icon-night.svg";
 import paperIcon from "./assets/icon-paper.svg";
-import { BarsIcon, BellIcon, ChannelIcon, CloseIcon, DownloadIcon, GearIcon, LinkIcon, PaletteIcon, PhoneIcon, PlugIcon, RefreshIcon, ScrollIcon, ShieldIcon, VaultIcon } from "./icons";
+import { BarsIcon, BellIcon, ChannelIcon, CloseIcon, DownloadIcon, GearIcon, LinkIcon, PaletteIcon, PhoneIcon, PlugIcon, KeyIcon, ScrollIcon, ShieldIcon, VaultIcon } from "./icons";
 import ChannelsPage from "./ChannelsPage";
 import SkillsPage from "./SkillsPage";
 import ConnectorsPage from "./ConnectorsPage";
@@ -19,66 +19,26 @@ import PhonePage from "./PhonePage";
 import { shortcutFromKey, shortcutLabel } from "./quick";
 import NotificationsPage from "./NotificationsPage";
 import UpdatesPage from "./UpdatesPage";
+import ModelsPage from "./ModelsPage";
 import UsagePage from "./UsagePage";
 import PermissionsPage from "./PermissionsPage";
 import VaultPage from "./VaultPage";
 import "./settings.css";
 
-type Billing = Settings["claudeBilling"];
-
-const PROVIDERS: Provider[] = ["codex", "claude"];
 const APP_ICONS: { value: AppIconSetting; label: string; art: string[] }[] = [
   { value: "auto", label: "Match appearance", art: [paperIcon, nightIcon] },
   { value: "paper", label: "Paper", art: [paperIcon] },
   { value: "night", label: "Night", art: [nightIcon] },
 ];
 
-export function accountState(status: ProviderStatus | undefined): "loading" | "ok" | "unknown" | "off" {
-  if (!status) return "loading";
-  if (!status.installed || status.signedIn === false) return "off";
-  return status.signedIn ? "ok" : "unknown";
-}
-
-export function accountSummary(status: ProviderStatus | undefined): string {
-  if (!status) return "Checking…";
-  if (!status.installed) return "Not installed";
-  if (status.signedIn === false) return "Not signed in";
-  if (status.signedIn) return status.method ? `Signed in with ${status.method}` : "Signed in";
-  return "Sign-in status unknown";
-}
-
-// Renders `backticked` spans as inline code.
-export function WithCode(props: { text: string }) {
-  return <For each={props.text.split("`")}>{(part, i) => (i() % 2 ? <code>{part}</code> : part)}</For>;
-}
-
-
 function GeneralSettings(props: { agents: Agent[] }) {
-  const [statuses, setStatuses] = createSignal<ProviderStatus[]>();
-  const [checking, setChecking] = createSignal(false);
-  const [statusError, setStatusError] = createSignal("");
-
-  const checkAccounts = async () => {
-    if (checking()) return;
-    setChecking(true);
-    setStatusError("");
-    try {
-      setStatuses(await api.providerStatus());
-    } catch (e) {
-      setStatusError(errorText(e));
-    } finally {
-      setChecking(false);
-    }
-  };
-  onSettled(() => void checkAccounts());
-
   const [settings, setSettings] = createSignal<Settings>({
     claudeBilling: "subscription",
     dockEdge: "off",
     quickAskEnabled: true,
     quickAskShortcut: "CommandOrControl+Shift+Space",
   });
-  const [billingError, setBillingError] = createSignal("");
+  const [settingsError, setSettingsError] = createSignal("");
   const [dockError, setDockError] = createSignal("");
   // Familiars left out of the dock; every other one shows, including new ones.
   const [dockHidden, setDockHidden] = createSignal<string[]>([]);
@@ -93,8 +53,7 @@ function GeneralSettings(props: { agents: Agent[] }) {
       setDockError(errorText(e));
     });
   };
-  api.getSettings().then(setSettings, (e) => setBillingError(errorText(e)));
-  const billing = () => settings().claudeBilling;
+  api.getSettings().then(setSettings, (e) => setSettingsError(errorText(e)));
 
   // Saves run one at a time, each on what the last one left, so a refused shortcut can't ride along
   // with the next change. A refused save shows what Grimoire actually kept.
@@ -112,10 +71,6 @@ function GeneralSettings(props: { agents: Agent[] }) {
       }
     });
     return saving;
-  };
-
-  const changeBilling = (next: Billing) => {
-    if (next !== billing()) void saveSetting({ claudeBilling: next }, setBillingError);
   };
 
   const changeDock = (next: DockEdge) => {
@@ -153,73 +108,7 @@ function GeneralSettings(props: { agents: Agent[] }) {
   return (
     <Page title="General">
       <div class="settings">
-        <div class="section-title settings-caption">
-          <h2>Accounts</h2>
-          <button
-            type="button"
-            class={["icon-button", { spinning: checking() }]}
-            aria-label="Check again"
-            title="Check again"
-            aria-busy={checking() ? "true" : "false"}
-            disabled={checking()}
-            onClick={checkAccounts}
-          >
-            <RefreshIcon />
-          </button>
-        </div>
-        <div class="list">
-          <For each={PROVIDERS}>
-            {(provider) => {
-              const status = () => statuses()?.find((s) => s.provider === provider);
-              return (
-                <div class="list-row settings-row">
-                  <span class="status-dot" data-state={accountState(status())} aria-hidden="true" />
-                  <div class="list-main">
-                    <div class="list-title">{PROVIDER_NAMES[provider]}</div>
-                    <div class="list-sub">{accountSummary(status())}</div>
-                    <Show when={status()?.detail}>{(detail) => <p class="settings-detail"><WithCode text={detail()} /></p>}</Show>
-                  </div>
-                  <Show when={status()?.version}>{(version) => <span class="settings-value">{version()}</span>}</Show>
-                </div>
-              );
-            }}
-          </For>
-        </div>
-        <Show when={statusError()}>
-          <div class="error-box settings-error">{statusError()}</div>
-        </Show>
-
-        <h2 class="section-title">Claude billing</h2>
-        <div class="list">
-          <div class="list-row">
-            <div class="list-main">
-              <div class="list-title">Pay with</div>
-            </div>
-            <Segmented
-              label="Pay for Claude with"
-              value={billing()}
-              options={[
-                { value: "subscription", label: "Claude subscription" },
-                { value: "api", label: "API key" },
-              ]}
-              onChange={changeBilling}
-            />
-          </div>
-        </div>
-        <p class="hint settings-footnote">
-          <Show
-            when={billing() === "api"}
-            fallback="Recommended. Claude uses your claude.ai Pro or Max sign-in, and Grimoire hides any Anthropic API key from it."
-          >
-            Claude uses the Anthropic API key in your environment, and that key is billed.
-          </Show>
-          <br />
-          Changing this restarts idle Claude familiars.
-        </p>
-        <Show when={billingError()}>
-          <div class="error-box settings-error">{billingError()}</div>
-        </Show>
-
+        <Show when={settingsError()}><div class="error-box settings-error">{settingsError()}</div></Show>
         <h2 class="section-title">Dock</h2>
         <div class="list">
           <div class="list-row">
@@ -387,11 +276,12 @@ function AppearanceSettings() {
   );
 }
 
-export type SettingsSection = "general" | "appearance" | "notifications" | "vault" | "connectors" | "permissions" | "links" | "phone" | "usage" | "updates" | "channels" | "skills";
+export type SettingsSection = "general" | "models" | "appearance" | "notifications" | "vault" | "connectors" | "permissions" | "links" | "phone" | "usage" | "updates" | "channels" | "skills";
 
 /** The sections, with words the ⌘K palette also finds them by. */
 export const SETTINGS_SECTIONS: { id: SettingsSection; label: string; icon: () => JSX.Element; keywords: string }[] = [
-  { id: "general", label: "General", icon: GearIcon, keywords: "claude billing dock providers about menu bar quick ask shortcut hotkey background login awake sleep" },
+  { id: "general", label: "General", icon: GearIcon, keywords: "dock about menu bar quick ask shortcut hotkey background login awake sleep" },
+  { id: "models", label: "Models & plans", icon: KeyIcon, keywords: "accounts providers subscriptions sign in codex chatgpt claude billing api key local ollama lm studio" },
   { id: "appearance", label: "Appearance", icon: PaletteIcon, keywords: "theme dark light mode app icon colors" },
   { id: "notifications", label: "Notifications", icon: BellIcon, keywords: "alerts banners finished approvals rituals" },
   { id: "vault", label: "Vault", icon: VaultIcon, keywords: "keychain passwords logins api keys cards secrets" },
@@ -435,6 +325,9 @@ export default function SettingsPage(props: { section?: SettingsSection; agents:
       <Switch>
         <Match when={section() === "general"}>
           <GeneralSettings agents={props.agents} />
+        </Match>
+        <Match when={section() === "models"}>
+          <ModelsPage />
         </Match>
         <Match when={section() === "appearance"}>
           <AppearanceSettings />

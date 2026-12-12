@@ -120,6 +120,10 @@
   margin-top: 2px;
 }
 
+.meta .ghost {
+  color: var(--text);
+}
+
 .meta .status {
   color: var(--muted);
 }
@@ -453,6 +457,16 @@
   color: var(--text);
 }
 
+.composer-footer .chip[aria-haspopup="menu"] {
+  min-width: 0;
+}
+
+.chip-model {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .chip-provider {
   font-weight: 600;
   color: var(--text);
@@ -582,6 +596,7 @@
 }
 
 .picker-name {
+  overflow-wrap: anywhere;
   font-size: 13px;
   font-weight: 500;
 }

@@ -11,6 +11,7 @@ pub struct ProviderStatus {
     pub version: Option<String>,
     pub signed_in: Option<bool>,
     pub method: Option<String>,
+    pub plan: Option<String>,
     pub detail: Option<String>,
 }
 
@@ -29,7 +30,7 @@ fn first_version(text: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-pub fn parse_claude_auth(text: &str) -> (Option<bool>, Option<String>) {
+pub fn parse_claude_auth(text: &str) -> (Option<bool>, Option<String>, Option<String>) {
     let start = text.find('{');
     let parsed = start.and_then(|s| serde_json::from_str::<Value>(&text[s..]).ok());
     match parsed {
@@ -41,9 +42,10 @@ pub fn parse_claude_auth(text: &str) -> (Option<bool>, Option<String>) {
                 Some(other) => Some(other.replace('_', " ")),
                 None => None,
             };
-            (signed_in, method)
+            let plan = json["subscriptionType"].as_str().filter(|s| !s.is_empty()).map(str::to_string);
+            (signed_in, method, plan)
         }
-        None => (None, None),
+        None => (None, None, None),
     }
 }
 
@@ -71,24 +73,24 @@ pub async fn check(provider: &'static str) -> ProviderStatus {
             version: None,
             signed_in: None,
             method: None,
+            plan: None,
             detail: Some(format!("Install the `{provider}` command-line tool, then check again.")),
         };
     };
-    let (signed_in, method, raw) = if provider == "claude" {
+    let (signed_in, method, plan) = if provider == "claude" {
         let output = run("claude", &["auth", "status"]).await.map(|(_, t)| t).unwrap_or_default();
-        let (signed_in, method) = parse_claude_auth(&output);
-        (signed_in, method, output)
+        parse_claude_auth(&output)
     } else {
         let output = run("codex", &["login", "status"]).await.map(|(_, t)| t).unwrap_or_default();
         let (signed_in, method) = parse_codex_login(&output);
-        (signed_in, method, output)
+        (signed_in, method, None)
     };
     let detail = match signed_in {
         Some(false) => Some(format!("Run `{provider} {}` in a terminal to sign in.", if provider == "claude" { "auth login" } else { "login" })),
-        None => Some(format!("Could not read the sign-in state: {}", raw.lines().next().unwrap_or("no output"))),
+        None => Some("Could not read the sign-in state. Refresh to try again.".into()),
         Some(true) => None,
     };
-    ProviderStatus { provider, installed: true, version: first_version(&version_text), signed_in, method, detail }
+    ProviderStatus { provider, installed: true, version: first_version(&version_text), signed_in, method, plan, detail }
 }
 
 #[cfg(test)]
@@ -97,10 +99,11 @@ mod tests {
 
     #[test]
     fn reads_claude_auth_json() {
-        let text = r#"{"loggedIn": true, "authMethod": "oauth_token", "apiProvider": "firstParty"}"#;
-        assert_eq!(parse_claude_auth(text), (Some(true), Some("Claude subscription".into())));
-        assert_eq!(parse_claude_auth(r#"{"loggedIn": false}"#), (Some(false), None));
-        assert_eq!(parse_claude_auth("command not found"), (None, None));
+        let text = r#"{"loggedIn": true, "authMethod": "oauth_token", "apiProvider": "firstParty", "subscriptionType": "max"}"#;
+        assert_eq!(parse_claude_auth(text), (Some(true), Some("Claude subscription".into()), Some("max".into())));
+        assert_eq!(parse_claude_auth(r#"{"loggedIn": false}"#), (Some(false), None, None));
+        assert_eq!(parse_claude_auth(r#"{"loggedIn":true,"authMethod":"api_key"}"#), (Some(true), Some("API key".into()), None));
+        assert_eq!(parse_claude_auth("command not found"), (None, None, None));
     }
 
     #[test]

@@ -10,7 +10,7 @@ import "./usage.css";
 
 const DAYS = 7;
 
-function Meter(props: { window: LimitWindow }) {
+export function Meter(props: { window: LimitWindow }) {
   const high = () => props.window.percent >= 90;
   return (
     <div class="usage-meter">
@@ -32,7 +32,7 @@ function Meter(props: { window: LimitWindow }) {
         <span style={{ width: `${Math.max(props.window.percent, 0.6)}%` }} />
       </div>
       <Show when={high()}>
-        <p class="usage-warning">Almost at this limit.</p>
+        <p class="usage-warning">{props.window.percent >= 100 ? "Limit reached." : "Almost at this limit."}</p>
       </Show>
     </div>
   );
@@ -57,7 +57,7 @@ function PlanCard(props: { name: string; plan?: string | null; windows: LimitWin
   );
 }
 
-const planName = (plan: unknown) => (typeof plan === "string" && plan ? `${plan.charAt(0).toUpperCase()}${plan.slice(1)} plan` : null);
+export const planName = (plan: unknown) => (typeof plan === "string" && plan ? `${plan.charAt(0).toUpperCase()}${plan.slice(1)} plan` : null);
 const dayName = (start: number) => new Date(start).toLocaleDateString(undefined, { weekday: "short" });
 const fullDay = (start: number) => new Date(start).toLocaleDateString(undefined, { weekday: "long", month: "short", day: "numeric" });
 

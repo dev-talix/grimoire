@@ -1,7 +1,7 @@
 import { createSignal, For, onSettled, Show } from "solid-js";
-import { api, errorText, PROVIDER_NAMES, type Provider, type ProviderStatus } from "./api";
+import { api, errorText, PROVIDER_NAMES, type CliProvider as Provider, type ProviderStatus } from "./api";
 import BotAvatar from "./BotAvatar";
-import { accountState, accountSummary, WithCode } from "./SettingsPage";
+import { accountState, accountSummary, WithCode } from "./ModelsPage";
 import { defaultProvider, ready, starterDraft, STARTERS, type Starter } from "./starters";
 import { Segmented } from "./ui";
 import "./settings.css";
@@ -78,7 +78,7 @@ export default function Onboarding(props: { onCreated: (agentId: string) => void
             <>
               <h1>Welcome to Grimoire</h1>
               <p class="hint">
-                Familiars run on the Codex or Claude command-line tools. Install and sign in to at least one. Grimoire checks for both and can install either.
+                Sign in to Codex or Claude, or skip setup to use a local model with Ollama or LM Studio.
               </p>
               <div class="list">
                 <For each={PROVIDERS}>

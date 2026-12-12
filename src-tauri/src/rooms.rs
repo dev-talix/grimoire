@@ -399,13 +399,14 @@ pub fn prompt_for(db: &Db, room: &Room, member: &Member, first: bool) -> Result<
             "SELECT {MESSAGE_COLUMNS} FROM room_messages WHERE room_id = ?1 AND id > ?2 AND kind IN ('user', 'reply', 'pass')
              AND status != 'streaming' ORDER BY id"
         ))?;
-        let rows = stmt.query_map(params![room.id, seen], row_to_message)?;
+        // A stateless model needs the room's transcript again on every turn.
+        let rows = stmt.query_map(params![room.id, if first { 0 } else { seen }], row_to_message)?;
         rows.collect()
     })?;
     let last = rows.last().map_or(seen, |r| r.id);
     let mut lines: Vec<String> = rows
         .iter()
-        .filter(|r| r.agent_id.as_deref() != Some(&member.agent_id) || r.kind == kind::PASS)
+        .filter(|r| first || r.agent_id.as_deref() != Some(&member.agent_id) || r.kind == kind::PASS)
         .filter_map(|r| {
             let who = r.name.as_deref().unwrap_or("A familiar who left");
             match r.kind.as_str() {
@@ -1076,6 +1077,8 @@ mod tests {
 
         say(Some(&b), kind::REPLY, "Otters eat fish.", None);
         say(None, kind::USER, "Thanks!", None);
+        let (fresh, _) = prompt_for(&db, &room, &b, true).unwrap();
+        assert!(fresh.contains("What do otters eat?") && fresh.contains("Scribe: Otters eat fish."));
         let (next, _) = prompt_for(&db, &room, &b, false).unwrap();
         assert!(next.starts_with("You're Scribe"), "the room is introduced every turn");
         assert!(next.ends_with("New in the room since your last turn:\n\nThe person: Thanks!\n\nIt's your turn."), "its own reply is left out");

@@ -1,0 +1,199 @@
+import { createSignal, For, onSettled, Show } from "solid-js";
+import { api, createFetch, errorText, PROVIDER_NAMES, relativeTime, type CliProvider, type PlanLimits, type ProviderStatus, type Settings } from "./api";
+import { RefreshIcon } from "./icons";
+import { DEFAULT_PROVIDER_KEY, preferredProvider, PROVIDERS } from "./models";
+import { Page, Segmented } from "./ui";
+import { claudeWindows, codexWindows } from "./usage";
+import { Meter, planName } from "./UsagePage";
+
+export function accountState(status: ProviderStatus | undefined): "loading" | "ok" | "unknown" | "off" {
+  if (!status) return "loading";
+  if (!status.installed || status.signedIn === false) return "off";
+  return status.signedIn ? "ok" : "unknown";
+}
+
+export function accountSummary(status: ProviderStatus | undefined): string {
+  if (!status) return "Checking…";
+  if (!status.installed) return "Not installed";
+  if (status.signedIn === false) return "Not signed in";
+  if (status.signedIn) return status.method ? `Signed in with ${status.method}` : "Signed in";
+  return "Sign-in status unknown";
+}
+
+// Renders `backticked` spans as inline code.
+export function WithCode(props: { text: string }) {
+  return <For each={props.text.split("`")}>{(part, i) => (i() % 2 ? <code>{part}</code> : part)}</For>;
+}
+
+function LocalModels(props: { provider: "ollama" | "lmstudio"; refresh: number }) {
+  const catalog = createFetch(() => props.refresh, () => api.listModels(props.provider));
+  const name = PROVIDER_NAMES[props.provider];
+  const port = props.provider === "ollama" ? 11434 : 1234;
+  const state = () => catalog() === undefined ? "Checking…" : catalog() === null ? "Unavailable" : catalog()?.length ? "Ready" : "No models";
+  return (
+    <div class="list-row settings-row">
+      <span class="status-dot" data-state={catalog() === undefined ? "loading" : catalog() === null ? "off" : catalog()?.length ? "ok" : "unknown"} aria-hidden="true" />
+      <div class="list-main">
+        <div class="model-heading">
+          <span class="list-title">{name}</span>
+          <span class="settings-value model-state" role="status">{state()}</span>
+        </div>
+        <Show when={catalog() !== undefined}>
+          <p class="settings-detail">
+            {catalog() === null
+              ? `Check that the ${name} server is running on port ${port}, then refresh.`
+              : catalog()?.length
+                ? catalog()?.map((m) => m.name).join(", ")
+                : `Download a chat model in ${name}, then refresh.`}
+          </p>
+        </Show>
+      </div>
+    </div>
+  );
+}
+
+export default function ModelsPage() {
+  const [refresh, setRefresh] = createSignal(0);
+  const [statuses, setStatuses] = createSignal<ProviderStatus[]>();
+  const [limits, setLimits] = createSignal<PlanLimits>();
+  const [billing, setBilling] = createSignal<Settings["claudeBilling"]>();
+  const [preferred, setPreferred] = createSignal(preferredProvider());
+  const [checking, setChecking] = createSignal(false);
+  const [saving, setSaving] = createSignal(false);
+  const [error, setError] = createSignal("");
+  const status = (provider: CliProvider) => statuses()?.find((s) => s.provider === provider);
+
+  const check = async () => {
+    if (checking()) return;
+    setChecking(true);
+    setError("");
+    try {
+      const [accounts, settings] = await Promise.all([api.providerStatus(), api.getSettings()]);
+      setStatuses(accounts);
+      setBilling(settings.claudeBilling);
+      setLimits(undefined);
+      if (accounts.some((s) => s.signedIn && s.method !== "API key")) setLimits(await api.planLimits());
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setChecking(false);
+    }
+  };
+  onSettled(() => void check());
+
+  const changeBilling = async (next: Settings["claudeBilling"]) => {
+    if (checking() || saving() || next === billing()) return;
+    setSaving(true);
+    setError("");
+    try {
+      const settings = await api.saveSettings({ ...(await api.getSettings()), claudeBilling: next });
+      setBilling(settings.claudeBilling);
+      await check();
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const refreshButton = (
+    <button type="button" class="ghost small" disabled={checking() || saving()} onClick={() => {
+      setRefresh((n) => n + 1);
+      void check();
+    }}>
+      <RefreshIcon /> {checking() ? "Checking…" : "Refresh"}
+    </button>
+  );
+  return (
+    <Page title="Models & plans" actions={refreshButton}>
+      <div class="settings model-settings">
+        <Show when={error()}><p class="error-box settings-error" role="alert">{error()}</p></Show>
+        <h2 class="section-title">Accounts on this Mac</h2>
+        <div class="list">
+          <For each={["codex", "claude"] as const}>
+            {(provider) => {
+              const account = () => status(provider);
+              const codex = provider === "codex";
+              const windows = () => codex ? codexWindows(limits()?.codex) : claudeWindows(limits()?.claude?.info);
+              const plan = () => codex ? planName((limits()?.codex?.rateLimits as { planType?: string })?.planType) : planName(account()?.plan);
+              const subscription = () => account()?.signedIn && account()?.method !== "API key";
+              return (
+                <div class="list-row settings-row">
+                  <span class="status-dot" data-state={accountState(account())} aria-hidden="true" />
+                  <div class="list-main">
+                    <div class="model-heading">
+                      <span class="list-title">{PROVIDER_NAMES[provider]}</span>
+                      <Show when={account()?.version}>{(v) => <span class="settings-value">{v()}</span>}</Show>
+                    </div>
+                    <p class="settings-detail" role="status">
+                      <Show when={subscription() && plan()} fallback={accountSummary(account())}>
+                        {(p) => `Signed in with a ${codex ? "ChatGPT" : "Claude"} ${p()}`}
+                      </Show>
+                    </p>
+                    <Show when={account()?.detail}>
+                      {(detail) => <p class="settings-detail"><WithCode text={detail()} /></p>}
+                    </Show>
+                    <Show when={subscription() && limits()}>
+                      <For each={windows()}>{(window) => <Meter window={window} />}</For>
+                      <Show when={!windows().length}>
+                        <p class="settings-detail">{codex ? "Plan limits unavailable." : "Limits appear after a Claude reply."}</p>
+                      </Show>
+                      <Show when={!codex && limits()?.claude}>{(last) => <p class="settings-detail">Last reported {relativeTime(last().at)}</p>}</Show>
+                    </Show>
+                    <Show when={!codex && billing()}>
+                      <div class="model-billing">
+                        <span>Claude billing</span>
+                        <Segmented
+                          label="Pay for Claude with"
+                          value={billing()!}
+                          options={[
+                            { value: "subscription", label: "Subscription", disabled: saving() || checking() },
+                            { value: "api", label: "API key", disabled: saving() || checking() },
+                          ]}
+                          onChange={changeBilling}
+                        />
+                      </div>
+                      <p class="settings-detail">
+                        {billing() === "api" ? "Claude can use your environment's API key. API usage is billed separately." : "Grimoire hides Anthropic API keys from Claude Code."}
+                        {" "}Changes restart idle Claude sessions.
+                      </p>
+                    </Show>
+                  </div>
+                  <Show when={account()?.installed && !account()?.signedIn}>
+                    <button type="button" class="ghost small" onClick={() => api.openSignIn(provider).catch((e) => setError(errorText(e)))}>Sign in</button>
+                  </Show>
+                </div>
+              );
+            }}
+          </For>
+        </div>
+        <h2 class="section-title">Local models</h2>
+        <div class="list">
+          <LocalModels provider="ollama" refresh={refresh()} />
+          <LocalModels provider="lmstudio" refresh={refresh()} />
+        </div>
+        <p class="hint settings-footnote">Local chat uses text and memory. It needs no subscription and has no access to files or tools.</p>
+        <h2 class="section-title">New familiars</h2>
+        <div class="list">
+          <label class="list-row model-default">
+            <span class="list-main">Default provider</span>
+            <select value={preferred()} onChange={(e) => {
+              const next = PROVIDERS.find((id) => id === e.currentTarget.value);
+              if (!next) return;
+              try {
+                localStorage.setItem(DEFAULT_PROVIDER_KEY, next);
+                setPreferred(next);
+              } catch {
+                e.currentTarget.value = preferred();
+                setError("Couldn't save the default provider on this Mac.");
+              }
+            }}>
+              <For each={PROVIDERS}>{(id) => <option value={id}>{PROVIDER_NAMES[id]}</option>}</For>
+            </select>
+          </label>
+        </div>
+        <p class="hint settings-footnote">Existing familiars keep their provider. If a limit is reached or a model is missing, the task pauses until you retry.</p>
+      </div>
+    </Page>
+  );
+}

@@ -2,9 +2,9 @@ import { createEffect, createSignal, For, onCleanup, onSettled, Show } from "sol
 import AvatarStudio from "./AvatarStudio";
 import { Segmented, Toggle } from "./ui";
 import { inkFor, randomAvatar, type Avatar } from "./avatar";
-import { api, createFetch, errorText, onEvent, onMountAsync, PROVIDER_NAMES, shortPath, type Access, type Agent, type Coven, type HostCheck, type MacApp, type Peer, type Provider } from "./api";
+import { api, createFetch, errorText, isLocal, onEvent, onMountAsync, PROVIDER_NAMES, shortPath, type Access, type Agent, type CliProvider, type Coven, type HostCheck, type MacApp, type Peer, type Provider } from "./api";
 import { runsOnOptions } from "./linked";
-import { effortName, modelCatalog, modelName } from "./models";
+import { effortName, modelCatalog, modelName, preferredProvider, PROVIDERS } from "./models";
 import { BudgetField } from "./BudgetControls";
 import { formatTokens, parseTokens, type BudgetPeriod } from "./budgets";
 import { ExportButton } from "./ImportExport";
@@ -16,7 +16,7 @@ import "./connectors.css";
 import { CheckInsField } from "./CheckInSettings";
 import { sameSettings, settingsOf, type CheckInSettings, type CheckInStatus } from "./checkins";
 
-const ACCESS_HELP: Record<Provider, Record<Access, string>> = {
+const ACCESS_HELP: Record<CliProvider, Record<Access, string>> = {
   codex: {
     workspace: "Runs in the Codex sandbox and changes files only in its workspace.",
     full: "Runs without a sandbox. It can change any file and use the network.",
@@ -31,7 +31,7 @@ function checkSummary(result: HostCheck | string, provider: Provider): string {
   if (typeof result === "string") return result;
   if (!result.reachable) return result.error ?? "Could not connect.";
   const where = (path: string | null) => path ?? "not found";
-  const missing = result[provider] ? "" : ` Install ${PROVIDER_NAMES[provider]} on that Mac before you summon this familiar.`;
+  const missing = isLocal(provider) || result[provider] ? "" : ` Install ${PROVIDER_NAMES[provider]} on that Mac before you summon this familiar.`;
   return `Connected. Codex: ${where(result.codex)}. Claude: ${where(result.claude)}.${missing}`;
 }
 
@@ -46,11 +46,13 @@ export default function AgentForm(props: {
 }) {
   const editing = !!props.agent;
   const [name, setName] = createSignal(props.agent?.name ?? "");
-  const [provider, setProvider] = createSignal<Provider>(props.agent?.provider ?? "codex");
+  const [provider, setProvider] = createSignal<Provider>(props.agent?.provider ?? preferredProvider());
   const [model, setModel] = createSignal(props.agent?.model ?? "");
   const [effort, setEffort] = createSignal(props.agent?.effort ?? "");
   const [coven, setCoven] = createSignal(props.agent?.covenId ?? "");
-  const catalog = createFetch(provider, modelCatalog);
+  const local = () => isLocal(provider());
+  const [refresh, setRefresh] = createSignal(0);
+  const catalog = createFetch(() => [provider(), refresh()] as const, ([id]) => modelCatalog(id));
   const models = () => catalog() ?? [];
   const efforts = () =>
     models().find((m) => m.id === model())?.efforts ??
@@ -60,6 +62,11 @@ export default function AgentForm(props: {
     return fallback ? `Default (${modelName(fallback, models())})` : "Default";
   };
   const chooseProvider = (next: Provider) => {
+    if (provider() === next) return;
+    if (isLocal(next)) {
+      setRunsOn("here");
+      setAccess("workspace");
+    }
     setProvider(next);
     setModel("");
     setEffort("");
@@ -163,7 +170,7 @@ export default function AgentForm(props: {
     }, () => undefined);
   });
   // Connectors go through the tool socket on this Mac, so familiars elsewhere can't use them yet.
-  const connectorsHere = () => !linkedMac() && !remote() && !props.agent?.host && !props.agent?.home;
+  const connectorsHere = () => !local() && !linkedMac() && !remote() && !props.agent?.host && !props.agent?.home;
   // Mac apps run on this Mac too, and start off for every familiar.
   const [macApps, setMacApps] = createSignal<MacApp[]>([]);
   onSettled(() => {
@@ -175,6 +182,10 @@ export default function AgentForm(props: {
   const submit = async (e: SubmitEvent) => {
     e.preventDefault();
     setError("");
+    if (local() && !model()) {
+      setError("Choose a downloaded model first.");
+      return;
+    }
     const tokens = parseTokens(budget());
     if (Number.isNaN(tokens)) {
       setError("Write the budget as a number of tokens, like 50000 or 50k, or leave it empty for no limit.");
@@ -208,7 +219,7 @@ export default function AgentForm(props: {
                   name: name(),
                   provider: provider(),
                   model: model(),
-                  workspace: workspace(),
+                  workspace: local() ? "" : workspace(),
                   access: access(),
                   avatar: avatar(),
                   effort: effort(),
@@ -298,7 +309,7 @@ export default function AgentForm(props: {
                   <span>Runs on</span>
                   <p class="readonly">
                     {PROVIDER_NAMES[provider()]}
-                    {props.agent!.host ? ` on ${props.agent!.host}` : ""} in {shortPath(props.agent!.workspace)}
+                    {local() ? " on this Mac" : `${props.agent!.host ? ` on ${props.agent!.host}` : ""} in ${shortPath(props.agent!.workspace)}`}
                   </p>
                 </div>
                 <Show when={props.agent!.host}>
@@ -319,38 +330,49 @@ export default function AgentForm(props: {
               </>
             }
           >
-            <div class="field">
+            <label class="field">
               <span>Provider</span>
-              <Segmented
-                label="Provider"
-                value={provider()}
-                options={[
-                  { value: "codex", label: "Codex" },
-                  { value: "claude", label: "Claude" },
-                ]}
-                onChange={chooseProvider}
-              />
-            </div>
+              <select value={provider()} onChange={(e) => chooseProvider(e.currentTarget.value as Provider)}>
+                <For each={PROVIDERS}>{(id) => <option value={id}>{PROVIDER_NAMES[id]}{isLocal(id) ? " (local)" : ""}</option>}</For>
+              </select>
+            </label>
           </Show>
 
-          <label class="field">
+          <label class={["field", { wide: local() }]}>
             <span>Model</span>
-            <select value={model()} onChange={(e) => setModel(e.currentTarget.value)}>
-              <option value="">{defaultLabel()}</option>
+            <select value={model()} required={local()} disabled={local() && !models().length} onChange={(e) => {
+              setModel(e.currentTarget.value);
+              if (!efforts().includes(effort())) setEffort("");
+            }}>
+              <option value="" disabled={local()}>{local() ? (catalog() === undefined ? "Checking models…" : "Choose a downloaded model") : defaultLabel()}</option>
               <For each={models()}>{(option) => <option value={option.id}>{option.name}</option>}</For>
               <Show when={model() && !models().some((m) => m.id === model())}>
-                <option value={model()}>{modelName(model())}</option>
+                <option value={model()}>{local() ? model() : modelName(model())}</option>
               </Show>
             </select>
           </label>
 
-          <label class="field">
-            <span>Effort</span>
-            <select value={effort()} onChange={(e) => setEffort(e.currentTarget.value)}>
-              <option value="">Default</option>
-              <For each={efforts()}>{(level) => <option value={level}>{effortName(level)}</option>}</For>
-            </select>
-          </label>
+          <Show when={local()} fallback={
+            <label class="field">
+              <span>Effort</span>
+              <select value={effort()} onChange={(e) => setEffort(e.currentTarget.value)}>
+                <option value="">Default</option>
+                <For each={efforts()}>{(level) => <option value={level}>{effortName(level)}</option>}</For>
+              </select>
+            </label>
+          }>
+            <div class="field wide">
+              <div class="model-heading">
+                <p class="hint" role="status">
+                  {catalog() === null ? `Start ${PROVIDER_NAMES[provider()]} on this Mac, then refresh.`
+                    : catalog()?.length === 0 ? "Download a chat model, then refresh."
+                    : model() && catalog() && !models().some((m) => m.id === model()) ? "The saved model is unavailable. Load it or choose another."
+                    : "Text and memory only. Local models can't use files, apps or tools."}
+                </p>
+                <button type="button" class="ghost small" disabled={catalog() === undefined} onClick={() => setRefresh((n) => n + 1)}>Refresh models</button>
+              </div>
+            </div>
+          </Show>
 
           <Show when={props.covens?.length && !linkedMac()}>
             <label class="field">
@@ -362,7 +384,7 @@ export default function AgentForm(props: {
             </label>
           </Show>
 
-          <Show when={!editing}>
+          <Show when={!editing && !local()}>
             <div class="field wide">
               <span>Runs on</span>
               <Segmented label="Runs on" value={runsOn()} options={runsOnOptions(peers())} onChange={setRunsOn} />
@@ -455,62 +477,64 @@ export default function AgentForm(props: {
             {(value) => <CheckInsField agent={props.agent!} value={value()} status={checkinStatus()} onChange={setCheckins} />}
           </Show>
 
-          <div class="field wide">
-            <span>Mac apps</span>
-            <Show when={connectorsHere()} fallback={<p class="hint">Mac apps only work for familiars on this Mac.</p>}>
-              <div class="list connector-toggles">
-                <For each={macApps()}>
-                  {(app) => (
-                    <div class="list-row">
-                      <div class="list-main">
-                        <span class="list-title">{app.name}</span>
-                        <span class="list-sub">{app.description}</span>
-                      </div>
-                      <Toggle label={`Use ${app.name}`} checked={app.on} onChange={(on) => setMacApps((list) => list.map((a) => (a.id === app.id ? { ...a, on } : a)))} />
-                    </div>
-                  )}
-                </For>
-              </div>
-              <p class="hint">macOS asks the first time a familiar uses each app. The tools appear in new chats.</p>
-            </Show>
-          </div>
-
-          <Show when={connectorsHere()}>
+          <Show when={!local()}>
             <div class="field wide">
-              <span>Skills</span>
-              <Show when={skills().length > 0} fallback={<p class="hint">Add skills in Settings, under Skills, then turn them on here. Familiars can save their own too.</p>}>
+              <span>Mac apps</span>
+              <Show when={connectorsHere()} fallback={<p class="hint">Mac apps only work for familiars on this Mac.</p>}>
                 <div class="list connector-toggles">
-                  <For each={skills()}>
-                    {(s) => (
+                  <For each={macApps()}>
+                    {(app) => (
                       <div class="list-row">
                         <div class="list-main">
-                          <span class="list-title">{s.name}</span>
-                          <span class="list-sub" title={s.description}>
-                            {s.description}
-                          </span>
+                          <span class="list-title">{app.name}</span>
+                          <span class="list-sub">{app.description}</span>
                         </div>
-                        <Toggle label={`Use ${s.name}`} checked={skillsOn().includes(s.name)} onChange={(on) => setSkillsOn((names) => toggleId(names, s.name, on))} />
+                        <Toggle label={`Use ${app.name}`} checked={app.on} onChange={(on) => setMacApps((list) => list.map((a) => (a.id === app.id ? { ...a, on } : a)))} />
                       </div>
                     )}
                   </For>
                 </div>
+                <p class="hint">macOS asks the first time a familiar uses each app. The tools appear in new chats.</p>
               </Show>
             </div>
-          </Show>
 
-          <div class="field wide">
-            <span>Access</span>
-            <Segmented
-              label="Access"
-              value={access()}
-              options={[
-                { value: "workspace", label: "Workspace only" },
-                { value: "full", label: "Full access" },
-              ]}
-              onChange={setAccess}
-            />
-            <p class="hint">{ACCESS_HELP[provider()][access()]}</p>
-          </div>
+            <Show when={connectorsHere()}>
+              <div class="field wide">
+                <span>Skills</span>
+                <Show when={skills().length > 0} fallback={<p class="hint">Add skills in Settings, under Skills, then turn them on here. Familiars can save their own too.</p>}>
+                  <div class="list connector-toggles">
+                    <For each={skills()}>
+                      {(s) => (
+                        <div class="list-row">
+                          <div class="list-main">
+                            <span class="list-title">{s.name}</span>
+                            <span class="list-sub" title={s.description}>
+                              {s.description}
+                            </span>
+                          </div>
+                          <Toggle label={`Use ${s.name}`} checked={skillsOn().includes(s.name)} onChange={(on) => setSkillsOn((names) => toggleId(names, s.name, on))} />
+                        </div>
+                      )}
+                    </For>
+                  </div>
+                </Show>
+              </div>
+            </Show>
+
+            <div class="field wide">
+              <span>Access</span>
+              <Segmented
+                label="Access"
+                value={access()}
+                options={[
+                  { value: "workspace", label: "Workspace only" },
+                  { value: "full", label: "Full access" },
+                ]}
+                onChange={setAccess}
+              />
+              <p class="hint">{ACCESS_HELP[provider() as CliProvider][access()]}</p>
+            </div>
+          </Show>
         </div>
 
         <Show when={error()}>
@@ -544,7 +568,7 @@ export default function AgentForm(props: {
           <Show
             when={savedPending()}
             fallback={
-              <button class="primary" type="submit" disabled={saving() || !name().trim()}>
+              <button class="primary" type="submit" disabled={saving() || !name().trim() || (local() && !model())}>
                 {editing ? "Save changes" : "Summon familiar"}
               </button>
             }

@@ -244,6 +244,9 @@ async fn create_agent(app: AppHandle, state: State<'_, AppState>, input: NewAgen
         if input.host.as_deref().is_some_and(|h| !h.trim().is_empty()) {
             return Err("A familiar on a linked Mac runs on that Mac, so it can't have an SSH host too.".into());
         }
+        if input.provider.is_local() {
+            return Err("Choose This Mac for local models.".into());
+        }
         input.avatar.validate()?;
         let familiar = link::NewFamiliar {
             name: clean_name(&input.name)?,
@@ -267,6 +270,7 @@ async fn new_agent(db: &Db, input: NewAgent) -> Result<remote::AgentStatus, Stri
     input.avatar.validate()?;
     let id = uuid::Uuid::new_v4().to_string();
     let host = remote::clean_host(input.host.as_deref())?;
+    providers::local::validate(&input.provider, input.model.as_deref(), host.as_deref())?;
     let effort = clean_effort(input.effort)?;
     let coven_id = clean_coven(db, input.coven_id)?;
     let mut setup_pending = false;
@@ -317,6 +321,7 @@ async fn update_agent(
     link::local_only(&agent_id)?;
     let mut agent = state.db.get_agent(&agent_id)?.ok_or("That familiar no longer exists.")?;
     changes.avatar.validate()?;
+    providers::local::validate(&agent.provider, changes.model.as_deref(), agent.host.as_deref())?;
     let settings_changed = agent.model != clean_model(changes.model.clone()) || agent.access != changes.access;
     agent.name = clean_name(&changes.name)?;
     agent.model = clean_model(changes.model);

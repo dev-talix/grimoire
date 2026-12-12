@@ -207,7 +207,10 @@ pub fn get(db: &Db, agent_id: &str) -> Result<Status, String> {
 
 /// Saves a familiar's settings and works out its next check-in. Saving never runs one.
 pub fn save(db: &Db, agent_id: &str, settings: Settings, now: i64) -> Result<Status, String> {
-    db.get_agent(agent_id)?.ok_or("That familiar no longer exists.")?;
+    let agent = db.get_agent(agent_id)?.ok_or("That familiar no longer exists.")?;
+    if (settings.enabled || settings.review_chats) && agent.provider.is_local() {
+        return Err("Check-ins and chat reviews require a provider with tools.".into());
+    }
     let settings = settings.checked()?;
     let next = if settings.enabled { next_run_ms(&settings, now) } else { None };
     let text = serde_json::to_string(&settings).map_err(|e| e.to_string())?;

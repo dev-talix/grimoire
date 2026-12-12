@@ -8,7 +8,7 @@
 <h1 align="center">Grimoire</h1>
 
 <p align="center">
-  Persistent AI familiars for your Mac. Each one has a name, a face, a workspace folder, and runs on Codex or Claude.
+  Persistent AI familiars for your Mac. Use Codex or Claude, or chat with a model running in Ollama or LM Studio.
 </p>
 
 <p align="center">
@@ -148,10 +148,34 @@ Grimoire checks for a new version once a day. Release builds download it, check 
 against the key built into the app, and install it; the sidebar then offers "Restart to use" the new
 version. Turn this off in Settings, Updates.
 
+## Models and plans
+
+Open **Settings > Models & plans** to check your Codex and Claude sign-ins, see the plan and
+limits each tool reports, and pick a default provider for new familiars on this Mac. Sign in
+through Terminal, then click **Refresh**. Claude reports limits after a turn. The default
+doesn't change existing familiars or the billing method. Claude's **API key** setting still
+uses your environment and can incur separate charges. See [Claude billing](#how-it-works).
+
+For local chat, download a chat model in Ollama or LM Studio and start its local server.
+You can skip first-run setup. Summon a familiar, select the provider, then choose a downloaded
+model. Use the model name below the chat box to change models on that provider.
+
+- Grimoire checks Ollama at `127.0.0.1:11434/api/tags` and LM Studio at
+  `127.0.0.1:1234/api/v1/models`. It skips entries marked as cloud models and sends text
+  to the same server's `/v1/chat/completions` endpoint without a provider key.
+- Local chat uses the familiar's memory and up to 12 recent exchanges from the current chat.
+  Local models can't call tools, read files, use connectors, run check-ins, or take attachments.
+  They need a server on this Mac. Grimoire doesn't start the server or download models.
+- If a provider reports a limit or a local model becomes unavailable, Grimoire pauses the
+  prompt and queued messages. It won't switch providers or billing methods. After the limit
+  resets or the model is available, click **Edit and retry** on a text prompt and send it again.
+- Older versions can't read familiars that use these providers. Save a backup before creating
+  a local familiar if you may need to return to an older version.
+
 ## Build from source
 
-You need [Bun](https://bun.sh), Rust, and `codex` or `claude` installed and signed in. Grimoire reads
-`PATH` from your login shell, so it finds them when you open it from Finder too.
+You need [Bun](https://bun.sh) and Rust. For Codex or Claude, install the corresponding CLI
+and sign in. Grimoire reads `PATH` from your login shell when you open it from Finder.
 
 ```sh
 bun install
@@ -856,7 +880,7 @@ bunx tauri icon app-icon.png    # then delete the android and ios folders it add
   calls to the app over `grimoire.sock` in its data folder (owner-only). Each server gets
   a random token for its familiar in `GRIMOIRE_TOOLS_TOKEN`, and the app refuses a call whose token
   doesn't match the familiar it names. Familiars can't cast, edit, or delete spells.
-- **Claude billing.** With "Claude subscription" (the default), Grimoire removes
+- **Claude billing.** With "Subscription" (the default), Grimoire removes
   `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, and `ANTHROPIC_BASE_URL` from the `claude` process
   so it uses your claude.ai Pro or Max sign-in. "API key" leaves them in place.
 - **Storage.** `~/Library/Application Support/dev.talix.grimoire/grimoire.db`, with your themes in
