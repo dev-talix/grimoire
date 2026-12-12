@@ -1,0 +1,3 @@
+// Shared settings. Signing and push live in Local.xcconfig, which git ignores.
+// Copy Local.xcconfig.example to Local.xcconfig to set them.
+#include? "Local.xcconfig"

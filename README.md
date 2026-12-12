@@ -99,8 +99,9 @@
   points to. Only http and https pages open. Up to 4 run at once, each closes after 15 idle minutes,
   and deleting a familiar deletes its profile.
 - **Voice** dictation in the composer uses macOS speech recognition.
-- **Your phone** pairs with Grimoire over Tailscale to answer the inbox, send drafts, and chat with familiars.
-  See [docs/phone-companion.md](docs/phone-companion.md).
+- **Your phone** pairs over Tailscale. Talk to a familiar on iPhone or Android, or use the web
+  companion for text chat. You can review decisions and drafts, stop a turn and read a shared brief.
+  See [Pair your phone](docs/phone-companion.md) for setup and native builds.
 - **Telegram** reaches your familiars from a bot you make with @BotFather, with no Tailscale and no
   open port. Chat with a familiar, answer its questions, close drafts, and get alerts there. See
   [Telegram](#telegram).

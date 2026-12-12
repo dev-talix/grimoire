@@ -1,4 +1,5 @@
-import type { Draft, InboxItem, InboxOption, Message } from "../api";
+import type { Draft, InboxItem, InboxOption } from "../api";
+import type { Message } from "./api";
 import { isApproval, optionsInOrder } from "../inboxList";
 
 export type PhoneEvent =
@@ -6,7 +7,7 @@ export type PhoneEvent =
   | { kind: "delta"; payload: { agentId: string; messageId: number; chunk: string } }
   | { kind: "status"; payload: { agentId: string; busy: boolean } }
   | { kind: "chat"; payload: { agentId: string } }
-  | { kind: "inbox" | "drafts" | "familiars"; payload?: unknown };
+  | { kind: "inbox" | "drafts" | "familiars" | "today"; payload?: unknown };
 
 /**
  * One familiar's chat after an event. A message event adds or replaces a message by id; a delta
@@ -108,4 +109,73 @@ export function timeAgo(ms: number, now = Date.now()): string {
     if (Math.abs(diff) >= size * 0.98) return format.format(Math.round(diff / size), unit);
   }
   return "just now";
+}
+
+const progress = { queued: "Queued", stopped: "Stopped", paused: "Paused", cancelled: "Cancelled", interrupted: "Interrupted" };
+
+export function messageStatus(status: Message["status"]) {
+  return status === "done" || status === "streaming" ? "" : progress[status];
+}
+
+export type AudioPhase = "idle" | "listening" | "finishing" | "speaking" | "waiting";
+
+// A final transcript arrives before Solid commits the change from listening to idle.
+export function canSubmit(phase: AudioPhase, handsFree: boolean, transcript: boolean, hasFile: boolean) {
+  if (!transcript) return !handsFree && phase === "idle";
+  return handsFree && !hasFile && (phase === "listening" || phase === "finishing" || phase === "idle");
+}
+
+// A long reply can keep streaming. Identical history refreshes must not extend the wait.
+export function voiceProgress(messages: Message[], prompt: number | null) {
+  if (prompt === null) return null;
+  const last = messages.at(-1);
+  return last && last.id > prompt ? `${prompt}:${last.id}:${last.text.length}` : String(prompt);
+}
+
+// Never read another speaker's reply into an open microphone session.
+export function voiceAnswer(messages: Message[], prompt: number, busy: boolean): string | null | undefined {
+  const request = messages.find((m) => m.id === prompt);
+  if (!request || request.status !== "done") return null;
+  const replies = messages.filter((m) => m.id > prompt);
+  if (replies.some((m) => m.role === "user" || m.role === "error" || (m.status !== "done" && m.status !== "streaming"))) return null;
+  if (busy || !replies.length || replies.some((m) => m.status === "streaming")) return undefined;
+  return replies.filter((m) => m.role === "assistant" && m.status === "done").at(-1)?.text.trim() || null;
+}
+
+export const uploadLimit = 4 * 1024 * 1024;
+
+export function scaledPhoto(width: number, height: number) {
+  const factor = Math.min(1, 2048 / Math.max(width, height));
+  return { width: Math.max(1, Math.round(width * factor)), height: Math.max(1, Math.round(height * factor)) };
+}
+
+export async function smallerPhoto(file: File) {
+  const error = new Error("Couldn’t resize this photo. Choose a smaller copy up to 4 MB.");
+  const image = await createImageBitmap(file).catch(() => null);
+  if (!image) throw error;
+  const canvas = document.createElement("canvas");
+  try {
+    const { width, height } = scaledPhoto(image.width, image.height);
+    canvas.width = width;
+    canvas.height = height;
+    const context = canvas.getContext("2d");
+    if (!context) throw error;
+    context.fillStyle = "white";
+    context.fillRect(0, 0, width, height);
+    context.drawImage(image, 0, 0, width, height);
+    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.84));
+    if (!blob || blob.size > uploadLimit) throw error;
+    return new File([blob], file.name.replace(/\.[^.]+$/, "") + ".jpg", { type: blob.type });
+  } finally {
+    image.close();
+    canvas.width = canvas.height = 0;
+  }
+}
+
+export async function encodeFile(file: File) {
+  if (file.size > uploadLimit) throw new Error("Choose a file up to 4 MB.");
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+  return { name: file.name, data: btoa(binary) };
 }

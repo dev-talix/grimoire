@@ -6,6 +6,9 @@
 //! list as a peer or as this Mac, the same check linked Macs use. Pairing trades a one-time code for
 //! a token; tokens live in the Keychain and every API call carries one. The phone never picks who
 //! acts: chat reaches only familiars that live here, and inbox items and drafts name their familiar.
+//! A message may carry one file. The phone sees its name, kind, and size, never where it's saved.
+
+pub(crate) mod push;
 
 use crate::approvals::{Decision, Request};
 use crate::db::{now_ms, Db, Message};
@@ -17,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
@@ -26,7 +30,13 @@ use tokio::time::Instant;
 
 pub const PORT: u16 = 47621;
 const BODY_LIMIT: usize = 128 * 1024;
+/// The largest file a phone may attach, after decoding.
+const MAX_ATTACHMENT_BYTES: usize = 4 * 1024 * 1024;
+/// A message with a file: the file in base64, which is a third larger, plus the text.
+const UPLOAD_LIMIT: usize = 6 * 1024 * 1024;
 const READ_TIMEOUT: Duration = Duration::from_secs(10);
+/// A paired phone on a slow connection gets this long to send a message with a file.
+const UPLOAD_TIMEOUT: Duration = Duration::from_secs(60);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 const BIND_RETRY: Duration = Duration::from_secs(60);
 /// Each phone holds a long poll and makes a request now and then.
@@ -45,6 +55,14 @@ const CSP: &str = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src
 pub trait Actions: Send + Sync {
     fn busy(&self) -> Vec<String>;
     fn send(&self, agent_id: &str, text: String, source: &str) -> Result<Message, String>;
+    /// Sends a message with staged files, as the composer does.
+    fn send_with(&self, _agent_id: &str, _text: String, _source: &str, _staged: crate::attachments::Staged) -> Result<Message, String> {
+        Err("Attachments can't be sent from here.".into())
+    }
+    /// Stops the familiar's current turn and drops the messages queued behind it.
+    fn stop(&self, _agent_id: &str) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(async { Err("Familiars can't be stopped from here.".into()) })
+    }
     fn approvals(&self) -> Vec<Request>;
     fn answer_approval(&self, id: &str, decision: Decision) -> Result<(), String>;
     /// Answers an open question. The question names the familiar that asked.
@@ -77,6 +95,8 @@ pub struct Phone {
     pub name: String,
     pub created_at: i64,
     pub last_seen: Option<i64>,
+    #[serde(default)]
+    pub share_brief: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -121,6 +141,8 @@ pub struct Companion {
     assets: Arc<dyn Assets>,
     mac: String,
     port: u16,
+    /// The attachments folder in the app data folder. Files the phone sends are staged here.
+    attachments: PathBuf,
     events: EventLog,
     pairing: Mutex<Option<Pairing>>,
     pair_tries: Mutex<VecDeque<Instant>>,
@@ -149,6 +171,7 @@ fn status_line(status: u16) -> &'static str {
         401 => "401 Unauthorized",
         403 => "403 Forbidden",
         404 => "404 Not Found",
+        413 => "413 Payload Too Large",
         429 => "429 Too Many Requests",
         _ => "500 Internal Server Error",
     }
@@ -192,6 +215,7 @@ fn familiar_value(agent: &crate::db::Agent) -> Value {
         "name": agent.name,
         "provider": agent.provider,
         "model": agent.active_model.as_ref().or(agent.model.as_ref()),
+        "acceptsFiles": !agent.provider.text_only() && agent.host.is_none(),
         "avatar": agent.avatar,
     })
 }
@@ -200,6 +224,35 @@ fn familiar_value(agent: &crate::db::Agent) -> Value {
 fn phone_item(mut item: crate::inbox::InboxItem) -> crate::inbox::InboxItem {
     item.options.retain(|o| o.value != "always");
     item
+}
+
+/// A message as the phone shows it. Each attachment keeps its name, kind, and size; its path on this
+/// Mac stays here.
+fn phone_message(mut value: Value) -> Value {
+    if let Some(list) = value.as_object_mut().and_then(|fields| fields.remove("attachments")) {
+        let list: Vec<Value> = list.as_array().into_iter().flatten().map(|a| json!({ "name": a["name"], "kind": a["kind"], "size": a["size"] })).collect();
+        value["attachments"] = Value::Array(list);
+    }
+    value
+}
+
+/// Whether a request may carry a body past `BODY_LIMIT`: a message to a familiar, which may hold a file.
+fn upload_route(head: &http::Head) -> bool {
+    head.method == "POST" && matches!(head.path.strip_prefix("/api/").map(|p| p.split('/').collect::<Vec<_>>()).as_deref(), Some(["familiars", _, "messages"]))
+}
+
+/// A file sent as standard base64 with padding, like `aGVsbG8=`, with no `data:` prefix.
+fn decode_file(data: &str) -> Result<Vec<u8>, String> {
+    use base64::Engine;
+    let too_big = || "Attach a file up to 4 MB.".to_string();
+    if data.len() > MAX_ATTACHMENT_BYTES.div_ceil(3) * 4 {
+        return Err(too_big());
+    }
+    let bytes = base64::engine::general_purpose::STANDARD.decode(data).map_err(|_| "Send the file as plain base64, without a data: prefix.")?;
+    if bytes.len() > MAX_ATTACHMENT_BYTES {
+        return Err(too_big());
+    }
+    Ok(bytes)
 }
 
 impl Companion {
@@ -212,6 +265,7 @@ impl Companion {
         assets: Arc<dyn Assets>,
         mac: String,
         port: u16,
+        attachments: PathBuf,
     ) -> Result<Arc<Self>, String> {
         let mut tokens = HashMap::new();
         let companion = Companion {
@@ -222,6 +276,7 @@ impl Companion {
             assets,
             mac,
             port,
+            attachments,
             events: EventLog::new(),
             pairing: Mutex::new(None),
             pair_tries: Mutex::new(VecDeque::new()),
@@ -251,6 +306,25 @@ impl Companion {
 
     fn save_phones(&self, phones: &[Phone]) -> Result<(), String> {
         self.db.set_setting(PHONES, &serde_json::to_string(phones).map_err(|e| e.to_string())?)
+    }
+
+    fn share_brief(&self, id: &str, enabled: bool) -> Result<(), String> {
+        {
+            let _guard = self.phones_lock.lock().map_err(|_| "Phone list unavailable.")?;
+            let mut phones = self.phones()?;
+            let phone = phones.iter_mut().find(|p| p.id == id).ok_or("This phone is no longer paired.")?;
+            phone.share_brief = enabled;
+            self.save_phones(&phones)?;
+        }
+        self.record("today", Value::Null);
+        self.actions.changed();
+        Ok(())
+    }
+
+    fn today(&self, id: &str) -> Result<Value, String> {
+        let shared = self.phones()?.iter().any(|p| p.id == id && p.share_brief);
+        let brief = if shared { crate::daily::phone_brief(&self.db, chrono::Local::now())? } else { Value::Null };
+        Ok(json!({ "shared": shared, "brief": brief }))
     }
 
     fn has_phones(&self) -> bool {
@@ -293,6 +367,9 @@ impl Companion {
             let saved = self.phones().and_then(|phones| self.save_phones(&phones.into_iter().filter(|p| p.id != phone).collect::<Vec<_>>()));
             // Deleted either way: a row left by a failed save can't load a token that's gone.
             let deleted = self.secrets.delete(&token_key(phone));
+            if self.secrets.delete(&push::key(phone)).is_err() {
+                eprintln!("Could not remove a phone alert token from the Keychain.");
+            }
             saved?;
             if let Err(e) = deleted {
                 eprintln!("Couldn't delete a removed phone's token from the Keychain: {e}");
@@ -386,7 +463,7 @@ impl Companion {
         if let Err(e) = self.secrets.set(&token_key(&id), &token) {
             return (500, error(&format!("Couldn't save the phone's token in the Keychain: {e}")));
         }
-        phones.push(Phone { id: id.clone(), name, created_at: now_ms(), last_seen: Some(now_ms()) });
+        phones.push(Phone { id: id.clone(), name, created_at: now_ms(), last_seen: Some(now_ms()), share_brief: false });
         if let Err(e) = self.save_phones(&phones) {
             let _ = self.secrets.delete(&token_key(&id));
             return (500, error(&e));
@@ -517,28 +594,47 @@ impl Companion {
     }
 
     async fn answer(self: &Arc<Self>, mut stream: TcpStream) {
+        let deadline = Mutex::new(Instant::now() + READ_TIMEOUT);
         // The page and pairing are open to the tailnet; the rest of the API needs a token before its
-        // body is read.
+        // body is read. Only a paired phone's message may be large, and it gets longer to arrive.
         let gate = |head: &http::Head| {
             if head.path.starts_with("/api/") && !trusted_host(head.host.as_deref()) {
                 return Err(("403 Forbidden", "Open Grimoire at your Mac's Tailscale address."));
             }
             let open = !head.path.starts_with("/api/") || head.path == "/api/pair";
-            if open || self.phone_for(head.authorization.as_deref()).is_some() {
-                Ok(())
-            } else {
-                Err(("401 Unauthorized", "This phone isn't paired. Pair it again from Grimoire's settings on your Mac."))
+            if !open && self.phone_for(head.authorization.as_deref()).is_none() {
+                return Err(("401 Unauthorized", "This phone isn't paired. Pair it again from Grimoire's settings on your Mac."));
+            }
+            if head.length.unwrap_or(0) > BODY_LIMIT {
+                if open || !upload_route(head) {
+                    return Err(("413 Payload Too Large", "The body is too large."));
+                }
+                if let Ok(mut deadline) = deadline.lock() {
+                    *deadline = Instant::now() + UPLOAD_TIMEOUT;
+                }
+            }
+            Ok(())
+        };
+        let read = {
+            let read = http::read_request(&mut stream, UPLOAD_LIMIT, gate);
+            tokio::pin!(read);
+            loop {
+                let until = deadline.lock().map_or_else(|_| Instant::now(), |d| *d);
+                tokio::select! {
+                    result = &mut read => break Some(result),
+                    // The gate may have moved the deadline while this slept.
+                    _ = tokio::time::sleep_until(until) => if deadline.lock().map_or(true, |d| Instant::now() >= *d) { break None },
+                }
             }
         };
-        let read = tokio::time::timeout(READ_TIMEOUT, http::read_request(&mut stream, BODY_LIMIT, gate)).await;
         let request = match read {
-            Ok(Ok(request)) => request,
-            Ok(Err(Some((status, text)))) => {
+            Some(Ok(request)) => request,
+            Some(Err(Some((status, text)))) => {
                 let body = error(text).to_string();
                 let _ = tokio::time::timeout(WRITE_TIMEOUT, http::reply_with(&mut stream, status, "application/json", &json_headers(), body.as_bytes())).await;
                 return;
             }
-            Ok(Err(None)) | Err(_) => return,
+            Some(Err(None)) | None => return,
         };
         let reply = self.route(request).await;
         let _ = tokio::time::timeout(WRITE_TIMEOUT, async {
@@ -589,8 +685,11 @@ impl Companion {
         let name = self.mark_seen(&phone).unwrap_or_else(|| "your phone".into());
         let parts: Vec<&str> = head.path["/api/".len()..].split('/').collect();
         let result = match (head.method.as_str(), parts.as_slice()) {
-            ("GET", ["hello"]) => Ok(json!({ "mac": self.mac, "device": name, "version": env!("CARGO_PKG_VERSION") })),
+            ("GET", ["hello"]) => Ok(json!({ "mac": self.mac, "device": name, "version": env!("CARGO_PKG_VERSION"), "companionVersion": 2 })),
             ("POST", ["unpair"]) => self.remove(&phone).await.map(|_| json!({})),
+            ("GET", ["push"]) => self.push_settings(&phone, None),
+            ("POST", ["push"]) => self.push_settings(&phone, Some(&request.body)),
+            ("GET", ["today"]) => self.today(&phone),
             ("GET", ["inbox"]) => self.inbox(),
             ("POST", ["inbox", "answer"]) => self.answer_item(&request.body),
             ("POST", ["inbox", "dismiss"]) => self.dismiss_item(&request.body),
@@ -600,6 +699,7 @@ impl Companion {
             ("GET", ["familiars"]) => self.familiars(),
             ("GET", ["familiars", id, "messages"]) => self.messages(id, &head.query),
             ("POST", ["familiars", id, "messages"]) => self.send(id, &name, &request.body),
+            ("POST", ["familiars", id, "stop"]) => self.stop(id, &request.body).await,
             ("GET", ["events"]) => {
                 let batch = self.events(&head.query).await;
                 // The phone may have been removed while it waited.
@@ -691,7 +791,20 @@ impl Companion {
     }
 
     fn familiars(&self) -> Result<Value, String> {
-        let familiars: Vec<Value> = self.db.list_agents()?.iter().map(familiar_value).collect();
+        let recent: HashMap<_, _> = self.db.last_messages()?.into_iter().map(|m| {
+            let preview = json!({
+                "role": m.role, "text": m.text.chars().take(140).collect::<String>(),
+                "status": m.status, "createdAt": m.created_at
+            });
+            (m.agent_id, preview)
+        }).collect();
+        let familiars: Vec<Value> = self.db.list_agents()?.iter().map(|agent| {
+            let mut item = familiar_value(agent);
+            if let Some(preview) = recent.get(&agent.id) {
+                item["recent"] = preview.clone();
+            }
+            item
+        }).collect();
         let here: Vec<String> = self.actions.busy().into_iter().filter(|id| !link::is_remote(id)).collect();
         Ok(json!({ "familiars": familiars, "busy": here }))
     }
@@ -699,8 +812,9 @@ impl Companion {
     fn messages(&self, id: &str, query: &str) -> Result<Value, String> {
         self.familiar_here(id)?;
         let number = |key| http::query_param(query, key).and_then(|v| v.parse::<i64>().ok());
-        let messages = self.db.list_messages(id, number("before"), number("limit").unwrap_or(50).clamp(1, 200))?;
-        Ok(Value::Array(messages.iter().map(link::message_value).collect()))
+        let mut messages = self.db.list_messages(id, number("before"), number("limit").unwrap_or(50).clamp(1, 200))?;
+        crate::attachments::attach(&self.db, &mut messages)?;
+        messages.iter().map(|m| to_value(m).map(phone_message)).collect::<Result<_, _>>().map(Value::Array)
     }
 
     fn send(&self, id: &str, phone: &str, body: &[u8]) -> Result<Value, String> {
@@ -708,16 +822,46 @@ impl Companion {
         #[serde(deny_unknown_fields)]
         struct Send {
             text: String,
+            #[serde(default)]
+            attachment: Option<File>,
+        }
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct File {
+            name: String,
+            data: String,
         }
         self.familiar_here(id)?;
-        let text = serde_json::from_slice::<Send>(body).map_err(|_| "Bad message.")?.text.trim().to_string();
-        if text.is_empty() {
+        let send = serde_json::from_slice::<Send>(body).map_err(|_| "Bad message.")?;
+        let text = send.text.trim().to_string();
+        if text.is_empty() && send.attachment.is_none() {
             return Err("The message is empty.".into());
         }
         if text.chars().count() > MAX_TEXT_CHARS {
             return Err(format!("Keep a message under {MAX_TEXT_CHARS} characters."));
         }
-        self.actions.send(id, text, &format!("From {phone}")).map(|m| link::message_value(&m))
+        let Some(file) = send.attachment else {
+            return self.actions.send(id, text, &format!("From {phone}")).and_then(to_value).map(phone_message);
+        };
+        let bytes = decode_file(&file.data)?;
+        let staged = crate::attachments::stage(&self.attachments, &file.name, &bytes)?;
+        // The runtime refuses familiars that can't take files, like local models or ones on another
+        // Mac. Whatever it refuses, the staged file goes too.
+        let sent = crate::attachments::Staged::new(self.attachments.clone(), vec![staged.token.clone()]).and_then(|files| self.actions.send_with(id, text, &format!("From {phone}"), files));
+        if sent.is_err() {
+            crate::attachments::unstage(&self.attachments, &staged.token);
+        }
+        sent.and_then(to_value).map(phone_message)
+    }
+
+    /// Stops a familiar's turn on this Mac. The body is `{}`.
+    async fn stop(&self, id: &str, body: &[u8]) -> Result<Value, String> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Stop {}
+        self.familiar_here(id)?;
+        serde_json::from_slice::<Stop>(body).map_err(|_| "Bad request.")?;
+        self.actions.stop(id).await.map(|_| json!({}))
     }
 }
 
@@ -753,6 +897,15 @@ impl Actions for AppActions {
 
     fn send(&self, agent_id: &str, text: String, source: &str) -> Result<Message, String> {
         self.runtime.send(agent_id, text, Some(source))
+    }
+
+    fn send_with(&self, agent_id: &str, text: String, source: &str, staged: crate::attachments::Staged) -> Result<Message, String> {
+        self.runtime.send_with(agent_id, text, Some(source), staged)
+    }
+
+    fn stop(&self, agent_id: &str) -> BoxFuture<'_, Result<(), String>> {
+        let agent_id = agent_id.to_string();
+        Box::pin(async move { self.runtime.stop(&agent_id).await })
     }
 
     fn approvals(&self) -> Vec<Request> {
@@ -818,7 +971,8 @@ fn running() -> Result<&'static Arc<Companion>, String> {
 }
 
 /// The window events a phone follows, under the names the phone knows them by.
-const RELAYED: [(&str, &str); 9] = [
+const RELAYED: [(&str, &str); 10] = [
+    ("daily_changed", "today"),
     ("message", "message"),
     ("delta", "delta"),
     ("agent_status", "status"),
@@ -832,16 +986,13 @@ const RELAYED: [(&str, &str); 9] = [
 
 /// What a window event becomes for a phone, or None when it's about a linked Mac's familiar.
 fn relayed(kind: &str, payload: &str) -> Option<Value> {
-    let mut value: Value = serde_json::from_str(payload).unwrap_or(Value::Null);
+    let value: Value = serde_json::from_str(payload).unwrap_or(Value::Null);
     match kind {
         "message" | "delta" | "status" => {
             if value["agentId"].as_str().is_none_or(link::is_remote) {
                 return None;
             }
-            if let Some(fields) = value.as_object_mut() {
-                fields.remove("attachments");
-            }
-            Some(value)
+            Some(phone_message(value))
         }
         // Relayed changes from linked Macs carry a payload; this Mac's own have none.
         "familiars" if !value.is_null() => None,
@@ -866,7 +1017,8 @@ pub fn install(
 ) -> Result<(), String> {
     use tauri::Listener;
     let actions = Arc::new(AppActions { app: app.clone(), db: db.clone(), runtime, approvals, changed: CHANGED });
-    let companion = Companion::new(db, secrets, actions, Arc::new(LinkNetwork), Arc::new(AppAssets(app.clone())), mac, PORT)?;
+    let attachments = crate::attachments::app_root(app)?;
+    let companion = Companion::new(db, secrets, actions, Arc::new(LinkNetwork), Arc::new(AppAssets(app.clone())), mac, PORT, attachments)?;
     if COMPANION.set(companion.clone()).is_err() {
         return Ok(());
     }
@@ -893,6 +1045,11 @@ pub async fn companion_start_pairing() -> Result<PairingCode, String> {
 }
 
 #[tauri::command]
+pub fn companion_share_brief(phone_id: String, enabled: bool) -> Result<(), String> {
+    running()?.share_brief(&phone_id, enabled)
+}
+
+#[tauri::command]
 pub async fn companion_remove(phone_id: String) -> Result<(), String> {
     running()?.remove(&phone_id).await
 }
@@ -900,6 +1057,7 @@ pub async fn companion_remove(phone_id: String) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::attachments::{Attachment, Kind, Staged};
     use crate::db::{Access, Agent, Avatar, Provider};
     use crate::drafts::DraftState;
     use crate::vault::MemoryStore;
@@ -912,6 +1070,8 @@ mod tests {
         decided: Mutex<Vec<(String, Decision)>>,
         answered: Mutex<Vec<(String, String)>>,
         closed: Mutex<Vec<(String, bool, Option<Edits>)>>,
+        with_files: Mutex<Vec<(String, String)>>,
+        stopped: Mutex<Vec<String>>,
     }
 
     impl Actions for FakeActions {
@@ -921,6 +1081,19 @@ mod tests {
         fn send(&self, agent_id: &str, text: String, source: &str) -> Result<Message, String> {
             self.sent.lock().unwrap().push((agent_id.into(), text.clone(), source.into()));
             Ok(Message { id: 1, agent_id: agent_id.into(), role: "user".into(), text, status: "done".into(), source: Some(source.into()), created_at: 0, updated_at: None, attachments: Vec::new() })
+        }
+        /// Refuses "lm" the way the runtime refuses a local model. Leaves the staged file in place.
+        fn send_with(&self, agent_id: &str, text: String, source: &str, staged: Staged) -> Result<Message, String> {
+            if agent_id == "lm" || staged.is_empty() {
+                return Err("Local models accept text only. Remove the attachments and try again.".into());
+            }
+            self.with_files.lock().unwrap().push((agent_id.into(), text.clone()));
+            let attachment = Attachment { id: 1, message_id: 2, name: "notes.txt".into(), kind: Kind::File, size: 5, path: "/Users/me/secret/notes.txt".into() };
+            Ok(Message { id: 2, agent_id: agent_id.into(), role: "user".into(), text, status: "done".into(), source: Some(source.into()), created_at: 0, updated_at: None, attachments: vec![attachment] })
+        }
+        fn stop(&self, agent_id: &str) -> BoxFuture<'_, Result<(), String>> {
+            self.stopped.lock().unwrap().push(agent_id.into());
+            Box::pin(async { Ok(()) })
         }
         fn approvals(&self) -> Vec<Request> {
             self.approvals.lock().unwrap().clone()
@@ -983,14 +1156,32 @@ mod tests {
         actions: Arc<FakeActions>,
         secrets: Arc<MemoryStore>,
         db: Arc<Db>,
+        attachments: PathBuf,
+    }
+
+    impl Drop for Setup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.attachments);
+        }
     }
 
     fn setup() -> Setup {
         let db = Arc::new(Db::open_in_memory().unwrap());
         let secrets = Arc::new(MemoryStore::new());
         let actions = Arc::new(FakeActions::default());
-        let companion = Companion::new(db.clone(), secrets.clone(), actions.clone(), Arc::new(Loopback), Arc::new(Page), "Studio".into(), 0).unwrap();
-        Setup { companion, actions, secrets, db }
+        let attachments = std::env::temp_dir().join(format!("grimoire-companion-{}", uuid::Uuid::new_v4()));
+        let companion =
+            Companion::new(db.clone(), secrets.clone(), actions.clone(), Arc::new(Loopback), Arc::new(Page), "Studio".into(), 0, attachments.clone()).unwrap();
+        Setup { companion, actions, secrets, db, attachments }
+    }
+
+    /// The files waiting in staging, by name and bytes.
+    fn staged_files(root: &std::path::Path) -> Vec<(String, Vec<u8>)> {
+        let Ok(dirs) = std::fs::read_dir(root.join("staging")) else { return Vec::new() };
+        dirs.flatten()
+            .flat_map(|dir| std::fs::read_dir(dir.path()).unwrap().flatten())
+            .map(|file| (file.file_name().to_string_lossy().into_owned(), std::fs::read(file.path()).unwrap()))
+            .collect()
     }
 
     fn familiar(db: &Db, id: &str) {
@@ -1036,6 +1227,13 @@ mod tests {
         (status, body)
     }
 
+    pub(super) async fn setup_push() -> (Arc<Companion>, String) {
+        let s = setup();
+        paired(&s).await;
+        let phone = s.companion.phones().unwrap()[0].id.clone();
+        (s.companion.clone(), phone)
+    }
+
     async fn paired(s: &Setup) -> (String, String) {
         let address = start(&s.companion).await;
         let code = s.companion.pairing.lock().unwrap().as_ref().unwrap().code.clone();
@@ -1043,6 +1241,26 @@ mod tests {
         assert_eq!(status, 200, "{body}");
         let reply: Value = serde_json::from_str(&body).unwrap();
         (address, reply["token"].as_str().unwrap().to_string())
+    }
+
+    #[tokio::test]
+    async fn brief_sharing_requires_per_phone_consent_on_the_mac() {
+        let s = setup();
+        let (address, token) = paired(&s).await;
+        let (_, other) = paired(&s).await;
+        let id = s.companion.phones().unwrap()[0].id.clone();
+        assert_eq!(call(&address, "GET", "/api/today", None, None).await.0, 401);
+        assert_eq!(call(&address, "POST", "/api/today", Some(&token), Some(json!({"shared":true}))).await.0, 404);
+        for enabled in [false, true, false] {
+            if enabled || s.companion.phones().unwrap()[0].share_brief {
+                s.companion.share_brief(&id, enabled).unwrap();
+            }
+            for (bearer, allowed) in [(&token, enabled), (&other, false)] {
+                let (code, body) = call(&address, "GET", "/api/today", Some(bearer), None).await;
+                assert_eq!(code, 200);
+                assert_eq!(serde_json::from_str::<Value>(&body).unwrap(), json!({"shared":allowed, "brief":null}));
+            }
+        }
     }
 
     #[tokio::test]
@@ -1070,7 +1288,9 @@ mod tests {
 
         let (status, body) = call(&address, "GET", "/api/hello", Some(&token), None).await;
         assert_eq!(status, 200);
-        assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["device"], "Pocket");
+        let hello = serde_json::from_str::<Value>(&body).unwrap();
+        assert_eq!(hello["device"], "Pocket");
+        assert_eq!(hello["companionVersion"], 2);
 
         // The code is used up.
         let again = call(&address, "POST", "/api/pair", None, Some(json!({ "code": "ABCD2345", "name": "Other" }))).await;
@@ -1158,10 +1378,12 @@ mod tests {
         assert_eq!(send("ada", json!({ "text": " hello " })).await.0, 200);
         assert_eq!(*s.actions.sent.lock().unwrap(), vec![("ada".into(), "hello".into(), "From Pocket".into())]);
 
+        s.db.insert_message("ada", "assistant", &"é".repeat(200), "done").unwrap();
         let (status, body) = call(&address, "GET", "/api/familiars", Some(&token), None).await;
         assert_eq!(status, 200);
         let list: Value = serde_json::from_str(&body).unwrap();
         assert_eq!(list["familiars"][0]["id"], "ada");
+        assert_eq!(list["familiars"][0]["recent"]["text"], "é".repeat(140));
         assert!(list["familiars"][0].get("workspace").is_none() && list["familiars"][0].get("sessionId").is_none());
         assert_eq!(list["busy"], json!(["ada"]));
         assert_eq!(call(&address, "GET", "/api/familiars/peer:mac:ada/messages", Some(&token), None).await.0, 400);
@@ -1298,10 +1520,124 @@ mod tests {
         assert_eq!(batch["events"], json!([{ "kind": "drafts", "payload": null }]));
     }
 
+    #[tokio::test]
+    async fn a_phone_stops_only_a_familiar_on_this_mac() {
+        let s = setup();
+        familiar(&s.db, "ada");
+        let (address, token) = paired(&s).await;
+        let stop = |id: &'static str, body: Option<Value>| {
+            let (address, token) = (address.clone(), token.clone());
+            async move { call(&address, "POST", &format!("/api/familiars/{id}/stop"), Some(&token), body).await.0 }
+        };
+        for id in ["nobody", "peer:mac:ada", ".."] {
+            assert_eq!(stop(id, Some(json!({}))).await, 400, "{id}");
+        }
+        assert_eq!(stop("ada", Some(json!({ "agentId": "other" }))).await, 400);
+        assert_eq!(stop("ada", None).await, 400, "the body is {{}}");
+        assert_eq!(call(&address, "POST", "/api/familiars/ada/stop", None, Some(json!({}))).await.0, 401);
+        assert_eq!(call(&address, "GET", "/api/familiars/ada/stop", Some(&token), None).await.0, 404);
+        assert_eq!(stop("ada", Some(json!({}))).await, 200);
+        assert_eq!(*s.actions.stopped.lock().unwrap(), ["ada"]);
+    }
+
+    #[tokio::test]
+    async fn a_message_can_carry_one_file_up_to_4_mb() {
+        use base64::Engine;
+        let b64 = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
+        let s = setup();
+        familiar(&s.db, "ada");
+        familiar(&s.db, "lm");
+        let (address, token) = paired(&s).await;
+        let send = |id: &'static str, body: Value| {
+            let (address, token) = (address.clone(), token.clone());
+            async move { call(&address, "POST", &format!("/api/familiars/{id}/messages"), Some(&token), Some(body)).await }
+        };
+
+        // A file with no text is a message. Its name can't climb out of staging.
+        let (status, body) = send("ada", json!({ "text": " ", "attachment": { "name": "../../notes.txt", "data": b64(b"hello") } })).await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(*s.actions.with_files.lock().unwrap(), [("ada".to_string(), String::new())]);
+        assert_eq!(staged_files(&s.attachments), [("notes.txt".to_string(), b"hello".to_vec())]);
+        let reply: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(reply["source"], "From Pocket");
+        assert_eq!(reply["attachments"], json!([{ "name": "notes.txt", "kind": "file", "size": 5 }]));
+        assert!(!body.contains("/Users/me"), "no path reaches the phone");
+        std::fs::remove_dir_all(s.attachments.join("staging")).unwrap();
+
+        // A refused send leaves nothing in staging.
+        assert_eq!(send("lm", json!({ "text": "hi", "attachment": { "name": "a.txt", "data": b64(b"x") } })).await.0, 400);
+        assert!(staged_files(&s.attachments).is_empty());
+
+        let bad = [
+            json!({ "text": "hi", "attachment": { "name": "a.png", "data": format!("data:image/png;base64,{}", b64(b"x")) } }),
+            json!({ "text": "hi", "attachment": { "name": "a.txt", "data": "aGVsbG8" } }),
+            json!({ "text": "hi", "attachment": { "name": "a.txt", "data": b64(b"x"), "path": "/etc/hosts" } }),
+            json!({ "text": "hi", "attachment": { "data": b64(b"x") } }),
+            json!({ "text": "hi", "attachments": [] }),
+        ];
+        for body in bad {
+            assert_eq!(send("ada", body.clone()).await.0, 400, "{body}");
+        }
+        assert_eq!(send("peer:mac:ada", json!({ "text": "", "attachment": { "name": "a.txt", "data": b64(b"x") } })).await.0, 400);
+
+        let limit = vec![7u8; MAX_ATTACHMENT_BYTES];
+        assert_eq!(send("ada", json!({ "text": "big", "attachment": { "name": "big.bin", "data": b64(&limit) } })).await.0, 200, "exactly 4 MB is fine");
+        std::fs::remove_dir_all(s.attachments.join("staging")).unwrap();
+        let (status, body) = send("ada", json!({ "text": "big", "attachment": { "name": "big.bin", "data": b64(&[limit, vec![7]].concat()) } })).await;
+        assert_eq!((status, body.contains("4 MB")), (400, true), "{body}");
+        assert!(staged_files(&s.attachments).is_empty());
+    }
+
+    #[tokio::test]
+    async fn only_a_paired_phones_message_may_be_large() {
+        let s = setup();
+        familiar(&s.db, "ada");
+        let (address, token) = paired(&s).await;
+        // Refused from the head alone, so these send no body.
+        let refused = |path: &'static str, token: Option<String>, length: usize| {
+            let address = address.clone();
+            async move {
+                let mut stream = TcpStream::connect(&address).await.unwrap();
+                let auth = token.map(|t| format!("Authorization: Bearer {t}\r\n")).unwrap_or_default();
+                let head = format!("POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n{auth}Content-Length: {length}\r\n\r\n");
+                stream.write_all(head.as_bytes()).await.unwrap();
+                let mut response = String::new();
+                stream.read_to_string(&mut response).await.unwrap();
+                response[9..12].to_string()
+            }
+        };
+        let token = Some(token);
+        assert_eq!(refused("/api/familiars/ada/messages", None, BODY_LIMIT + 1).await, "401");
+        assert_eq!(refused("/api/pair", None, BODY_LIMIT + 1).await, "413");
+        assert_eq!(refused("/api/inbox/answer", token.clone(), BODY_LIMIT + 1).await, "413");
+        assert_eq!(refused("/api/familiars/ada/stop", token.clone(), BODY_LIMIT + 1).await, "413");
+        assert_eq!(refused("/api/familiars/ada/messages", token.clone(), UPLOAD_LIMIT + 1).await, "413");
+        // Large enough to be read, then refused for its text.
+        let big = json!({ "text": "x".repeat(BODY_LIMIT) });
+        assert_eq!(call(&address, "POST", "/api/familiars/ada/messages", token.as_deref(), Some(big)).await.0, 400);
+    }
+
+    #[tokio::test]
+    async fn history_shows_a_files_name_and_size_but_not_its_path() {
+        let s = setup();
+        familiar(&s.db, "ada");
+        let message = s.db.insert_message("ada", "user", "look", "done").unwrap();
+        let file = crate::attachments::stage(&s.attachments, "notes.txt", b"hello").unwrap();
+        Staged::new(s.attachments.clone(), vec![file.token]).unwrap().store(&s.db, message.id).unwrap();
+        let (address, token) = paired(&s).await;
+        let (status, body) = call(&address, "GET", "/api/familiars/ada/messages", Some(&token), None).await;
+        assert_eq!(status, 200);
+        let messages: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(messages[0]["attachments"], json!([{ "name": "notes.txt", "kind": "file", "size": 5 }]));
+        assert!(!body.contains(&*s.attachments.to_string_lossy()), "{body}");
+    }
+
     #[test]
-    fn linked_macs_familiars_and_attachments_stay_off_the_phone() {
+    fn linked_macs_familiars_and_attachment_paths_stay_off_the_phone() {
         assert_eq!(relayed("message", r#"{"agentId":"peer:m:a","text":"x"}"#), None);
-        assert_eq!(relayed("message", r#"{"agentId":"ada","text":"x","attachments":[{"path":"/x"}]}"#), Some(json!({ "agentId": "ada", "text": "x" })));
+        let message = r#"{"agentId":"ada","text":"x","attachments":[{"id":3,"messageId":1,"name":"a.png","kind":"image","size":9,"path":"/x/a.png"}]}"#;
+        assert_eq!(relayed("message", message), Some(json!({ "agentId": "ada", "text": "x", "attachments": [{ "name": "a.png", "kind": "image", "size": 9 }] })));
+        assert_eq!(relayed("message", r#"{"agentId":"ada","text":"x","attachments":"/x"}"#), Some(json!({ "agentId": "ada", "text": "x", "attachments": [] })));
         assert_eq!(relayed("familiars", r#"{"peerId":"m"}"#), None);
         assert_eq!(relayed("familiars", "null"), Some(Value::Null));
         assert_eq!(relayed("inbox", r#"{"id":"r"}"#), Some(Value::Null));

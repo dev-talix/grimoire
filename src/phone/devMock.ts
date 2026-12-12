@@ -3,8 +3,8 @@
  * vite.config.ts loads it in the dev server only. Nothing in the app imports it, so it never ships.
  * Pair with the code ABCD2345. State lives in memory and resets when the dev server restarts.
  */
-import type { Draft, InboxItem, Message } from "../api";
-import type { Familiar } from "./api";
+import type { Draft, InboxItem } from "../api";
+import type { Familiar, Message } from "./api";
 import type { PhoneEvent } from "./logic";
 
 export interface MockResponse {
@@ -17,7 +17,7 @@ const tokens = new Set<string>();
 const epoch = `mock-${now}`;
 
 const familiars: Familiar[] = [
-  { id: "wren", name: "Wren", provider: "claude", model: "claude-sonnet-5-5", avatar: { shape: "owl", eyes: "pill", color: "#8e5bd6" } },
+  { id: "wren", name: "Wren", acceptsFiles: true, provider: "claude", model: "claude-sonnet-5-5", avatar: { shape: "owl", eyes: "pill", color: "#8e5bd6" } },
   { id: "moss", name: "Moss", provider: "codex", model: "gpt-6.2-sol", avatar: { shape: "cauldron", eyes: "dot", color: "#2f9e76" } },
   { id: "ember", name: "Ember", provider: "claude", model: "claude-haiku-5-5", avatar: { shape: "candle", eyes: "slit", color: "#e46f4c" } },
 ];
@@ -167,6 +167,12 @@ function reply(agentId: string) {
   const words = REPLIES[out.id % REPLIES.length].split(/(?<= )/);
   let i = 0;
   const tick = setInterval(() => {
+    if (!busy.has(agentId)) {
+      clearInterval(tick);
+      out.status = "stopped";
+      emit({ kind: "message", payload: { ...out } });
+      return;
+    }
     if (i < words.length) {
       out.text += words[i];
       emit({ kind: "delta", payload: { agentId, messageId: out.id, chunk: words[i++] } });
@@ -199,14 +205,24 @@ export async function handle(method: string, rawUrl: string, auth: string | unde
   const token = auth?.replace(/^Bearer /, "");
   if (!token || !tokens.has(token)) return fail(401, "Not paired.");
 
-  if (method === "GET" && path === "/api/hello") return ok({ mac: "Studio Mac", device: "Phone", version: "0.4.0" });
+  if (method === "GET" && path === "/api/hello") return ok({ mac: "Studio Mac", device: "Phone", version: "0.5.0", companionVersion: 2 });
   if (method === "POST" && path === "/api/unpair") {
     tokens.delete(token);
     return ok({});
   }
+  if (path === "/api/push") return ok({ available: false, enabled: false });
+  if (method === "GET" && path === "/api/today") return ok({ shared: true, brief: {
+    id: "today", startedAt: now, scheduled: false, sections: [
+      { source: "calendar", checkedAt: now, error: null, items: [{ title: "Design review", detail: "10:30 AM to 11:15 AM", url: null }] },
+      { source: "reminders", checkedAt: now, error: null, items: [{ title: "Confirm the dentist appointment", detail: "Due today", url: null }] },
+      { source: "gmail", checkedAt: now, error: null, items: [{ title: "Dinner on Friday", detail: "Sam", url: null }] },
+    ],
+  } });
   if (method === "GET" && path === "/api/inbox") return ok(inbox);
   if (method === "GET" && path === "/api/drafts") return ok(drafts);
-  if (method === "GET" && path === "/api/familiars") return ok({ familiars, busy: [...busy] });
+  if (method === "GET" && path === "/api/familiars") return ok({
+    familiars: familiars.map((f) => ({ ...f, recent: messages.filter((m) => m.agentId === f.id).at(-1) })), busy: [...busy],
+  });
   if (method === "GET" && path === "/api/events") {
     const after = url.searchParams.get("after");
     if (after === null) return ok({ seq, epoch, events: [], reset: false });
@@ -238,6 +254,13 @@ export async function handle(method: string, rawUrl: string, auth: string | unde
     return ok(closed);
   }
 
+  m = path.match(/^\/api\/familiars\/([^/]+)\/stop$/);
+  if (m && method === "POST") {
+    const agentId = decodeURIComponent(m[1]);
+    busy.delete(agentId);
+    emit({ kind: "status", payload: { agentId, busy: false } });
+    return ok({});
+  }
   m = path.match(/^\/api\/familiars\/([^/]+)\/messages$/);
   if (m) {
     const agentId = decodeURIComponent(m[1]);
@@ -245,8 +268,12 @@ export async function handle(method: string, rawUrl: string, auth: string | unde
     if (method === "GET") return ok(messages.filter((x) => x.agentId === agentId).slice(-Number(url.searchParams.get("limit") ?? 50)));
     if (method === "POST") {
       const text = String(input.text ?? "").trim();
-      if (!text) return fail(400, "Write a message first.");
+      if (!text && !input.attachment) return fail(400, "Write a message first.");
       const sent = message(agentId, "user", text);
+      if (input.attachment) {
+        const file = input.attachment as { name: string; data: string };
+        sent.attachments = [{ name: file.name, size: atob(file.data).length, kind: "file" }];
+      }
       messages.push(sent);
       emit({ kind: "message", payload: sent });
       setTimeout(() => reply(agentId), 600);

@@ -208,8 +208,8 @@ impl Runtime {
     }
 
     /// Sends a message from the composer, with the files it staged.
-    pub fn send_with(self: &Arc<Self>, agent_id: &str, text: String, staged: Staged) -> Result<Message, String> {
-        self.enqueue(agent_id, text, None, staged, None)
+    pub fn send_with(self: &Arc<Self>, agent_id: &str, text: String, source: Option<&str>, staged: Staged) -> Result<Message, String> {
+        self.enqueue(agent_id, text, source, staged, None)
     }
 
     pub async fn send_and_wait(self: &Arc<Self>, agent_id: &str, text: String, source: Option<&str>) -> TurnOutcome {

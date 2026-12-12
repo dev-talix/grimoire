@@ -1,18 +1,34 @@
-import { createEffect, createSignal, onSettled, Show } from "solid-js";
-import { api, clearToken, token, Unauthorized, whenUnauthorized, type Draft, type Familiar, type InboxItem, type Message } from "./api";
+import { createEffect, createSignal, onCleanup, onSettled, Show } from "solid-js";
+import { api, endSession, errorText, token, Unauthorized, whenUnauthorized, type Draft, type Familiar, type InboxItem, type Message } from "./api";
 import { ChatList, Conversation } from "./Chat";
 import { DraftList } from "./Drafts";
 import { InboxList } from "./Inbox";
 import { applyChatEvent, backoff, draftAlert, inboxAlert, mergeHistory, pendingDrafts, replyAlert, titleText, type PhoneEvent } from "./logic";
 import Pair from "./Pair";
+import TodayPage from "./Today";
+import { device, native, onNotification } from "./native";
 import { Settings, TabBar, Toast, TopBar, type Connection, type Tab } from "./Shell";
 
 export default function App() {
-  const [paired, setPaired] = createSignal(!!token());
+  const [paired, setPaired] = createSignal<boolean | null>(native ? null : !!token());
+  const [problem, setProblem] = createSignal("");
+  const readState = () => {
+    setProblem("");
+    void device<{ paired: boolean }>("state").then((state) => setPaired(state.paired), (e) => setProblem(errorText(e)));
+  };
+  if (native) readState();
   whenUnauthorized(() => setPaired(false));
   return (
-    <Show when={paired()} fallback={<Pair onPaired={() => setPaired(true)} />}>
-      <Home onUnpaired={() => setPaired(false)} />
+    <Show when={paired() !== null} fallback={
+      <div class="pair"><div class="pair-card">
+        <p class="wordmark">Grimoire</p>
+        <p role="status">{problem() || "Opening your companion…"}</p>
+        <Show when={problem()}><button class="ghost" onClick={readState}>Try again</button></Show>
+      </div></div>
+    }>
+      <Show when={paired()} fallback={<Pair onPaired={() => setPaired(true)} />}>
+        <Home onUnpaired={() => setPaired(false)} />
+      </Show>
     </Show>
   );
 }
@@ -21,13 +37,18 @@ const canNotify = () => "Notification" in window && window.isSecureContext;
 
 function Home(props: { onUnpaired: () => void }) {
   const [mac, setMac] = createSignal("");
+  // Older Macs have the same app version but only serve the original web companion routes.
+  const [mobile, setMobile] = createSignal<boolean>();
   const [connection, setConnection] = createSignal<Connection>("connecting");
-  const [tab, setTab] = createSignal<Tab>("inbox");
+  const [tab, setTab] = createSignal<Tab>(native ? "chat" : "inbox");
+  const [revision, setRevision] = createSignal(0);
   const [inbox, setInbox] = createSignal<InboxItem[]>([]);
   const [drafts, setDrafts] = createSignal<Draft[]>([]);
   const [familiars, setFamiliars] = createSignal<Familiar[]>([]);
   const [busy, setBusy] = createSignal<string[]>([]);
+  const [historyError, setHistoryError] = createSignal("");
   const [openId, setOpenId] = createSignal<string | null>(null);
+  const [chatGeneration, setChatGeneration] = createSignal(0);
   const [messages, setMessages] = createSignal<Message[]>([]);
   const [toast, setToast] = createSignal<{ text: string; tab: Tab; agentId?: string } | null>(null);
   const [settings, setSettings] = createSignal(false);
@@ -46,7 +67,7 @@ function Home(props: { onUnpaired: () => void }) {
     clearTimeout(toastTimer);
     setToast({ text, tab: target, agentId });
     toastTimer = window.setTimeout(() => setToast(null), 5000);
-    if (document.hidden && canNotify() && Notification.permission === "granted") {
+    if (!native && document.hidden && canNotify() && Notification.permission === "granted") {
       try {
         new Notification("Grimoire", { body: text, tag: target });
       } catch {
@@ -76,8 +97,15 @@ function Home(props: { onUnpaired: () => void }) {
   let historyRequest = 0;
   const loadHistory = async (id: string, merge: boolean) => {
     const request = ++historyRequest;
-    const list = await api.messages(id);
+    let list: Message[];
+    try {
+      list = await api.messages(id);
+    } catch (e) {
+      if (request === historyRequest && openId() === id) setHistoryError(errorText(e));
+      throw e;
+    }
     if (request !== historyRequest || openId() !== id) return;
+    setHistoryError("");
     setMessages((live) => (merge ? mergeHistory(list, live) : list));
   };
   const loadMessages = async () => {
@@ -86,7 +114,10 @@ function Home(props: { onUnpaired: () => void }) {
   };
   const loadAll = () =>
     Promise.all([
-      api.hello().then((h) => setMac(h.mac)),
+      api.hello().then((h) => {
+        setMac(h.mac);
+        setMobile((h.companionVersion ?? 1) >= 2);
+      }),
       loadFamiliars(),
       loadInbox(),
       loadDrafts(),
@@ -113,14 +144,27 @@ function Home(props: { onUnpaired: () => void }) {
     if (event.kind === "message" || event.kind === "delta") {
       const id = openId();
       if (id) setMessages((list) => applyChatEvent(list, id, event));
+      if (event.kind === "message") {
+        const m = event.payload;
+        if (m.role === "user" || (m.role === "assistant" && m.status !== "streaming")) {
+          setFamiliars((items) => items.map((f) => f.id === m.agentId && m.createdAt >= (f.recent?.createdAt ?? 0)
+            ? { ...f, recent: { role: m.role, status: m.status, text: m.text.slice(0, 140), createdAt: m.createdAt } } : f));
+        }
+      }
     } else if (event.kind === "status") {
       const { agentId, busy: running } = event.payload;
       setBusy((list) => (running ? [...new Set([...list, agentId])] : list.filter((id) => id !== agentId)));
       alert(replyAlert(event, watching, nameOf), "chat", agentId);
     } else if (event.kind === "chat") {
+      void retrying(loadFamiliars);
       // The familiar switched chats on the Mac, so the open one shows its new chat.
-      if (event.payload.agentId === openId()) void retrying(loadMessages);
-    } else if (event.kind === "inbox") void retrying(loadInbox);
+      if (event.payload.agentId === openId()) {
+        setChatGeneration((value) => value + 1);
+        setMessages([]);
+        void retrying(loadMessages);
+      }
+    } else if (event.kind === "today") setRevision((n) => n + 1);
+    else if (event.kind === "inbox") void retrying(loadInbox);
     else if (event.kind === "drafts") void retrying(loadDrafts);
     else if (event.kind === "familiars") void retrying(loadFamiliars);
   };
@@ -150,8 +194,10 @@ function Home(props: { onUnpaired: () => void }) {
           setConnection("online");
           failures = 0;
           for (const load of [...stale]) void retrying(load);
-          if (seq === null || batch.reset || batch.epoch !== epoch) await loadAll();
-          else batch.events.forEach(apply);
+          if (seq === null || batch.reset || batch.epoch !== epoch) {
+            await loadAll();
+            setRevision((n) => n + 1);
+          } else batch.events.forEach(apply);
           seq = batch.seq;
           epoch = batch.epoch;
         } catch (e) {
@@ -186,19 +232,27 @@ function Home(props: { onUnpaired: () => void }) {
   );
 
   const openChat = (id: string | null) => {
+    setHistoryError("");
     setMessages([]);
     setOpenId(id);
     setTab("chat");
     if (id) void loadHistory(id, true).catch(() => {});
   };
 
-  const unpair = async () => {
-    await api.unpair().catch((e) => {
+  const unpair = async (localOnly: boolean) => {
+    if (localOnly) await device("forget");
+    else await api.unpair().catch((e) => {
       if (!(e instanceof Unauthorized)) throw e;
     });
-    clearToken();
+    endSession();
     props.onUnpaired();
   };
+
+  onCleanup(onNotification((target) => {
+    setSettings(false);
+    setOpenId(null);
+    setTab(target);
+  }));
 
   const turnOnAlerts = async () => setNotify(await Notification.requestPermission());
 
@@ -220,6 +274,10 @@ function Home(props: { onUnpaired: () => void }) {
         )}
       </Show>
       <main class="phone-main">
+        <Show when={tab() === "today"}>
+          <TodayPage supported={mobile()} revision={revision()} inbox={inbox().length} drafts={pendingDrafts(drafts()).length}
+            running={familiars().filter((f) => busy().includes(f.id))} onChat={openChat} onTab={setTab} />
+        </Show>
         <Show when={tab() === "inbox"}>
           <InboxList items={inbox()} familiars={familiars()} setItems={setInbox} reload={() => loadInbox().catch(() => {})} />
         </Show>
@@ -227,14 +285,18 @@ function Home(props: { onUnpaired: () => void }) {
           <DraftList drafts={drafts()} familiars={familiars()} reload={() => loadDrafts().catch(() => {})} />
         </Show>
         <Show when={tab() === "chat"}>
-          <Show when={open()} fallback={<ChatList familiars={familiars()} busy={busy()} onOpen={openChat} />}>
-            {(f) => (
+          <Show when={open() && openId() + ":" + chatGeneration()} keyed fallback={<ChatList familiars={familiars()} busy={busy()} onOpen={openChat} />}>
+            {(_key) => (
               <Conversation
-                familiar={f()}
+                familiar={open()!}
+                canStop={mobile() === true}
+                active={connection() === "online" && !settings()}
+                historyError={historyError()}
+                retry={() => void loadMessages().catch(() => {})}
                 messages={messages()}
-                busy={busy().includes(f().id)}
+                busy={busy().includes(open()!.id)}
                 onBack={() => setOpenId(null)}
-                onSent={(m) => setMessages((list) => applyChatEvent(list, f().id, { kind: "message", payload: m }))}
+                onSent={(m) => setMessages((list) => applyChatEvent(list, openId() ?? "", { kind: "message", payload: m }))}
               />
             )}
           </Show>
@@ -251,9 +313,11 @@ function Home(props: { onUnpaired: () => void }) {
       />
       <Show when={settings()}>
         <Settings
+          supported={mobile()}
           mac={mac()}
-          notify={canNotify() ? notify() : null}
+          notify={!native && canNotify() ? notify() : null}
           onTurnOnAlerts={() => void turnOnAlerts()}
+          offline={connection() === "offline"}
           onUnpair={unpair}
           onClose={() => setSettings(false)}
         />

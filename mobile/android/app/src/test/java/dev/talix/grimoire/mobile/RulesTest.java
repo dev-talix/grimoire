@@ -1,0 +1,111 @@
+package dev.talix.grimoire.mobile;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+
+import java.util.Arrays;
+
+import org.junit.Test;
+
+public class RulesTest {
+    @Test
+    public void acceptsLiteralTailscaleAddressesOnTheCompanionPort() {
+        assertEquals("http://100.101.102.103:47621", Rules.macOrigin("http://100.101.102.103:47621"));
+        assertEquals("http://100.64.0.1:47621", Rules.macOrigin("http://100.64.0.1:47621/"));
+        assertEquals("http://100.127.255.255:47621", Rules.macOrigin("http://100.127.255.255:47621"));
+        assertEquals("http://[fd7a:115c:a1e0:0:0:0:0:1]:47621", Rules.macOrigin("http://[fd7a:115c:a1e0::1]:47621"));
+        assertEquals("http://[fd7a:115c:a1e0:ab12:4843:cd96:6258:b240]:47621",
+                Rules.macOrigin("http://[FD7A:115C:A1E0:AB12:4843:CD96:6258:B240]:47621"));
+    }
+
+    @Test
+    public void requiresATailnetAddressOnTheVpn() {
+        assertTrue(Rules.tailnet("100.93.9.17"));
+        assertTrue(Rules.tailnet("fd7a:115c:a1e0:0:0:0:0:7"));
+        assertFalse(Rules.tailnet("10.0.0.2"));
+        assertFalse(Rules.tailnet("fe80::7"));
+        assertFalse(Rules.tailnet(null));
+    }
+
+    @Test
+    public void refusesEverythingElse() {
+        String[] bad = {
+            null, "", "https://100.101.102.103:47621", "http://100.101.102.103", "http://100.101.102.103:47622",
+            "http://100.101.102.103:047621", "http://100.101.102.103:47621/api", "http://100.101.102.103:47621//",
+            "http://100.63.255.255:47621", "http://100.128.0.1:47621", "http://10.0.0.1:47621", "http://127.0.0.1:47621",
+            "http://100.064.0.1:47621", "http://100.64.0:47621", "http://100.64.0.1.2:47621", "http://user@100.64.0.1:47621",
+            "http://studio.tail1234.ts.net:47621", "http://studio:47621", "http://100.64.0.1.evil.com:47621",
+            "http://[fd7a:115c:a1e1::1]:47621", "http://[fd7a:115c::1]:47621", "http://[::1]:47621",
+            "http://[fd7a:115c:a1e0::1%wlan0]:47621", "http://[fd7a:115c:a1e0::1]", "http://[fd7a:115c:a1e0::1]:47621x",
+            "http://[fd7a:115c:a1e0::1::2]:47621", "http://[fd7a:115c:a1e0:1:2:3:4:5:6]:47621", "http://[fd7a:115c:a1e0::100.64.0.1]:47621",
+            "http://100.64.0.1:47621?x", "http://100.64.0.1:47621#x", " http://100.64.0.1:47621",
+        };
+        for (String value : bad) assertNull(value, Rules.macOrigin(value));
+    }
+
+    @Test
+    public void allowsApiPaths() {
+        for (String path : new String[] {
+            "/api/pair", "/api/inbox/answer", "/api/drafts/d%2F1/send", "/api/familiars/a-1/messages?limit=50",
+            "/api/events?after=12&wait=25", "/api/events",
+        }) {
+            assertTrue(path, Rules.apiPath(path));
+        }
+    }
+
+    @Test
+    public void refusesOtherPaths() {
+        for (String path : new String[] {
+            null, "", "/", "/phone.html", "/apix/pair", "api/pair", "/api/", "/api//inbox", "/api/../secret",
+            "/api/%2e%2E/x", "/api/./inbox", "/api/inbox#x", "/api/inbox x", "/api/inbox\n", "/api/inbox\\x",
+            "/api/%zz", "/api/%2", "/api/caf\u00e9", "/api/x/", "//evil.example/api/x",
+        }) {
+            assertFalse(String.valueOf(path), Rules.apiPath(path));
+        }
+        assertEquals("/api/events", Rules.route("/api/events?after=1"));
+    }
+
+    @Test
+    public void checksTokensTabsAndIds() {
+        assertTrue(Rules.token("abcdefghijklmnopqrstuvwxyz012345"));
+        assertFalse(Rules.token("short"));
+        assertFalse(Rules.token("abcdefghijklmnop qrstuvwxyz"));
+        assertFalse(Rules.token("abcdefghijklmnopqrst\r\nX-Evil: 1"));
+        assertEquals("inbox", Rules.tab("inbox"));
+        assertEquals("drafts", Rules.tab("drafts"));
+        assertEquals("chat", Rules.tab("chat"));
+        assertNull(Rules.tab("settings"));
+        assertNull(Rules.tab(null));
+        assertTrue(Rules.messageId(7));
+        assertTrue(Rules.messageId(7.0));
+        assertTrue(Rules.messageId(9007199254740991L));
+        assertFalse(Rules.messageId(1.5));
+        assertFalse(Rules.messageId(Double.NaN));
+        assertFalse(Rules.messageId(9007199254740993.0));
+        assertFalse(Rules.messageId("7"));
+    }
+
+    @Test
+    public void quotesJavaScriptStringsSafely() {
+        assertEquals("null", Rules.jsString(null));
+        assertEquals("\"{\\\"a\\\":1}\"", Rules.jsString("{\"a\":1}"));
+        assertEquals("\"\\u003c/script\\u003e\\\\\\u000a\\u2028\\u2029\"", Rules.jsString("</script>\\\n\u2028\u2029"));
+        assertEquals("\"caf\\u00e9 \\ud83d\\ude00\"", Rules.jsString("caf\u00e9 \ud83d\ude00"));
+    }
+
+    @Test
+    public void distinguishesMissingSpeechDataFromUnsupportedLanguages() {
+        assertTrue(Listening.describe(13).contains("Download offline speech"));
+        assertFalse(Listening.describe(12).contains("Download"));
+    }
+
+    @Test
+    public void splitsLongTextForSpeech() {
+        assertEquals(Arrays.asList("one two", "three"), Rules.chunks("one two three", 8));
+        assertEquals(Arrays.asList("abcd", "efgh"), Rules.chunks("abcdefgh", 4));
+        assertEquals(Arrays.asList("ab", "\ud83d\ude00"), Rules.chunks("ab\ud83d\ude00", 3));
+        assertTrue(Rules.chunks("   ", 10).isEmpty());
+    }
+}

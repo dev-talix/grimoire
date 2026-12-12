@@ -1,9 +1,19 @@
 import { createSignal, For, onCleanup, Show } from "solid-js";
 import { api, errorText, onEvent, onMountAsync, relativeTime, type CompanionStatus, type PairedPhone, type PhonePairingCode } from "./api";
 import { countdown } from "./linked";
-import { Page } from "./ui";
+import { Page, Toggle } from "./ui";
+import { BackgroundSection } from "./BackgroundSettings";
+import { pairingText } from "./phone/pairing";
+import qrcode from "qrcode-generator";
 
-/** Settings > Phone: pair a phone with the companion web app and see the phones paired with this Mac. */
+function pairingQR(origin: string, code: string) {
+  const qr = qrcode(0, "M");
+  qr.addData(pairingText(origin, code));
+  qr.make();
+  return qr.createDataURL(5);
+}
+
+/** Settings > Phone: pair a phone with the companion and see the phones paired with this Mac. */
 export default function PhonePage() {
   const [status, setStatus] = createSignal<CompanionStatus | null>(null);
   const [loadError, setLoadError] = createSignal("");
@@ -47,6 +57,20 @@ export default function PhonePage() {
   // The address to open: the server's once it listens, or what the pairing call saw.
   const url = () => status()?.urls[0] ?? pairing()?.urls[0];
 
+  const [sharing, setSharing] = createSignal(false);
+  const shareBrief = async (phone: PairedPhone, enabled: boolean) => {
+    setSharing(true);
+    setRemoveError("");
+    try {
+      await api.companionShareBrief(phone.id, enabled);
+      await load();
+    } catch (e) {
+      setRemoveError(errorText(e));
+    } finally {
+      setSharing(false);
+    }
+  };
+
   const [confirming, setConfirming] = createSignal<string | null>(null);
   const [removeError, setRemoveError] = createSignal("");
   let confirmTimer: number | undefined;
@@ -82,7 +106,7 @@ export default function PhonePage() {
                   <p class="settings-detail">
                     {pairing()
                       ? "That code expired. Show a new one to pair a phone."
-                      : "Answer the inbox, send drafts, and chat with familiars from your phone. Show a code here, then open the address on your phone."}
+                      : "Pair a phone to chat, attach files, stop turns, review drafts and answer requests."}
                   </p>
                 }
               >
@@ -93,8 +117,9 @@ export default function PhonePage() {
                   Expires in {left()}
                 </p>
                 <Show when={url()} fallback={<p class="settings-detail">Waiting for Tailscale on this Mac…</p>}>
+                  <img class="pairing-qr" src={pairingQR(url()!, pairing()!.code)} alt="Scan this code with Grimoire on your phone" />
                   <p class="settings-detail">
-                    On your phone, open <code>{url()}</code> and enter this code.
+                    Scan with the Grimoire app, or open <code>{url()}</code> on your phone and enter the code.
                   </p>
                 </Show>
               </Show>
@@ -113,6 +138,7 @@ export default function PhonePage() {
         </Show>
 
         <h2 class="section-title">Paired phones</h2>
+        <p class="hint settings-footnote">Turn on sharing for a phone to let it read today's brief, including selected email and Slack details.</p>
         <div class="list">
           <For
             each={status()?.phones ?? []}
@@ -128,6 +154,9 @@ export default function PhonePage() {
                   <div class="list-title">{phone.name}</div>
                   <div class="list-sub">{phone.lastSeen ? `Last seen ${relativeTime(phone.lastSeen, now())}` : "Not seen yet"}</div>
                 </div>
+                <span class="list-sub">Share brief</span>
+                <Toggle label={`Share today's brief with ${phone.name}`} checked={phone.shareBrief} disabled={sharing()}
+                  onChange={(enabled) => void shareBrief(phone, enabled)} />
                 <button type="button" class="ghost small danger" onClick={() => void remove(phone)}>
                   {confirming() === phone.id ? "Click again to remove" : "Remove"}
                 </button>
@@ -144,6 +173,7 @@ export default function PhonePage() {
           Your phone needs Tailscale, signed in to the same tailnet as this Mac. Grimoire only listens for phones while one is paired or a code is
           showing. From a phone you can allow an approval once or deny it. Always allow stays on this Mac.
         </p>
+        <BackgroundSection />
       </div>
     </Page>
   );

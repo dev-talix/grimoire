@@ -77,7 +77,7 @@ pub fn root(data_dir: &Path) -> PathBuf {
     data_dir.join("attachments")
 }
 
-fn app_root(app: &AppHandle) -> Result<PathBuf, String> {
+pub(crate) fn app_root(app: &AppHandle) -> Result<PathBuf, String> {
     app.path().app_data_dir().map(|dir| root(&dir)).map_err(|e| e.to_string())
 }
 
@@ -139,9 +139,19 @@ pub fn stage(root: &Path, name: &str, bytes: &[u8]) -> Result<StagedFile, String
     }
     let token = uuid::Uuid::new_v4().to_string();
     let dir = root.join(STAGING).join(&token);
-    std::fs::create_dir_all(&dir).map_err(|e| format!("Could not save {name}: {e}"))?;
-    std::fs::write(dir.join(&name), bytes).map_err(|e| format!("Could not save {name}: {e}"))?;
+    let saved = std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(dir.join(&name), bytes));
+    if let Err(e) = saved {
+        let _ = std::fs::remove_dir_all(&dir);
+        return Err(format!("Could not save {name}: {e}"));
+    }
     Ok(StagedFile { token, name, kind, size })
+}
+
+/// Drops one staged file whose message was refused, so nothing waits in staging for it.
+pub fn unstage(root: &Path, token: &str) {
+    if uuid::Uuid::parse_str(token).is_ok() {
+        let _ = std::fs::remove_dir_all(root.join(STAGING).join(token));
+    }
 }
 
 /// Drops files staged for messages that were never sent.
@@ -472,6 +482,9 @@ mod tests {
         assert_eq!(stage(&root, "video.mov", &video).unwrap_err(), "video.mov is over 20 MB. Attachments can be up to 20 MB.");
         assert!(stage(&root, "notes.pdf", &vec![0u8; MAX_FILE_BYTES as usize]).is_ok(), "exactly 20 MB is fine");
         assert!(Staged::new(root.clone(), vec!["../../x".into()]).is_err());
+        let refused = stage(&root, "notes.txt", b"x").unwrap();
+        unstage(&root, &refused.token);
+        assert!(!root.join(STAGING).join(&refused.token).exists());
         let many = (0..=MAX_FILES).map(|_| uuid::Uuid::new_v4().to_string()).collect();
         assert!(Staged::new(root.clone(), many).is_err());
 

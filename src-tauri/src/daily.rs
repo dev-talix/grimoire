@@ -214,10 +214,32 @@ fn start(app: &AppHandle, retry: Option<String>, scheduled: bool) -> Result<Stri
     Ok(id)
 }
 
+fn saved(db: &Db) -> Result<Option<Journal>, String> {
+    db.setting(KEY)?.map(|s| serde_json::from_str(&s).map_err(|e| e.to_string())).transpose()
+}
+
+// A phone can read the latest snapshot for this Mac's day, never refresh accounts or fetch history.
+pub(crate) fn phone_brief(db: &Db, now: DateTime<Local>) -> Result<serde_json::Value, String> {
+    let journal = saved(db).map_err(|_| "Could not read the daily brief on this Mac.")?.unwrap_or_default();
+    let Some(mut brief) = journal.briefs.into_iter().next() else { return Ok(serde_json::Value::Null) };
+    if Local.timestamp_millis_opt(brief.started_at).single().is_none_or(|start| start.date_naive() != now.date_naive()) {
+        return Ok(serde_json::Value::Null);
+    }
+    brief.sections.retain(|s| journal.preferences.sources.contains(&s.source));
+    for section in &mut brief.sections {
+        if section.error.is_some() {
+            section.error = Some("Check this source on your Mac.".into());
+        }
+        for item in &mut section.items {
+            item.url = None;
+        }
+    }
+    Ok(serde_json::json!(brief))
+}
+
 pub fn install(app: &AppHandle) {
     let db = &app.state::<AppState>().db;
-    let journal = db.setting(KEY).and_then(|v| v.map(|s| serde_json::from_str(&s).map_err(|e| e.to_string())).transpose());
-    let journal = match journal {
+    let journal = match saved(db) {
         Ok(value) => value.unwrap_or_default(),
         Err(e) => {
             eprintln!("Could not read daily brief history: {e}");
@@ -448,6 +470,27 @@ mod tests {
 
     fn today(hour: u32) -> DateTime<Local> {
         Local.with_ymd_and_hms(2026, 4, 20, hour, 0, 0).single().unwrap()
+    }
+
+    #[test]
+    fn phone_snapshot_excludes_old_days_disabled_sources_urls_and_error_details() {
+        let db = Db::open_in_memory().unwrap();
+        assert!(phone_brief(&db, today(7)).unwrap().is_null());
+        let mut j = Journal::default();
+        j.preferences.sources = vec![Source::Calendar, Source::Slack, Source::Gmail];
+        let brief = j.begin(None, false, today(8)).unwrap();
+        j.record(&brief.id, Source::Calendar, Ok(vec![Item {
+            title: "Standup".into(), detail: "9 AM".into(), url: Some("private".into()), ends_at: None,
+        }])).unwrap();
+        j.record(&brief.id, Source::Slack, Err("private".into())).unwrap();
+        j.record(&brief.id, Source::Gmail, Ok(vec![])).unwrap();
+        j.preferences.sources.pop();
+        db.set_setting(KEY, &serde_json::to_string(&j).unwrap()).unwrap();
+        let snapshot = phone_brief(&db, today(9)).unwrap();
+        assert_eq!(snapshot["sections"].as_array().unwrap().len(), 2);
+        assert!(snapshot.to_string().contains("Standup"));
+        assert!(!snapshot.to_string().contains("private"));
+        assert!(phone_brief(&db, today(9) + Days::new(1)).unwrap().is_null());
     }
 
     #[test]

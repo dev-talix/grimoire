@@ -105,8 +105,8 @@ button:disabled {
 }
 
 .primary {
-  background: var(--agent);
-  color: #fff;
+  background: var(--accent);
+  color: var(--accent-ink);
   font-weight: 600;
 }
 
@@ -297,7 +297,7 @@ textarea:focus {
 /* Tab bar. */
 .tabbar {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   padding: 4px calc(8px + env(safe-area-inset-right)) calc(env(safe-area-inset-bottom) + 4px) calc(8px + env(safe-area-inset-left));
   border-top: 1px solid var(--line);
   background: var(--bg);
@@ -523,8 +523,8 @@ textarea:focus {
   width: 100%;
   justify-content: flex-start;
   gap: 12px;
-  min-height: 64px;
-  padding: 10px 4px;
+  min-height: 78px;
+  padding: 12px 4px;
   border: 0;
   border-bottom: 1px solid var(--line);
   border-radius: 0;
@@ -535,9 +535,27 @@ textarea:focus {
   display: grid;
   flex: 1;
   min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+}
+
+.row-summary {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.row-summary .hint {
+  font-size: 12px;
+  white-space: nowrap;
 }
 
 .familiar-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-family: var(--font-display);
   font-size: 20px;
 }
@@ -689,6 +707,8 @@ textarea:focus {
 }
 
 .sheet {
+  max-height: 90dvh;
+  overflow-y: auto;
   display: grid;
   gap: 16px;
   width: 100%;
@@ -775,12 +795,138 @@ textarea:focus {
 }
 
 .pair-note {
-  color: var(--faint);
+  color: var(--muted);
   font-size: 13px;
 }
 
 @media (prefers-reduced-motion: reduce) {
   * {
     animation: none !important;
+  }
+}
+
+.scan, .read-brief {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.today-head, .today-links {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.today-links {
+  padding-block: 8px;
+  border-block: 1px solid var(--line);
+}
+
+.today-links button {
+  flex: 1;
+  padding: 0;
+  font-size: 15px;
+  color: var(--muted);
+}
+
+.today-links strong {
+  font: 500 26px var(--font-display);
+  color: var(--accent);
+}
+
+.brief, .brief-section {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.brief-section {
+  border-top: 1px solid var(--line);
+  padding-block: 16px 8px;
+}
+
+.brief-section h3 {
+  margin: 0;
+  font-size: 15px;
+  color: var(--accent);
+}
+
+.conversation-title {
+  flex: 1;
+}
+
+.conversation-title h1 {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.conversation-head .ghost, .speech-controls button {
+  flex-shrink: 0;
+  padding-inline: 12px;
+  font-size: 14px;
+}
+
+.composer-tools {
+  max-height: 40dvh;
+  overflow-y: auto;
+}
+
+.speech-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  padding: 8px var(--gutter);
+  font-size: 14px;
+  color: var(--muted);
+}
+
+.speech-controls span {
+  flex: 1 0 100%;
+}
+
+.speech-controls button {
+  flex: 1;
+}
+
+.speech-controls .file-name {
+  flex: 1 1 140px;
+}
+
+.file-name {
+  font-size: 14px;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.read-aloud {
+  display: block;
+  padding: 0;
+  font-size: 14px;
+  color: var(--accent);
+}
+
+.compose-icon {
+  flex: 0 0 var(--tap);
+  padding: 0;
+  color: var(--accent);
+  border-radius: 50%;
+  background: var(--raised);
+}
+
+.composer textarea {
+  min-width: 0;
+}
+
+.tab:not(.active), .familiar-meta, .conversation-title p, .messages-empty, .card-note, .card-when, .pair-note {
+  color: var(--muted);
+}
+
+@media (max-width: 390px) {
+  .composer {
+    gap: 4px;
+    padding-inline: 8px;
   }
 }
