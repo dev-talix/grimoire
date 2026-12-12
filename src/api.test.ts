@@ -9,6 +9,10 @@ test("describeSchedule names clocks and event triggers", () => {
   expect(describeSchedule({ kind: "file", path: "/Users/ada/Notes" })).toBe("When ~/Notes changes");
   expect(describeSchedule({ kind: "webhook", secret: "abc" })).toBe("When its webhook is called");
   expect(describeSchedule({ kind: "email" })).toBe("When new email arrives");
+  expect(describeSchedule({ kind: "gmailUnread", label: "", from: "" })).toBe("When unread Gmail arrives");
+  expect(describeSchedule({ kind: "gmailUnread", label: "Clients", from: "acme.com" })).toBe("When unread Gmail arrives in Clients from acme.com");
+  expect(describeSchedule({ kind: "slackMention", channel: "" })).toBe("When you're mentioned in Slack");
+  expect(describeSchedule({ kind: "slackMention", channel: "ops" })).toBe("When you're mentioned in Slack in #ops");
 });
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));

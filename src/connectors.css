@@ -10,9 +10,48 @@
   height: 32px;
   border: 1px solid var(--line);
   border-radius: 8px;
-  background: var(--raised);
-  font: 500 15px/1 var(--font-display);
+  background: color-mix(in srgb, var(--tint, var(--muted)) 18%, var(--surface));
+  font: 600 15px/1 var(--font-display);
+  color: color-mix(in srgb, var(--tint, var(--muted)) 36%, var(--text));
+}
+
+.connector-catalog {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(344px, 100%), 1fr));
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.connector-catalog .list-row {
+  padding: 10px 12px;
+  gap: 10px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.connector-catalog .list-main {
+  flex-basis: 148px;
+}
+
+.connector-catalog .list-sub {
+  white-space: normal;
+  font-size: 12px;
+}
+
+.connector-catalog .connector-elsewhere {
+  grid-column: 1 / -1;
+}
+
+.connector-guide {
   color: var(--muted);
+  font-size: 12px;
+  padding: 6px;
+}
+
+.connector-guide:hover {
+  color: var(--text);
+  text-decoration: underline;
 }
 
 .connector-tile.on {
@@ -71,4 +110,26 @@
   background: var(--surface);
   color: var(--text);
   font: inherit;
+}
+
+/* Searches for apps Grimoire reaches another way explain what to do, so the line wraps instead of cutting off. */
+.connector-elsewhere .list-sub {
+  white-space: normal;
+}
+
+.connector-elsewhere .list-main {
+  flex-basis: 240px;
+}
+
+.connector-jumps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.connectors .local-servers {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  scroll-margin-block: 24px;
 }

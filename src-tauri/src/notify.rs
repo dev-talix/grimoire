@@ -62,6 +62,7 @@ pub fn wanted(prefs: &Prefs, kind: Kind, in_background: bool) -> bool {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Target {
     Agent(String),
+    Channels,
     Approval { agent_id: String, id: String },
 }
 
@@ -69,6 +70,7 @@ impl Target {
     /// Approvals get a fixed identifier so answering in the window can take the notification down.
     fn identifier(&self) -> String {
         match self {
+            Target::Channels => format!("settings|channels|{}", uuid::Uuid::new_v4()),
             Target::Agent(agent_id) => format!("agent|{agent_id}|{}", uuid::Uuid::new_v4()),
             Target::Approval { agent_id, id } => format!("approval|{agent_id}|{id}"),
         }
@@ -78,14 +80,16 @@ impl Target {
         let mut parts = identifier.splitn(3, '|');
         let (kind, agent_id, rest) = (parts.next()?, parts.next()?.to_string(), parts.next()?.to_string());
         match kind {
+            "settings" if agent_id == "channels" => Some(Target::Channels),
             "agent" => Some(Target::Agent(agent_id)),
             "approval" => Some(Target::Approval { agent_id, id: rest }),
             _ => None,
         }
     }
 
-    fn agent_id(&self) -> &str {
+    fn destination(&self) -> &str {
         match self {
+            Target::Channels => "settings:channels",
             Target::Agent(agent_id) | Target::Approval { agent_id, .. } => agent_id,
         }
     }
@@ -112,7 +116,7 @@ fn response_for(identifier: &str, action: &str) -> Response {
         (_, DISMISS) => Response::Nothing,
         (Target::Approval { id, .. }, ALLOW) => Response::Answer(id.clone(), Decision::Once),
         (Target::Approval { id, .. }, DENY) => Response::Answer(id.clone(), Decision::Deny),
-        _ => Response::Open(target.agent_id().to_string()),
+        _ => Response::Open(target.destination().to_string()),
     }
 }
 
@@ -248,6 +252,14 @@ pub fn draft_ready(app: &AppHandle, agent_id: &str, what: &str, body: &str) {
         let body = clip(&format!("{}: {}", capitalize(what), first_line(body)));
         Some(Note { title: format!("{} wrote a draft for you to send", n.agent_name(agent_id)), body, target: Target::Agent(agent_id.into()) })
     });
+}
+
+pub fn channel_message_ready(app: &AppHandle, agent_id: &str, what: &str) {
+    send(app, Kind::Approval, |n| Some(Note {
+        title: format!("{} prepared a message", n.agent_name(agent_id)),
+        body: format!("{}. Review in Settings > Channels.", clip(what)),
+        target: Target::Channels,
+    }));
 }
 
 pub fn ritual_fired(app: &AppHandle, ritual: &str, agent_id: &str) {
@@ -438,7 +450,7 @@ mod mac {
         content.setTitle(&NSString::from_str(&note.title));
         content.setBody(&NSString::from_str(&note.body));
         content.setSound(Some(&UNNotificationSound::defaultSound()));
-        content.setThreadIdentifier(&NSString::from_str(note.target.agent_id()));
+        content.setThreadIdentifier(&NSString::from_str(note.target.destination()));
         if matches!(note.target, Target::Approval { .. }) {
             content.setCategoryIdentifier(&NSString::from_str(CATEGORY));
         }
@@ -551,6 +563,9 @@ mod tests {
         assert_eq!(response_for(&approval, ALLOW), Response::Answer("call|7".into(), Decision::Once));
         assert_eq!(response_for(&approval, DENY), Response::Answer("call|7".into(), Decision::Deny));
         assert_eq!(response_for(&approval, "com.apple.UNNotificationDefaultActionIdentifier"), Response::Open("a3".into()));
+        let channel = Target::Channels.identifier();
+        assert_eq!(response_for(&channel, "com.apple.UNNotificationDefaultActionIdentifier"), Response::Open("settings:channels".into()));
+        assert_eq!(response_for(&channel, DISMISS), Response::Nothing);
         let reply = Target::Agent("a2".into()).identifier();
         assert_eq!(response_for(&reply, "com.apple.UNNotificationDefaultActionIdentifier"), Response::Open("a2".into()));
         assert_eq!(response_for(&reply, DISMISS), Response::Nothing);

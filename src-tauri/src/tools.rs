@@ -183,6 +183,7 @@ pub fn definitions() -> Value {
         list.extend(ledger::definitions());
         list.extend(crate::helpers::definitions().as_array().cloned().unwrap_or_default());
         list.extend(crate::drafts::definitions());
+        list.extend(crate::chat_channels::definitions());
         list.extend(crate::browser::definitions());
         list.extend(crate::checkins::definitions());
         list.extend(crate::skills::definitions());
@@ -190,23 +191,27 @@ pub fn definitions() -> Value {
     list
 }
 
-/// The tools `agent_id` sees: everyone's, plus the Mac app tools for the apps it has on. In a side
+/// The tools `agent_id` sees: everyone's, plus the Mac app, Gmail, and Slack tools it has on. In a side
 /// conversation `agent_id` is its lane key.
 pub fn definitions_for(db: &Db, agent_id: &str) -> Value {
     let mut list = definitions();
     let (familiar, lane) = crate::side::split(agent_id);
     let on_this_mac = db.get_agent(familiar).ok().flatten().is_some_and(|a| a.host.is_none());
-    let apps = if on_this_mac && crate::mac_apps::lane_allows(db, lane) { crate::mac_apps::enabled(db, familiar).unwrap_or_default() } else { vec![] };
+    let here = on_this_mac && crate::mac_apps::lane_allows(db, lane);
+    let apps = if here { crate::mac_apps::enabled(db, familiar).unwrap_or_default() } else { vec![] };
     if let Some(list) = list.as_array_mut() {
         list.extend(crate::mac_apps::definitions(&apps));
+        if here {
+            list.extend(crate::mailbox::definitions(db, familiar));
+        }
     }
     list
 }
 
-/// Tool names as Claude's `--allowedTools` expects them. The Mac app tools are listed too: a familiar
-/// only sees the ones it has on, and the app refuses the rest.
+/// Tool names as Claude's `--allowedTools` expects them. The Mac app, Gmail, and Slack tools are listed
+/// too: a familiar only sees the ones it has on, and the app refuses the rest.
 pub fn claude_tool_names() -> String {
-    TOOL_NAMES.iter().chain(&memory::TOOL_NAMES).chain(&inbox::TOOL_NAMES).chain(&ledger::TOOL_NAMES).chain(&crate::helpers::TOOL_NAMES).chain(&[crate::drafts::TOOL]).chain(&crate::browser::TOOL_NAMES).chain(&crate::mac_apps::TOOL_NAMES).map(|name| format!("mcp__{SERVER_NAME}__{name}")).collect::<Vec<_>>().join(",")
+    TOOL_NAMES.iter().chain(&memory::TOOL_NAMES).chain(&inbox::TOOL_NAMES).chain(&ledger::TOOL_NAMES).chain(&crate::helpers::TOOL_NAMES).chain(&[crate::drafts::TOOL, crate::chat_channels::TOOL]).chain(&crate::browser::TOOL_NAMES).chain(&crate::mac_apps::TOOL_NAMES).chain(&crate::mailbox::TOOL_NAMES).map(|name| format!("mcp__{SERVER_NAME}__{name}")).collect::<Vec<_>>().join(",")
 }
 
 /// How a CLI starts the Grimoire tool server for one familiar.
@@ -714,11 +719,15 @@ async fn handle_connection(stream: UnixStream, ctx: Arc<Context>) {
                     crate::delegation::run_message(&ctx, &caller, lane, request.arguments).await.map(|text| Outcome { text, changed: None })
                 } else if request.tool == crate::drafts::TOOL {
                     crate::drafts::run(&ctx.app, &ctx.db, &caller, &request.arguments).map(|text| Outcome { text, changed: None })
+                } else if request.tool == crate::chat_channels::TOOL {
+                    crate::chat_channels::run(&ctx.app, &caller, &request.arguments).map(|text| Outcome { text, changed: None })
                 } else if crate::browser::TOOL_NAMES.contains(&request.tool.as_str()) {
                     crate::browser::call_tool(&ctx.db, &caller, &request.tool, request.arguments).await.map(|text| Outcome { text, changed: None })
                 } else if crate::mac_apps::TOOL_NAMES.contains(&request.tool.as_str()) {
                     let ask = |question| ctx.approvals.ask(&ctx.app, question);
                     crate::mac_apps::call_tool(&ctx.db, &crate::mac_apps::system(), &caller, lane, &request.tool, request.arguments, ask).await.map(|text| Outcome { text, changed: None })
+                } else if crate::mailbox::TOOL_NAMES.contains(&request.tool.as_str()) {
+                    crate::mailbox::call_tool(&ctx.db, ctx.secrets.as_ref(), &caller, lane, &request.tool, request.arguments).await.map(|text| Outcome { text, changed: None })
                 } else if request.tool == "vault_use" {
                     let ask = |question| ctx.approvals.ask(&ctx.app, question);
                     let used = vault_use(&ctx.db, ctx.secrets.as_ref(), &caller, request.arguments, ask).await;
@@ -933,6 +942,25 @@ mod tests {
         assert_eq!(names(&format!("r1~{}", away.id)).len(), base, "not when a linked Mac's familiar asked");
         assert_eq!(names("w1").len(), base);
         assert!(claude_tool_names().contains("mcp__grimoire__shortcuts_run"));
+    }
+
+    #[test]
+    fn lists_gmail_and_slack_tools_only_when_turned_on_and_connected() {
+        let (db, _) = setup();
+        let names = |agent: &str| definitions_for(&db, agent).as_array().unwrap().iter().map(|d| d["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        let base = definitions().as_array().unwrap().len();
+        assert!(crate::mailbox::set_for_agent(&db, "r1", &["gmail".into()]).is_err());
+        assert_eq!(names("r1").len(), base, "Gmail isn't connected yet");
+        db.set_setting("mailbox:gmail", r#"{"account":"me@example.com"}"#).unwrap();
+        crate::mailbox::set_for_agent(&db, "r1", &["gmail".into()]).unwrap();
+        assert!(names("r1").contains(&"gmail_unread".into()));
+        assert!(names("r1~chat-9").contains(&"gmail_unread".into()), "a side conversation sees its familiar's tools");
+        let away = crate::side::create_remote(&db, "mac-b", "ada", "Ada", "r1", "Hi").unwrap();
+        assert_eq!(names(&format!("r1~{}", away.id)).len(), base, "not when a linked Mac's familiar asked");
+        assert_eq!(names("w1").len(), base);
+        for tool in crate::mailbox::TOOL_NAMES {
+            assert!(claude_tool_names().contains(&format!("mcp__grimoire__{tool}")));
+        }
     }
 
     #[test]

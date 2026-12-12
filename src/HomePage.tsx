@@ -9,6 +9,8 @@ import type { SettingsSection } from "./SettingsPage";
 import CovenEditor from "./CovenEditor";
 import { RitualPauseNotice } from "./BudgetControls";
 import HomeCircle from "./HomeCircle";
+import MissionControl from "./MissionControl";
+import type { ChatIntent } from "./Chat";
 import { ChevronIcon, PlusIcon, RefreshIcon } from "./icons";
 import { EmptyState, HostBadge, Page, Segmented, Sheet } from "./ui";
 import { ritualAgents, ritualWho } from "./spells";
@@ -51,6 +53,7 @@ export default function HomePage(props: {
   busy: Record<string, boolean>;
   mood: (agentId: string) => Mood;
   onOpenAgent: (id: string) => void;
+  onOpenChat: (intent: ChatIntent) => void;
   onNewAgent: () => void;
   onOpenRoutines: () => void;
   onOpenSpells: () => void;
@@ -205,6 +208,9 @@ export default function HomePage(props: {
             </p>
           </Show>
 
+          <Show when={view() === "today"}>
+            <MissionControl agents={props.agents} now={now()} onOpenChat={props.onOpenChat} onOpenSpells={props.onOpenSpells} />
+          </Show>
           <div class="home-columns">
             <section>
               <h2 class="section-title">Activity</h2>

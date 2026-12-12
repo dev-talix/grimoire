@@ -31,11 +31,12 @@ const MIN_MINUTES = 5;
 const MAX_MINUTES = 7 * 24 * 60;
 
 type Repeat = "interval" | "daily";
-type Trigger = "schedule" | "githubPr" | "file" | "webhook" | "email";
+type Trigger = "schedule" | "githubPr" | "file" | "webhook" | "email" | "gmailUnread" | "slackMention";
 type Target = "familiar" | "spell";
 type Unit = "minutes" | "hours";
 
 const REPO = /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/;
+const CHANNEL = /^[a-z0-9._-]{0,80}$/;
 
 function agentStyle(agent: Agent) {
   return { "--agent": agent.avatar.color, "--agent-ink": inkFor(agent.avatar.color) };
@@ -361,6 +362,10 @@ function RoutineEditor(props: {
   const [trigger, setTrigger] = createSignal<Trigger>(!initial || !isEvent(initial) ? "schedule" : (initial.kind as Trigger));
   const [repo, setRepo] = createSignal(initial?.kind === "githubPr" ? initial.repo : "");
   const [path, setPath] = createSignal(initial?.kind === "file" ? shortPath(initial.path) : "");
+  const [label, setLabel] = createSignal(initial?.kind === "gmailUnread" ? initial.label : "");
+  const [sender, setSender] = createSignal(initial?.kind === "gmailUnread" ? initial.from : "");
+  const [channel, setChannel] = createSignal(initial?.kind === "slackMention" ? initial.channel : "");
+  const channelName = () => channel().trim().replace(/^#/, "").toLowerCase();
   const secret = initial?.kind === "webhook" ? initial.secret : "";
   const webhookUrl = () => (secret && props.webhookBase ? `${props.webhookBase}${secret}` : "");
   const [copied, setCopied] = createSignal(false);
@@ -421,6 +426,10 @@ function RoutineEditor(props: {
         return { kind: "webhook", secret };
       case "email":
         return { kind: "email" };
+      case "gmailUnread":
+        return { kind: "gmailUnread", label: label().trim(), from: sender().trim() };
+      case "slackMention":
+        return CHANNEL.test(channelName()) ? { kind: "slackMention", channel: channelName() } : null;
     }
     if (repeat() === "interval") return intervalValid() ? { kind: "interval", minutes: minutes() } : null;
     if (!/^\d{2}:\d{2}$/.test(time())) return null;
@@ -561,7 +570,7 @@ function RoutineEditor(props: {
             </p>
           </label>
 
-          <div class="field wide">
+          <div class="field wide routine-runs">
             <span>Runs</span>
             <Segmented
               label="Runs"
@@ -572,6 +581,8 @@ function RoutineEditor(props: {
                 { value: "file", label: "File" },
                 { value: "webhook", label: "Webhook" },
                 { value: "email", label: "Email" },
+                { value: "gmailUnread", label: "Gmail" },
+                { value: "slackMention", label: "Slack" },
               ]}
               onChange={setTrigger}
             />
@@ -622,8 +633,53 @@ function RoutineEditor(props: {
                 Runs when a new message reaches the inbox in the Mail app. Mail has to be open, and macOS asks once to let Grimoire read it.
               </p>
             </Show>
+            <Show when={trigger() === "gmailUnread"}>
+              <input
+                class="routine-trigger-input"
+                aria-label="Gmail label"
+                value={label()}
+                onInput={(e) => setLabel(e.currentTarget.value)}
+                placeholder="Label, like Important (optional, Inbox by default)"
+                autocapitalize="off"
+                spellcheck={false}
+              />
+              <input
+                class="routine-trigger-input"
+                aria-label="Sender"
+                value={sender()}
+                onInput={(e) => setSender(e.currentTarget.value)}
+                placeholder="From, like boss@example.com or Acme (optional)"
+                autocapitalize="off"
+                autocorrect="off"
+                spellcheck={false}
+              />
+              <p class="hint">
+                Runs when new unread mail reaches that label in the Gmail you connected under Settings, Channels. Grimoire checks every 2 minutes and passes on subjects and senders, never message bodies, as untrusted text.
+              </p>
+            </Show>
+            <Show when={trigger() === "slackMention"}>
+              <input
+                class="routine-trigger-input"
+                aria-label="Slack channel"
+                value={channel()}
+                onInput={(e) => setChannel(e.currentTarget.value)}
+                placeholder="Channel, like team-ops (optional, anywhere by default)"
+                autocapitalize="off"
+                autocorrect="off"
+                spellcheck={false}
+              />
+              <Show when={!CHANNEL.test(channelName())}>
+                <p class="hint">Write the channel's name as Slack shows it, in lowercase letters, numbers, and dashes.</p>
+              </Show>
+              <p class="hint">
+                Runs when someone mentions you in the Slack you connected under Settings, Channels. Grimoire checks every 2 minutes and passes the messages on as untrusted text.
+              </p>
+            </Show>
+            <Show when={trigger() === "email" || trigger() === "gmailUnread" || trigger() === "slackMention"}>
+              <p class="hint">Outside messages can start work with this familiar's tools. Use a dedicated familiar with read-only access.</p>
+            </Show>
             <Show when={trigger() !== "schedule"}>
-              <p class="hint">An event ritual runs at most once a minute. Saving it never runs it; only something new after that does.</p>
+              <p class="hint">An event ritual runs at most once a minute. Only new events after you save can start it.</p>
             </Show>
           </div>
 

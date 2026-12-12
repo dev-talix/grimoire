@@ -4,6 +4,7 @@ import { Segmented, Toggle } from "./ui";
 import { inkFor, randomAvatar, type Avatar } from "./avatar";
 import { api, createFetch, errorText, isCloud, isLocal, isTextOnly, onEvent, onMountAsync, PROVIDER_NAMES, shortPath, type Access, type Agent, type CliProvider, type Coven, type HostCheck, type MacApp, type Peer, type Provider } from "./api";
 import { runsOnOptions } from "./linked";
+import { familiarSourceLine, mailbox, type FamiliarSource } from "./mailbox";
 import { effortName, modelCatalog, modelListHint, modelName, preferredProvider, PROVIDERS } from "./models";
 import { BudgetField } from "./BudgetControls";
 import { formatTokens, parseTokens, type BudgetPeriod } from "./budgets";
@@ -189,6 +190,11 @@ export default function AgentForm(props: {
   onSettled(() => {
     api.agentMacApps(props.agent?.id ?? null).then(setMacApps, () => undefined);
   });
+  // Gmail and Slack read tools use the sign-ins from Settings > Channels, and start off for every familiar.
+  const [mailSources, setMailSources] = createSignal<FamiliarSource[]>([]);
+  onSettled(() => {
+    mailbox.agentTools(props.agent?.id ?? null).then(setMailSources, () => undefined);
+  });
   let confirmTimer: number | undefined;
   onCleanup(() => clearTimeout(confirmTimer));
 
@@ -263,6 +269,10 @@ export default function AgentForm(props: {
       if (connectorsHere() && macApps().length > 0) {
         const apps = api.setAgentMacApps(saved.id, macApps().filter((a) => a.on).map((a) => a.id));
         await (editing ? apps : apps.catch(() => undefined));
+      }
+      if (connectorsHere() && mailSources().length > 0) {
+        const sources = mailbox.setAgentTools(saved.id, mailSources().filter((m) => m.on).map((m) => m.source));
+        await (editing ? sources : sources.catch(() => undefined));
       }
       // Skill folders live on this Mac too. A familiar can save a skill while this form is open, so
       // only the flipped switches go back, and the rest stay as they are now.
@@ -521,6 +531,31 @@ export default function AgentForm(props: {
                   </For>
                 </div>
                 <p class="hint">macOS asks the first time a familiar uses each app. The tools appear in new chats.</p>
+              </Show>
+            </div>
+
+            <div class="field wide">
+              <span>Gmail and Slack</span>
+              <Show when={connectorsHere()} fallback={<p class="hint">Gmail and Slack tools only work for familiars on this Mac.</p>}>
+                <div class="list connector-toggles">
+                  <For each={mailSources()}>
+                    {(source) => (
+                      <div class="list-row">
+                        <div class="list-main">
+                          <span class="list-title">{source.name}</span>
+                          <span class="list-sub">{familiarSourceLine(source)}</span>
+                        </div>
+                        <Toggle
+                          label={`Read ${source.name}`}
+                          checked={source.on}
+                          disabled={!source.connected && !source.on}
+                          onChange={(on) => setMailSources((list) => list.map((m) => (m.source === source.source ? { ...m, on } : m)))}
+                        />
+                      </div>
+                    )}
+                  </For>
+                </div>
+                <p class="hint">Read only, with the access you gave in Settings, under Channels. Replies go to your Drafts for you to send. The tools appear in new chats.</p>
               </Show>
             </div>
 

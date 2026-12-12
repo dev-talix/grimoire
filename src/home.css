@@ -406,3 +406,51 @@
 .home-providers:hover {
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent);
 }
+
+.mission {
+  margin-top: 21px;
+}
+
+.mission-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.mission-row {
+  align-items: flex-start;
+}
+
+.mission-row .list-sub {
+  white-space: nowrap;
+}
+
+.mission-state {
+  font-size: 12px;
+  font-weight: 400;
+  margin-left: 8px;
+  color: var(--muted);
+}
+
+.mission-row[data-state="running"] .mission-state {
+  color: var(--accent);
+}
+
+.mission-row[data-state="paused"] .mission-state,
+.mission-row[data-state="interrupted"] .mission-state {
+  color: var(--warning);
+}
+
+.mission-note {
+  margin-top: 4px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.mission-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}

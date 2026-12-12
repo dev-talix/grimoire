@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { addedFor, connectorStatus, filterCatalog, suggestConnectors, toggleId, type CatalogEntry, type Connector } from "./connectors";
+import { addedFor, connectorStatus, ELSEWHERE, filterCatalog, filterElsewhere, suggestConnectors, toggleId, type CatalogEntry, type Connector } from "./connectors";
 
-const entry = (id: string, apps: string[]): CatalogEntry => ({ id, name: id, url: `https://mcp.${id}.com/mcp`, description: "", apps, exactApps: false, tokenHelp: null });
+const entry = (id: string, apps: string[]): CatalogEntry => ({ id, name: id, url: `https://mcp.${id}.com/mcp`, description: "", apps, exactApps: false, tokenHelp: null, docs: null });
 const catalog = [entry("linear", ["linear"]), entry("atlassian", ["atlassian", "jira", "confluence"]), entry("monday", ["monday", "monday.com"])];
 
 describe("suggestConnectors", () => {
@@ -52,4 +52,24 @@ test("addedFor finds a catalog entry added from the catalog or by its URL", () =
   expect(addedFor(stripe, [byUrl])?.id).toBe("c9");
   expect(addedFor(catalog[0], [{ ...byUrl, id: "c1", catalogId: "linear", url: "https://other.example/mcp" }])?.id).toBe("c1");
   expect(addedFor(catalog[0], [byUrl])).toBeUndefined();
+});
+
+describe("filterElsewhere", () => {
+  test("lists nothing until the person searches", () => {
+    expect(filterElsewhere("  ")).toEqual([]);
+  });
+
+  test("finds apps Grimoire reaches another way by name or keyword", () => {
+    expect(filterElsewhere("GMAIL").map((e) => e.name)).toEqual(["Gmail"]);
+    expect(filterElsewhere("imessage").map((e) => e.name)).toEqual(["Messages"]);
+    expect(filterElsewhere("skill.md")[0]?.section).toBe("skills");
+    expect(filterElsewhere("convex")[0]?.setup).toBe("local");
+    expect(filterElsewhere("private")[0]?.setup).toBe("url");
+    expect(filterElsewhere("WhatsApp")[0]?.section).toBe("channels");
+    expect(filterElsewhere("tailnet")[0]?.section).toBe("links");
+  });
+
+  test("never presents an app as connected or addable", () => {
+    for (const e of ELSEWHERE) expect(e.detail).not.toMatch(/\b(connected|signed in)\b/i);
+  });
 });

@@ -155,6 +155,15 @@
   margin: 6px 0 0;
 }
 
+.routine-runs .segmented button {
+  padding-inline: 9px;
+}
+
+.routine-runs .segmented {
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+
 .field input.routine-trigger-input {
   margin-top: 4px;
 }

@@ -39,3 +39,29 @@ export function Shield(props: { place: keyof typeof PLACES; children: JSX.Elemen
     </Portal>
   );
 }
+
+/** Keep the final decision and its details together, outside theme CSS. */
+export function ConfirmAction(props: { title: string; detail: string; text: string; action: string; onCancel: () => void; onConfirm: () => void }) {
+  return (
+    <Shield place="center">
+      <div class="approvals">
+        <div class="approval" role="alertdialog" aria-label={props.title} onKeyDown={(e) => {
+          if (e.key === "Escape") {
+            e.preventDefault();
+            e.stopPropagation();
+            props.onCancel();
+          }
+        }}>
+          <p class="approval-title">{props.title}</p>
+          <p class="approval-detail">{props.detail}</p>
+          <pre class="approval-command">{props.text}</pre>
+          <div class="approval-actions">
+            <button class="ghost small" ref={(el) => requestAnimationFrame(() => el.focus())} onClick={props.onCancel}>Cancel</button>
+            <span class="spacer" />
+            <button class="primary small" onClick={props.onConfirm}>{props.action}</button>
+          </div>
+        </div>
+      </div>
+    </Shield>
+  );
+}

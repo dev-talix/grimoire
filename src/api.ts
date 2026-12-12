@@ -10,6 +10,7 @@ import type * as Templates from "./templates";
 import type * as Connectors from "./connectors";
 import type * as Skills from "./skills";
 import type { Ledger } from "./ledgers";
+import type { Output } from "./outputs";
 import type { CheckInRun, CheckInSettings, CheckInStatus } from "./checkins";
 
 export type CliProvider = "codex" | "claude";
@@ -382,6 +383,9 @@ export interface StagedFile {
 /** Where the window loads a stored attachment's bytes, for thumbnails. */
 export const attachmentUrl = (id: number) => convertFileSrc(String(id), "attachment");
 
+/** Where the window loads a familiar's workspace outputs, without a trailing slash. */
+export const outputBase = () => convertFileSrc("", "output").replace(/\/+$/, "");
+
 export type Schedule =
   | { kind: "interval"; minutes: number }
   | { kind: "daily"; time: string; days: number[] }
@@ -392,7 +396,11 @@ export type Schedule =
   /** Runs when something POSTs to its local webhook. Grimoire makes the secret; send "" for a new one. */
   | { kind: "webhook"; secret: string }
   /** Runs when new mail reaches the Mail app's inbox. */
-  | { kind: "email" };
+  | { kind: "email" }
+  /** Runs when new unread mail reaches a Gmail label ("" is the inbox), from a sender containing `from` when set. */
+  | { kind: "gmailUnread"; label: string; from: string }
+  /** Runs when someone mentions the person in Slack, in `channel` (no #) when set. */
+  | { kind: "slackMention"; channel: string };
 
 /** How an event ritual's watcher is doing. */
 export interface TriggerState {
@@ -697,6 +705,42 @@ export interface Helper {
   finishedAt: number | null;
 }
 
+/** One turn in Mission Control: queued or running now, or waiting on the person since it paused or Grimoire closed. */
+export interface MissionJob {
+  messageId: number;
+  agentId: string;
+  chatId: string;
+  chatTitle: string;
+  /** Whether the familiar has this chat open now. */
+  currentChat: boolean;
+  state: "queued" | "running" | "paused" | "interrupted";
+  /** The chat message the job was queued for. */
+  text: string;
+  source: string | null;
+  hasAttachments: boolean;
+  reason: string | null;
+  queuedAt: number;
+  startedAt: number | null;
+  endedAt: number | null;
+  /** Tool steps the turn took before it ended. */
+  toolSteps: number;
+}
+
+/** A spell cast that is running, or that Grimoire stopped when it last closed. */
+export interface MissionCast {
+  id: string;
+  workflowId: string;
+  name: string;
+  state: "running" | "stopped";
+  startedAt: number;
+  endedAt: number | null;
+}
+
+export interface Mission {
+  jobs: MissionJob[];
+  casts: MissionCast[];
+}
+
 /** A familiar's own headless browser. */
 export interface BrowserStatus {
   agentId: string;
@@ -740,6 +784,9 @@ export const api = {
       headers: { "x-file-name": encodeURIComponent(file.name) },
     }),
   openAttachment: (id: number) => invoke<void>("open_attachment", { id }),
+  listOutputs: (agentId: string, paths: string[]) => invoke<Output[]>("list_outputs", { agentId, paths }),
+  readOutputText: (agentId: string, path: string) => invoke<string>("read_output_text", { agentId, path }),
+  revealOutput: (agentId: string, path: string) => invoke<void>("reveal_output", { agentId, path }),
   stopTurn: (agentId: string) => invoke<void>("stop_turn", { agentId }),
   newChat: (agentId: string) => invoke<ChatInfo>("new_chat", { agentId }),
   listChats: (agentId: string) => invoke<ChatInfo[]>("list_chats", { agentId }),
@@ -803,6 +850,7 @@ export const api = {
   saveMemory: (scope: MemoryScope, id: string, entries: MemoryDraft[], removed: string[]) => invoke<Memory>("save_memory", { scope, id, entries, removed }),
   addMemory: (scope: MemoryScope, id: string, kind: MemoryKind, project: string | null, text: string) =>
     invoke<Memory>("add_memory", { scope, id, kind, project, text }),
+  openConnectorGuide: (id: string) => invoke<void>("open_connector_guide", { id }),
   connectorCatalog: () => invoke<Connectors.CatalogEntry[]>("connector_catalog"),
   listConnectors: () => invoke<Connectors.Connector[]>("list_connectors"),
   addConnector: (input: Connectors.NewConnector) => invoke<Connectors.Connector>("add_connector", { input }),
@@ -878,6 +926,9 @@ export const api = {
   /** Fields left out stay as they are; an empty string clears one. */
   saveLedger: (agentId: string, patch: Partial<Pick<Ledger, "goal" | "status" | "waitingOn" | "nextStep">>) =>
     invoke<Ledger>("save_ledger", { agentId, patch }),
+  missionControl: () => invoke<Mission>("mission_control"),
+  /** Clears one paused or interrupted job, or all of them without an id. Queued and running jobs stay. */
+  clearJobs: (messageId?: number) => invoke<void>("clear_jobs", { messageId: messageId ?? null }),
   listHelpers: (agentId: string) => invoke<Helper[]>("list_helpers", { agentId }),
   stopHelper: (id: string) => invoke<void>("stop_helper", { id }),
   listDrafts: () => invoke<Draft[]>("list_drafts"),
@@ -1015,6 +1066,11 @@ export function describeSchedule(schedule: Schedule): string {
   if (schedule.kind === "file") return `When ${shortPath(schedule.path)} changes`;
   if (schedule.kind === "webhook") return "When its webhook is called";
   if (schedule.kind === "email") return "When new email arrives";
+  if (schedule.kind === "gmailUnread") {
+    const where = schedule.label ? ` in ${schedule.label}` : "";
+    return `When unread Gmail arrives${where}${schedule.from ? ` from ${schedule.from}` : ""}`;
+  }
+  if (schedule.kind === "slackMention") return `When you're mentioned in Slack${schedule.channel ? ` in #${schedule.channel}` : ""}`;
   if (schedule.kind === "interval") {
     const { minutes } = schedule;
     if (minutes % 1440 === 0) return minutes === 1440 ? "Every day" : `Every ${minutes / 1440} days`;

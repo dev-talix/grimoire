@@ -40,7 +40,8 @@
   when a chat starts and updates it with `update_ledger`; you edit it in the strip under the chat bar.
 - **Rituals** send a familiar the same message, or cast a spell, on a schedule, like a morning summary.
   A ritual can also run when something happens: a pull request opens in a GitHub repo (through `gh`),
-  a file or folder in your home folder changes, new mail reaches the Mail app's inbox, or something
+  a file or folder in your home folder changes, new mail reaches the Mail app's inbox, new unread
+  mail reaches a label in the connected Gmail, someone mentions you in the connected Slack, or something
   POSTs to the ritual's private webhook on `127.0.0.1:47615`. The message says what set it off.
   Saving or restarting never runs one, and each runs at most once a minute.
 - **Check-ins** wake a familiar every so often during the hours you pick. It looks over its ledger,
@@ -53,7 +54,7 @@
   library" and it saves it through Grimoire's own tools, credited to it.
 - **The vault** keeps logins, API keys, and cards in your macOS Keychain. Familiars can use a
   secret in a command without ever seeing it, and Grimoire asks you first.
-- **Connectors** let familiars use hosted MCP servers. The catalog in Settings, Connectors has 45,
+- **Connectors** let familiars use hosted MCP servers. The [catalog](docs/integrations.md) in Settings has 81,
   including Linear, Notion, Atlassian, Figma, Stripe, Todoist, Miro, Dropbox, Granola, Attio, GitLab,
   and PostHog, with a search box. You can also paste any server's URL. Then sign in with your own
   account in the browser. You don't need a developer account: Grimoire registers itself with the
@@ -61,8 +62,8 @@
   uses that document's URL as its client id. That document isn't published yet, so a server that only
   takes the document, like Dovetail, says so instead of signing in. Turn each connector on per
   familiar in its settings. Sign-ins stay in your Keychain, and Grimoire adds them to each request
-  itself, so familiars never see them. Gmail and Slack have separate read-only connections for
-  the daily brief in **Settings > Channels**. GitHub and Render take a token you make yourself. Connectors run
+  itself, so familiars never see them. Set up [Gmail and Slack](docs/mailbox.md) in
+  **Settings > Channels** for Today, read tools and rituals. GitHub, Render and X take a token you make yourself. Connectors run
   through this Mac, so remote familiars don't get them yet. Importing a template that names apps like
   Linear or Jira suggests the matching connectors. To check that every catalog server still offers
   sign-in, run `cargo test catalog_servers_offer_sign_in -- --ignored --nocapture` in `src-tauri`.
@@ -70,10 +71,16 @@
   including Google, Outlook, and iCloud accounts you added to Calendar and Mail, with no sign-in.
   Turn each app on per familiar in its settings. Adding an event or reminder, or running a Shortcut,
   asks you first. See [Mac apps](#mac-apps).
-- **Drafts, not sends.** A familiar never sends email, Slack messages, or posts. It drafts them with
-  `draft_message`, and the draft shows up as a card in the corner, with a notification when approval
-  notifications are on. Edit it, open it in Mail or copy it, then mark it sent or discard it; the
-  familiar hears which, with your edits. "Drafts" in the sidebar lists recent ones.
+- **[Local servers](docs/local-connectors.md)** connect Claude and Codex to programs installed on
+  this Mac, including Convex, shadcn/ui and Mailgun. Grant access per familiar. A server runs
+  outside the chat sandbox and may allow writes or sends without further approval.
+- **Drafts** let you edit email, messages and posts before you send them. The built-in
+  [Discord and WhatsApp channels](docs/chat-channels.md) require confirmation of the destination
+  and text on this Mac. Third-party connectors have their own permissions.
+- **[Mission control](docs/recovery.md)** on Today lists running and queued turns and work cut
+  short by a restart. Retry puts your text in the composer for review.
+- **[Reports and media](docs/outputs.md)** open in chat for local workspaces. View the files
+  a familiar makes and switch between bars and lines for CSV files and tables in replies.
 - **The dock** pins your familiars to the edge of the screen, so you can chat without opening
   the main window. Pick which familiars it shows in Settings, General; new ones show up until you
   turn them off.
@@ -402,7 +409,8 @@ results. If you remove an unfinished source, choose **New brief** to use your ne
 - **Gmail** and **Slack** have setup guides under **Settings > Channels**. Gmail needs a Google
   Desktop OAuth client with the Gmail API enabled. It uses `gmail.metadata` for subjects and
   senders of unread inbox messages. Slack needs a user token with `search:read` to find recent
-  mentions. Use **Preview** to test a connection. Credentials live in Keychain. Disconnect removes
+  mentions. Use **Preview** to test a connection. The same connections can give chosen familiars
+  read tools and run rituals; see [docs/mailbox.md](docs/mailbox.md). Credentials live in Keychain. Disconnect removes
   them locally. Revoke the connection at the service to end access there.
 - **GitHub**, **Linear** and **ClickUp** use the signed-in catalog entries in **Settings > Connectors**.
   They look for pull requests awaiting your review, assigned issues and open assigned tasks.
