@@ -22,7 +22,7 @@ export function accountSummary(status: ProviderStatus | undefined): string {
 
 // Renders `backticked` spans as inline code.
 export function WithCode(props: { text: string }) {
-  return <For each={props.text.split("`")}>{(part, i) => (i() % 2 ? <code>{part}</code> : part)}</For>;
+  return <For each={props.text.split("`")}>{(part, i) => <>{i() % 2 ? <code>{part}</code> : part}</>}</For>;
 }
 
 function LocalModels(props: { provider: "ollama" | "lmstudio"; refresh: number }) {
@@ -52,6 +52,43 @@ function LocalModels(props: { provider: "ollama" | "lmstudio"; refresh: number }
   );
 }
 
+// GitHub Copilot through OpenCode: text chat on the person's Copilot plan, never an API key.
+function CopilotAccount(props: { account: ProviderStatus | undefined; refresh: number; onSignIn: () => void }) {
+  const ready = () => props.account?.signedIn === true;
+  const catalog = createFetch(() => [props.refresh, ready()] as const, ([, signedIn]) => (signedIn ? api.listModels("copilot") : Promise.resolve([])));
+  const summary = () => (ready() ? "Signed in with GitHub through OpenCode" : accountSummary(props.account));
+  return (
+    <div class="list-row settings-row">
+      <span class="status-dot" data-state={accountState(props.account)} aria-hidden="true" />
+      <div class="list-main">
+        <div class="model-heading">
+          <span class="list-title">{PROVIDER_NAMES.copilot}</span>
+          <Show when={props.account?.version}>{(v) => <span class="settings-value">OpenCode {v()}</span>}</Show>
+        </div>
+        <p class="settings-detail" role="status">{summary()}</p>
+        <Show when={props.account?.detail}>
+          {(detail) => <p class="settings-detail"><WithCode text={detail()} /></p>}
+        </Show>
+        <Show when={ready()}>
+          <p class="settings-detail">
+            {catalog() === undefined ? "Checking models…"
+              : catalog() === null ? "Couldn't list Copilot models. Refresh to try again."
+              : catalog()?.length ? catalog()?.map((m) => m.name).join(", ")
+              : "OpenCode lists no GitHub Copilot models."}
+          </p>
+        </Show>
+        <p class="settings-detail">
+          Text chat through OpenCode, with tools off. Usage counts against your GitHub Copilot plan.
+          If your account allows paid usage beyond the plan, GitHub may charge for it. Grimoire can’t check your remaining allowance.
+        </p>
+      </div>
+      <Show when={props.account?.installed && !props.account?.signedIn}>
+        <button type="button" class="ghost small" onClick={() => props.onSignIn()}>Sign in</button>
+      </Show>
+    </div>
+  );
+}
+
 export default function ModelsPage() {
   const [refresh, setRefresh] = createSignal(0);
   const [statuses, setStatuses] = createSignal<ProviderStatus[]>();
@@ -61,7 +98,7 @@ export default function ModelsPage() {
   const [checking, setChecking] = createSignal(false);
   const [saving, setSaving] = createSignal(false);
   const [error, setError] = createSignal("");
-  const status = (provider: CliProvider) => statuses()?.find((s) => s.provider === provider);
+  const status = (provider: CliProvider | "copilot") => statuses()?.find((s) => s.provider === provider);
 
   const check = async () => {
     if (checking()) return;
@@ -72,7 +109,7 @@ export default function ModelsPage() {
       setStatuses(accounts);
       setBilling(settings.claudeBilling);
       setLimits(undefined);
-      if (accounts.some((s) => s.signedIn && s.method !== "API key")) setLimits(await api.planLimits());
+      if (accounts.some((s) => s.provider !== "copilot" && s.signedIn && s.method !== "API key")) setLimits(await api.planLimits());
     } catch (e) {
       setError(errorText(e));
     } finally {
@@ -127,7 +164,7 @@ export default function ModelsPage() {
                     </div>
                     <p class="settings-detail" role="status">
                       <Show when={subscription() && plan()} fallback={accountSummary(account())}>
-                        {(p) => `Signed in with a ${codex ? "ChatGPT" : "Claude"} ${p()}`}
+                        {(p) => <>Signed in with a {codex ? "ChatGPT" : "Claude"} {p()}</>}
                       </Show>
                     </p>
                     <Show when={account()?.detail}>
@@ -166,6 +203,7 @@ export default function ModelsPage() {
               );
             }}
           </For>
+          <CopilotAccount account={status("copilot")} refresh={refresh()} onSignIn={() => api.openSignIn("copilot").catch((e) => setError(errorText(e)))} />
         </div>
         <h2 class="section-title">Local models</h2>
         <div class="list">

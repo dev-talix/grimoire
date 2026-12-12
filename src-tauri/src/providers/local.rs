@@ -1,4 +1,4 @@
-//! Text chat with a model served on this Mac. No CLI credentials, shell, or tool calls.
+//! Text-only chat: a model served on this Mac, or GitHub Copilot through OpenCode. No shell or tool calls.
 use super::{EventTx, ModelOption, ProviderEvent};
 use crate::db::{Agent, Db, Provider};
 use serde_json::{json, Value};
@@ -20,7 +20,14 @@ fn local_id(id: &str) -> bool {
 }
 
 pub fn validate(provider: &Provider, model: Option<&str>, host: Option<&str>) -> Result<(), String> {
-    if provider.is_local() {
+    if *provider == Provider::Copilot {
+        if host.is_some() {
+            return Err("GitHub Copilot chat runs on this Mac only.".into());
+        }
+        if !model.is_some_and(|m| super::copilot::model_id(m.trim())) {
+            return Err("Choose a GitHub Copilot model.".into());
+        }
+    } else if provider.is_local() {
         if host.is_some() {
             return Err("Local models run on this Mac only.".into());
         }
@@ -109,7 +116,7 @@ impl Local {
 
     pub fn start(self: &Arc<Self>, agent: &Agent, key: &str, mut messages: Vec<Value>, prompt: &str, tx: EventTx) -> Result<(), String> {
         validate(&agent.provider, agent.model.as_deref(), agent.host.as_deref())?;
-        let model = agent.model.clone().ok_or("Choose a local model.")?;
+        let model = agent.model.clone().ok_or("Choose a model.")?;
         let provider = agent.provider.clone();
         if let Some(memory) = crate::memory::session_prompt(agent) {
             messages.insert(0, json!({"role":"system", "content":memory}));
@@ -164,6 +171,9 @@ pub fn history(db: &Db, message_id: i64) -> Result<Vec<Value>, String> {
 }
 
 async fn reply(provider: &Provider, model: &str, messages: Vec<Value>, tx: &EventTx) -> Result<(), String> {
+    if *provider == Provider::Copilot {
+        return super::copilot::reply(model, messages, tx).await;
+    }
     let (name, port, _) = server(provider)?;
     if !models(provider).await?.iter().any(|m| m.id == model) {
         return Err(format!("{model} is unavailable in {name}. Load it or choose another downloaded model, then try again."));
@@ -246,7 +256,7 @@ data: [DONE]
     }
 
     #[test]
-    fn requires_explicit_local_model_and_no_remote_host() {
+    fn requires_explicit_model_and_no_remote_host() {
         for provider in [Provider::Ollama, Provider::LmStudio] {
             assert!(validate(&provider, None, None).is_err());
             assert!(validate(&provider, Some("test:cloud"), None).is_err());
@@ -254,5 +264,9 @@ data: [DONE]
             assert!(validate(&provider, Some("test"), None).is_ok());
         }
         assert!(validate(&Provider::Codex, None, Some("other")).is_ok());
+        assert!(validate(&Provider::Copilot, None, None).is_err());
+        assert!(validate(&Provider::Copilot, Some("auto"), None).is_err());
+        assert!(validate(&Provider::Copilot, Some("gpt-5.4-nano"), Some("other")).is_err());
+        assert!(validate(&Provider::Copilot, Some("gpt-5.4-nano"), None).is_ok());
     }
 }

@@ -2,9 +2,10 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { createSignal, onCleanup, Show } from "solid-js";
 import { api, errorText, onEvent, onMountAsync, type TelegramCode, type TelegramStatus } from "./api";
 import { countdown } from "./linked";
+import MailboxChannels from "./MailboxChannels";
 import { Page, Toggle } from "./ui";
 
-/** Settings > Channels: a Telegram bot that reaches this Mac's familiars. */
+/** Settings > Channels: a Telegram bot that reaches this Mac's familiars, and Gmail and Slack for the daily brief. */
 export default function ChannelsPage() {
   const [status, setStatus] = createSignal<TelegramStatus | null>(null);
   const [error, setError] = createSignal("");
@@ -80,6 +81,7 @@ export default function ChannelsPage() {
   return (
     <Page title="Channels">
       <div class="settings">
+        <MailboxChannels />
         <h2 class="section-title">Telegram</h2>
         <div class="list">
           <div class="list-row settings-row">

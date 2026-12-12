@@ -13,9 +13,11 @@ import type { Ledger } from "./ledgers";
 import type { CheckInRun, CheckInSettings, CheckInStatus } from "./checkins";
 
 export type CliProvider = "codex" | "claude";
-export type Provider = CliProvider | "ollama" | "lmstudio";
+export type Provider = CliProvider | "ollama" | "lmstudio" | "copilot";
 
 export const isLocal = (provider: Provider): provider is "ollama" | "lmstudio" => provider === "ollama" || provider === "lmstudio";
+/** Chat through Grimoire's own text runner: no tools, files, or other Macs. */
+export const isTextOnly = (provider: Provider): provider is "ollama" | "lmstudio" | "copilot" => isLocal(provider) || provider === "copilot";
 export type Access = "workspace" | "full";
 
 /** Background mode, for an always-on Mac. */
@@ -31,7 +33,7 @@ export interface BackgroundSettings {
 
 export type BackgroundSwitch = "runInBackground" | "startAtLogin" | "keepAwake";
 
-export const PROVIDER_NAMES: Record<Provider, string> = { codex: "Codex", claude: "Claude", ollama: "Ollama", lmstudio: "LM Studio" };
+export const PROVIDER_NAMES: Record<Provider, string> = { codex: "Codex", claude: "Claude", ollama: "Ollama", lmstudio: "LM Studio", copilot: "GitHub Copilot" };
 
 export interface Agent {
   id: string;
@@ -482,6 +484,14 @@ export interface WorkflowRunDetail extends WorkflowRun {
   steps: WorkflowRunStep[];
 }
 
+/** What resuming a stopped or failed cast runs, by step index. */
+export interface ResumePlan {
+  /** The steps that run first. Empty when every step already finished. */
+  steps: number[];
+  /** Those that started before but saved no reply, so they may have already acted. */
+  uncertain: number[];
+}
+
 export interface ProviderStatus {
   provider: Provider;
   installed: boolean;
@@ -748,6 +758,8 @@ export const api = {
   stopWorkflow: (id: string) => invoke<void>("stop_workflow", { id }),
   recentWorkflowRuns: () => invoke<WorkflowRun[]>("recent_workflow_runs"),
   getWorkflowRun: (id: string) => invoke<WorkflowRunDetail>("get_workflow_run", { id }),
+  workflowResumePlan: (id: string) => invoke<ResumePlan>("workflow_resume_plan", { id }),
+  resumeWorkflowRun: (id: string, acknowledged: number[]) => invoke<void>("resume_workflow_run", { id, acknowledged }),
   listThemes: () => invoke<ThemeList>("list_themes"),
   saveTheme: (id: string | null, theme: ThemeFile) => invoke<ThemeEntry>("save_theme", { id, theme }),
   deleteTheme: (id: string) => invoke<void>("delete_theme", { id }),
@@ -797,7 +809,7 @@ export const api = {
   onboardingNeeded: () => invoke<boolean>("onboarding_needed"),
   finishOnboarding: () => invoke<void>("finish_onboarding"),
   installProvider: (provider: CliProvider) => invoke<void>("install_provider", { provider }),
-  openSignIn: (provider: CliProvider) => invoke<void>("open_sign_in", { provider }),
+  openSignIn: (provider: CliProvider | "copilot") => invoke<void>("open_sign_in", { provider }),
   savePermissions: (permissions: Permissions) => invoke<Permissions>("save_permissions", { permissions }),
   getDelegation: () => invoke<Delegation>("get_delegation"),
   saveDelegation: (settings: Delegation) => invoke<Delegation>("save_delegation", { settings }),

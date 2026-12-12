@@ -390,7 +390,7 @@ async fn refresh(db: &Db, secrets: &dyn SecretStore, connector_id: &str, stale: 
     if let Some(secret) = &tokens.client_secret {
         form.push(("client_secret", secret));
     }
-    let answer = post_form(endpoint, &form).await?;
+    let answer = post_form(endpoint, &form, None).await?;
     if !answer.ok() {
         return Ok(None);
     }
@@ -437,6 +437,11 @@ pub async fn forward(db: &Db, secrets: &dyn SecretStore, lane: &str, familiar: &
     if !enabled_for(db, familiar, connector_id)? {
         return Err(format!("This familiar doesn't have {} turned on.", connector.name));
     }
+    send_rpc(db, secrets, lane, &connector, message).await
+}
+
+async fn send_rpc(db: &Db, secrets: &dyn SecretStore, lane: &str, connector: &Connector, message: Value) -> Result<Vec<Value>, String> {
+    let connector_id = &connector.id;
     let mut tokens = load_tokens(secrets, connector_id)?.ok_or_else(|| sign_in_again(&connector.name))?;
     if tokens.expires_at.is_some_and(|at| at - REFRESH_EARLY_MS < now_ms()) {
         match refresh(db, secrets, connector_id, &tokens.access_token.clone()).await? {
@@ -474,6 +479,35 @@ pub async fn forward(db: &Db, secrets: &dyn SecretStore, lane: &str, familiar: &
         remember_session(&session_key, &answer, &messages, &message, body);
     }
     Ok(messages)
+}
+
+// The person's brief only reads from the three built-in endpoints, never a custom MCP.
+pub(crate) async fn daily_read(db: &Db, secrets: &dyn SecretStore, service: &str) -> Result<Value, String> {
+    let call = match service {
+        "github" => json!({"name":"search_pull_requests","arguments":{"query":"is:open is:pr review-requested:@me","perPage":8}}),
+        "linear" => json!({"name":"list_issues","arguments":{"assignee":"me","includeArchived":false,"limit":25,"orderBy":"updatedAt"}}),
+        "clickup" => json!({"name":"clickup_filter_tasks","arguments":{"assignees":["me"],"include_closed":false}}),
+        _ => return Err("This source can't be read in a brief.".into()),
+    };
+    let entry = CATALOG.iter().find(|e| e.id == service).ok_or("Unknown source.")?;
+    let connector = list(db)?.into_iter().find(|c| {
+        c.catalog_id.as_deref() == Some(service) && c.url == entry.url && c.auth.is_some()
+    }).ok_or_else(|| format!("Connect {} in Settings, then retry.", entry.name))?;
+    let lane = "daily-brief";
+    let init = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+        "protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"grimoire","version":env!("CARGO_PKG_VERSION")}
+    }});
+    let response = send_rpc(db, secrets, lane, &connector, init).await?;
+    if !response.iter().any(|m| m["id"] == 1 && m["result"]["protocolVersion"].is_string()) {
+        return Err(format!("{} couldn't open a session. Check its connection.", entry.name));
+    }
+    send_rpc(db, secrets, lane, &connector, json!({"jsonrpc":"2.0","method":"notifications/initialized"})).await?;
+    let query = json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":call});
+    let messages = send_rpc(db, secrets, lane, &connector, query).await?;
+    let reply = messages.iter().find(|m| m["id"] == 2)
+        .filter(|m| m["error"].is_null() && m["result"]["isError"] != true)
+        .ok_or_else(|| format!("{} couldn't complete this search. Check the account's read access.", entry.name))?;
+    Ok(reply["result"].clone())
 }
 
 fn remember_session(session_key: &str, answer: &Answer, messages: &[Value], init: &Value, body: String) {
@@ -665,8 +699,11 @@ fn form_body(pairs: &[(&str, &str)]) -> String {
     url.query().unwrap_or_default().to_string()
 }
 
-async fn post_form(url: &str, pairs: &[(&str, &str)]) -> Result<Answer, String> {
-    let headers = [("Content-Type", "application/x-www-form-urlencoded".to_string()), ("Accept", "application/json".to_string())];
+pub(crate) async fn post_form(url: &str, pairs: &[(&str, &str)], bearer: Option<&str>) -> Result<Answer, String> {
+    let mut headers = vec![("Content-Type", "application/x-www-form-urlencoded".to_string()), ("Accept", "application/json".to_string())];
+    if let Some(token) = bearer {
+        headers.push(("Authorization", format!("Bearer {token}")));
+    }
     fetch("POST", url, &headers, Some(&form_body(pairs))).await
 }
 
@@ -811,7 +848,7 @@ fn check_sign_in_server(server: &Url, issuer: &Url, named: Option<&str>, endpoin
     Ok(())
 }
 
-fn base64url(bytes: &[u8]) -> String {
+pub(crate) fn base64url(bytes: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
@@ -871,11 +908,11 @@ const FAILED_PAGE: &str = "<!doctype html><meta charset=utf-8><title>Grimoire</t
     <p>The sign-in didn't finish. Go back to Grimoire to try again.</p>";
 
 /// Waits for the browser to come back to the loopback redirect and returns its code.
-async fn wait_for_code(listener: &tokio::net::TcpListener, state: &str) -> Result<String, String> {
+pub(crate) async fn wait_for_code(listener: &tokio::net::TcpListener, state: &str, path: &str) -> Result<String, String> {
     loop {
         let (mut stream, _) = listener.accept().await.map_err(|e| e.to_string())?;
         let Ok(request) = crate::http::read_request(&mut stream, 0, |_| Ok(())).await else { continue };
-        if request.head.method != "GET" || request.head.path != "/callback" {
+        if request.head.method != "GET" || request.head.path != path {
             crate::http::reply(&mut stream, "404 Not Found", "text/plain", b"Not found.").await;
             continue;
         }
@@ -942,7 +979,7 @@ async fn sign_in(open: impl FnOnce(String) -> Result<(), String>, db: &Db, secre
     let verifier = format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
     let state = uuid::Uuid::new_v4().simple().to_string();
     open(authorize_url(&plan, &client_id, &redirect, &code_challenge(&verifier), &state)?)?;
-    let code = tokio::time::timeout(SIGN_IN_WAIT, wait_for_code(&listener, &state)).await.map_err(|_| "The sign-in timed out. Try again.".to_string())??;
+    let code = tokio::time::timeout(SIGN_IN_WAIT, wait_for_code(&listener, &state, REDIRECT_PATH)).await.map_err(|_| "The sign-in timed out. Try again.".to_string())??;
     let mut form = vec![
         ("grant_type", "authorization_code"),
         ("code", code.as_str()),
@@ -954,7 +991,7 @@ async fn sign_in(open: impl FnOnce(String) -> Result<(), String>, db: &Db, secre
     if let Some(secret) = &client_secret {
         form.push(("client_secret", secret));
     }
-    let answer = post_form(&plan.token_endpoint, &form).await?;
+    let answer = post_form(&plan.token_endpoint, &form, None).await?;
     let previous = Tokens {
         client_id: Some(client_id.clone()),
         client_secret: client_secret.clone(),

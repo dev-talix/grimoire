@@ -11,11 +11,17 @@ pub enum Provider {
     Claude,
     Ollama,
     LmStudio,
+    Copilot,
 }
 
 impl Provider {
     pub fn is_local(&self) -> bool {
         matches!(self, Self::Ollama | Self::LmStudio)
+    }
+
+    /// Chat through Grimoire's own text runner: no tools, files, or other Macs.
+    pub fn text_only(&self) -> bool {
+        matches!(self, Self::Ollama | Self::LmStudio | Self::Copilot)
     }
 
     fn as_str(&self) -> &'static str {
@@ -24,6 +30,7 @@ impl Provider {
             Provider::Claude => "claude",
             Provider::Ollama => "ollama",
             Provider::LmStudio => "lmstudio",
+            Provider::Copilot => "copilot",
         }
     }
 
@@ -33,6 +40,7 @@ impl Provider {
             "claude" => Ok(Provider::Claude),
             "ollama" => Ok(Provider::Ollama),
             "lmstudio" => Ok(Provider::LmStudio),
+            "copilot" => Ok(Provider::Copilot),
             other => Err(rusqlite::Error::InvalidColumnType(
                 0,
                 format!("unknown provider {other}"),
@@ -260,7 +268,7 @@ pub struct UsageRow {
     pub at: i64,
 }
 
-const SCHEMA_VERSION: i64 = 32;
+const SCHEMA_VERSION: i64 = 33;
 
 pub fn now_ms() -> i64 {
     SystemTime::now()
@@ -580,6 +588,14 @@ impl Db {
         if version < 32 {
             crate::skills::migrate(&conn)?;
         }
+        if version < 33 {
+            conn.execute_batch(
+                "BEGIN;
+                 ALTER TABLE workflow_runs ADD COLUMN steps TEXT;
+                 PRAGMA user_version = 33;
+                 COMMIT;",
+            )?;
+        }
         conn.execute(
             "UPDATE messages SET status = 'interrupted' WHERE status = 'streaming'",
             [],
@@ -717,9 +733,10 @@ impl Db {
         self.with(|c| {
             let mut stmt = c.prepare_cached(
                 "SELECT m.id, m.agent_id, m.role, m.text, m.status, m.created_at, m.source, m.updated_at FROM messages m
-                 JOIN (SELECT agent_id, MAX(id) AS id FROM messages WHERE role IN ('user', 'assistant')
-                       AND chat_id NOT IN (SELECT id FROM chats WHERE side_of IS NOT NULL) GROUP BY agent_id) last
-                 ON last.id = m.id",
+                 JOIN agents a ON a.id = m.agent_id AND a.chat_id = m.chat_id
+                 WHERE m.id = (SELECT id FROM messages WHERE chat_id = a.chat_id
+                               AND role IN ('user', 'assistant') AND NOT (role = 'assistant' AND status = 'stopped')
+                               ORDER BY id DESC LIMIT 1)",
             )?;
             let rows = stmt.query_map([], row_to_message)?;
             rows.collect()
@@ -998,8 +1015,8 @@ mod tests {
     }
 
     #[test]
-    fn local_providers_use_the_same_name_in_backups_and_storage() {
-        for provider in [Provider::Ollama, Provider::LmStudio] {
+    fn text_only_providers_use_the_same_name_in_backups_and_storage() {
+        for provider in [Provider::Ollama, Provider::LmStudio, Provider::Copilot] {
             let name = provider.as_str();
             assert_eq!(serde_json::to_value(&provider).unwrap(), name);
             assert_eq!(Provider::parse(name).unwrap(), provider);
@@ -1123,7 +1140,8 @@ mod tests {
         {
             let conn = Connection::open(&path).unwrap();
             conn.execute_batch(
-                "DROP TABLE agent_skills; DROP TABLE skills; DROP TABLE agent_connectors; DROP TABLE connectors;
+                "ALTER TABLE workflow_runs DROP COLUMN steps;
+                 DROP TABLE agent_skills; DROP TABLE skills; DROP TABLE agent_connectors; DROP TABLE connectors;
                  ALTER TABLE agents DROP COLUMN setup_pending; ALTER TABLE chats DROP COLUMN handoff; DROP TABLE handoffs; DROP TABLE link_peers;
                  ALTER TABLE chats DROP COLUMN remote_peer; ALTER TABLE chats DROP COLUMN remote_asker; ALTER TABLE chats DROP COLUMN remote_name;
                  DROP TABLE chat_reviews; DROP TABLE checkin_runs; DROP TABLE checkins;
@@ -1162,7 +1180,8 @@ mod tests {
         {
             let conn = Connection::open(&path).unwrap();
             conn.execute_batch(
-                "DROP TABLE agent_skills; DROP TABLE skills; DROP TABLE agent_connectors; DROP TABLE connectors;
+                "ALTER TABLE workflow_runs DROP COLUMN steps;
+                 DROP TABLE agent_skills; DROP TABLE skills; DROP TABLE agent_connectors; DROP TABLE connectors;
                  ALTER TABLE chats DROP COLUMN remote_peer; ALTER TABLE chats DROP COLUMN remote_asker; ALTER TABLE chats DROP COLUMN remote_name;
                  CREATE TABLE old (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
                    kind TEXT NOT NULL, text TEXT NOT NULL, status TEXT NOT NULL, created_at INTEGER NOT NULL);
@@ -1190,6 +1209,17 @@ mod tests {
         assert!(crate::handoffs::list(&db, 10).unwrap().is_empty());
         drop(db);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn home_shows_a_paused_prompt_in_the_chat_that_opens() {
+        let db = Db::open_in_memory().unwrap();
+        db.insert_agent(&agent("a")).unwrap();
+        db.insert_message("a", "user", "Retry me", "paused").unwrap();
+        db.insert_message("a", "assistant", "Incomplete", "stopped").unwrap();
+        assert_eq!(db.last_messages().unwrap()[0].text, "Retry me");
+        crate::chats::start(&db, "a").unwrap();
+        assert!(db.last_messages().unwrap().is_empty());
     }
 
     #[test]

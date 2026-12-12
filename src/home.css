@@ -336,3 +336,73 @@
   font-size: 11.5px;
   color: var(--faint);
 }
+
+.home .home-columns {
+  gap: 18px 20px;
+  margin-top: 21px;
+}
+
+.home-columns > section {
+  min-width: 0;
+}
+
+.home-waiting {
+  width: 100%;
+  justify-content: flex-start;
+  gap: 10px;
+  margin-bottom: 10px;
+  padding: 11px 14px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--accent) 8%, var(--surface));
+  color: var(--accent);
+}
+
+.home-waiting .inbox-badge {
+  margin: 0;
+}
+
+.home-waiting svg {
+  margin-left: auto;
+}
+
+.home-paused {
+  color: var(--warning);
+  font-size: 12px;
+  margin-left: 8px;
+}
+
+.home-provider-head,
+.home-provider {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.home-provider-head {
+  margin: 16px 0 5px;
+  justify-content: space-between;
+}
+
+.home-provider-head .section-title {
+  margin: 0;
+}
+
+.home-providers {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+  align-items: stretch;
+  font-weight: 450;
+  padding: 13px 14px;
+}
+
+.home-provider .list-sub {
+  margin-left: auto;
+  font-weight: 400;
+}
+
+.home-waiting:hover,
+.home-providers:hover {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent);
+}

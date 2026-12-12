@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import type { InboxItem } from "./api";
-import { groupByFamiliar, optionsInOrder } from "./inboxList";
+import type { Draft, InboxItem } from "./api";
+import { filterCounts, groupByFamiliar, optionsInOrder } from "./inboxList";
 
 const item = (id: string, agentId: string, kind: InboxItem["kind"], createdAt: number | null): InboxItem => ({
   id,
@@ -15,6 +15,19 @@ const item = (id: string, agentId: string, kind: InboxItem["kind"], createdAt: n
   ],
   recommended: "b",
   createdAt,
+});
+
+const draft = (id: string, agentId: string, createdAt: number, state: Draft["state"] = "draft"): Draft => ({
+  id,
+  agentId,
+  channel: "email",
+  to: ["a@example.com"],
+  subject: null,
+  body: "",
+  note: null,
+  state,
+  createdAt,
+  closedAt: null,
 });
 
 test("puts the recommended option first and keeps the rest in order", () => {
@@ -34,4 +47,25 @@ test("groups by familiar with approvals first, then questions oldest first", () 
   expect(groups[0].items.map((i) => i.id)).toEqual(["cmd", "q-mid"]);
   expect(groups[1].items.map((i) => i.id)).toEqual(["q-old", "q-new"]);
   expect(groupByFamiliar([])).toEqual([]);
+});
+
+test("puts waiting drafts after decisions and leaves closed drafts out", () => {
+  const items = [item("q", "scribe", "question", 10), item("cmd", "seer", "command", null)];
+  const drafts = [draft("d-new", "scribe", 40), draft("d-old", "oracle", 5), draft("d-sent", "seer", 1, "sent")];
+  const groups = groupByFamiliar(items, drafts);
+  expect(groups.map((g) => g.agentId)).toEqual(["seer", "scribe", "oracle"]);
+  expect(groups[0].drafts).toEqual([]);
+  expect(groups[1].drafts.map((d) => d.id)).toEqual(["d-new"]);
+});
+
+test("filters to one kind of entry and counts each kind", () => {
+  const items = [item("q", "scribe", "question", 10), item("cmd", "seer", "command", null), item("file", "seer", "file", null)];
+  const drafts = [draft("d", "scribe", 40), draft("d-gone", "scribe", 1, "discarded")];
+  expect(filterCounts(items, drafts)).toEqual({ all: 4, questions: 1, approvals: 2, drafts: 1 });
+  const ids = (filter: Parameters<typeof groupByFamiliar>[2]) =>
+    groupByFamiliar(items, drafts, filter).flatMap((g) => [...g.items.map((i) => i.id), ...g.drafts.map((d) => d.id)]);
+  expect(ids("questions")).toEqual(["q"]);
+  expect(ids("approvals")).toEqual(["cmd", "file"]);
+  expect(ids("drafts")).toEqual(["d"]);
+  expect(ids("all")).toEqual(["cmd", "file", "q", "d"]);
 });

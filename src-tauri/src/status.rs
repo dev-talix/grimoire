@@ -93,9 +93,57 @@ pub async fn check(provider: &'static str) -> ProviderStatus {
     ProviderStatus { provider, installed: true, version: first_version(&version_text), signed_in, method, plan, detail }
 }
 
+/// Whether OpenCode holds a GitHub Copilot sign-in. Only a GitHub sign-in counts, never a token or key.
+pub fn parse_opencode_auth(text: &str) -> Option<bool> {
+    let (_, credentials) = text.split_once("Credentials")?;
+    let mut rows = credentials.lines().filter_map(|line| {
+        line.trim_start_matches(|c: char| c.is_whitespace() || "│●".contains(c)).strip_prefix("GitHub Copilot ")
+    });
+    // OpenCode 1.18 still colors the credential type with NO_COLOR set.
+    let oauth = rows.next().is_some_and(|kind| kind.trim().trim_start_matches("\x1b[90m").trim_end_matches("\x1b[0m") == "oauth");
+    Some(oauth && rows.next().is_none())
+}
+
+/// GitHub Copilot through OpenCode. OpenCode runs without Grimoire's environment, as it does for a turn,
+/// so a token in the environment doesn't count as signed in.
+pub async fn check_copilot() -> ProviderStatus {
+    use crate::providers::copilot;
+    let status = |installed, version, signed_in, detail: &str| ProviderStatus {
+        provider: "copilot",
+        installed,
+        version,
+        signed_in,
+        method: (signed_in == Some(true)).then(|| "GitHub account".to_string()),
+        plan: None,
+        detail: (!detail.is_empty()).then(|| detail.to_string()),
+    };
+    let version = match copilot::output(&["--version"]).await {
+        Ok(out) if out.ok => first_version(&out.text),
+        _ => return status(false, None, None, "Install OpenCode from opencode.ai, then check again."),
+    };
+    match copilot::signed_in().await.ok().flatten() {
+        Some(true) => status(true, version, Some(true), ""),
+        Some(false) => status(true, version, Some(false), "Click Sign in and choose GitHub Copilot, or run `opencode auth login` in a terminal."),
+        None => status(true, version, None, "Could not read the sign-in state. Refresh to try again."),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn counts_only_a_github_copilot_sign_in() {
+        let list = |rows: &str| format!("┌  Credentials ~/.local/share/opencode/auth.json\n│\n{rows}│\n└  1 credentials");
+        assert_eq!(parse_opencode_auth(&list("●  GitHub Copilot oauth\n")), Some(true));
+        assert_eq!(parse_opencode_auth(&list("●  GitHub Copilot \x1b[90moauth\n")), Some(true));
+        assert_eq!(parse_opencode_auth(&list("●  GitHub Copilot \x1b[90mapi\n")), Some(false));
+        assert_eq!(parse_opencode_auth(&list("●  OpenCode api\n")), Some(false));
+        assert_eq!(parse_opencode_auth(&list("●  GitHub Copilot api\n")), Some(false));
+        assert_eq!(parse_opencode_auth(&list("●  GitHub Copilot Enterprise oauth\n")), Some(false));
+        assert_eq!(parse_opencode_auth(&list("●  GitHub Copilot api\n●  GitHub Copilot oauth\n")), Some(false));
+        assert_eq!(parse_opencode_auth("Error: GitHub Copilot oauth is missing"), None);
+    }
 
     #[test]
     fn reads_claude_auth_json() {

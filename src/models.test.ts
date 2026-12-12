@@ -9,6 +9,8 @@ const codex: ModelOption[] = [
 test("local model tags stay exact after switching away from the last response", () => {
   const agent = { provider: "ollama", model: "gemma", activeModel: "gemma:4b" } as Agent;
   expect(runningModelName(agent)).toBe("gemma");
+  // Copilot model ids look like Claude and GPT ids, but name the exact Copilot model.
+  expect(runningModelName({ provider: "copilot", model: "claude-sonnet-4.5" } as Agent)).toBe("claude-sonnet-4.5");
 });
 
 test("model ids read as product names", () => {

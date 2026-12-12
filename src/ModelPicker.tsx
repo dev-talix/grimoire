@@ -1,5 +1,5 @@
 import { For, onSettled, Show } from "solid-js";
-import { createFetch, isLocal, PROVIDER_NAMES, type Agent, type ModelOption } from "./api";
+import { createFetch, isTextOnly, PROVIDER_NAMES, type Agent, type ModelOption } from "./api";
 import { CheckIcon } from "./icons";
 import { effortName, modelCatalog, modelName } from "./models";
 
@@ -8,7 +8,8 @@ export default function ModelPicker(props: {
   onPick: (model: string, effort: string) => void;
   onClose: () => void;
 }) {
-  const local = () => isLocal(props.agent.provider);
+  const local = () => isTextOnly(props.agent.provider);
+  const copilot = () => props.agent.provider === "copilot";
   const catalog = createFetch(() => props.agent.provider, modelCatalog);
   let panel!: HTMLDivElement;
 
@@ -78,8 +79,8 @@ export default function ModelPicker(props: {
       <div class="picker-list">
         <Show when={!local()}><Row id="" name="Default" note={defaultNote()} /></Show>
         <Show when={catalog() !== undefined} fallback={<div class="picker-status">Loading models…</div>}>
-          <Show when={catalog() !== null} fallback={<div class="picker-status">{local() ? `Start ${PROVIDER_NAMES[props.agent.provider]} and reopen this menu.` : "Could not load the model list. Default still works."}</div>}>
-            <Show when={local() && !models().length}><div class="picker-status">Download a chat model and reopen this menu.</div></Show>
+          <Show when={catalog() !== null} fallback={<div class="picker-status">{copilot() ? "Sign in to GitHub Copilot in Models & plans, then reopen this menu." : local() ? `Start ${PROVIDER_NAMES[props.agent.provider]} and reopen this menu.` : "Could not load the model list. Default still works."}</div>}>
+            <Show when={local() && !models().length}><div class="picker-status">{copilot() ? "OpenCode lists no GitHub Copilot models." : "Download a chat model and reopen this menu."}</div></Show>
             <For each={models()}>{(model) => <Row id={model.id} name={model.name} note={model.description} />}</For>
           </Show>
         </Show>

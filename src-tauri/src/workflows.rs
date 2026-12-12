@@ -1,6 +1,6 @@
 use crate::db::{now_ms, CheckWhen, Db, StepCheck, Workflow, WorkflowStep};
 use crate::runtime::{Runtime, TurnOutcome};
-use crate::workflow_runs;
+use crate::workflow_runs::{self, RunDetail};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::future::Future;
@@ -170,12 +170,125 @@ pub struct Cast {
     /// Familiar names by id, for labeling replies from steps that ran together.
     pub names: HashMap<String, String>,
     pub stop: Arc<AtomicBool>,
+    pub from: Resume,
+}
+
+/// Where a cast starts. A new cast starts at the first step with nothing done, a resumed one where it left off.
+#[derive(Default, Debug)]
+pub struct Resume {
+    /// Index of the group of steps that runs first.
+    group: usize,
+    /// The reply that group gets, and whether it joins several replies.
+    previous: Option<(String, bool)>,
+    /// How many times each step's check has sent the spell to its step.
+    loops: HashMap<usize, u32>,
+    /// Saved replies of that group's finished steps, by step, with their history rows. These steps don't run again.
+    saved: HashMap<usize, (i64, String)>,
+}
+
+/// What resuming a cast runs, so the person can confirm it.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ResumePlan {
+    /// The steps that run first, by index. Empty when every step already finished.
+    pub steps: Vec<usize>,
+    /// Those of them that started before but saved no reply, so they may have already acted.
+    pub uncertain: Vec<usize>,
+}
+
+impl ResumePlan {
+    /// Resuming runs uncertain steps again, so each one needs the person's go-ahead.
+    pub fn confirm(&self, acknowledged: &[usize]) -> Result<(), String> {
+        if self.uncertain.iter().all(|step| acknowledged.contains(step)) {
+            Ok(())
+        } else {
+            Err("Confirm that the steps that were cut off can run again.".into())
+        }
+    }
+}
+
+/// Replays a stopped or failed cast's history against the steps it started with to find where it left off.
+/// Refuses when the spell changed or the history doesn't fit how the spell runs.
+pub fn plan_resume(
+    workflow: &Workflow,
+    started_with: Option<&[WorkflowStep]>,
+    run: &RunDetail,
+    names: &HashMap<String, String>,
+) -> Result<(ResumePlan, Resume), String> {
+    if run.run.state != "stopped" && run.run.state != "failed" {
+        return Err("Only a stopped or failed cast can resume.".into());
+    }
+    let Some(started_with) = started_with else {
+        return Err("This cast is from before Grimoire could resume casts. Cast the spell again instead.".into());
+    };
+    if started_with != workflow.steps.as_slice() {
+        return Err("The spell changed after this cast started, so it can't resume. Cast it again instead.".into());
+    }
+    let unclear = || "This cast's history doesn't match how the spell runs, so it can't resume safely. Cast it again instead.".to_string();
+    let steps = &workflow.steps;
+    let groups = groups(steps);
+    let mut from = Resume::default();
+    let mut went: HashMap<usize, Option<usize>> = HashMap::new();
+    let mut cut_off: Vec<usize> = Vec::new();
+    for (position, row) in run.steps.iter().enumerate() {
+        let group = groups.get(from.group).ok_or_else(unclear)?;
+        if !group.contains(&row.step) || from.saved.contains_key(&row.step) || row.agent_id != steps[row.step].agent_id {
+            return Err(unclear());
+        }
+        if row.state != "done" {
+            if row.went_to.is_some() {
+                return Err(unclear());
+            }
+            cut_off.push(row.step);
+            continue;
+        }
+        from.saved.insert(row.step, (row.id, row.reply.clone().ok_or_else(unclear)?));
+        went.insert(row.step, row.went_to);
+        if from.saved.len() < group.len() {
+            continue;
+        }
+        // Every step of the group finished, so follow the cast to its next group.
+        let mut next = (from.group + 1, None);
+        for index in group.clone() {
+            let Some(check) = steps[index].check.as_ref().filter(|c| c.matches(&from.saved[&index].1)) else { continue };
+            let count = from.loops.entry(index).or_insert(0);
+            if *count >= MAX_LOOPS {
+                return Err(format!(
+                    "Step {}'s check already sent the spell back {MAX_LOOPS} times, so this cast can't resume. Cast it again instead.",
+                    index + 1
+                ));
+            }
+            *count += 1;
+            next = (groups.iter().position(|g| g.contains(&check.go_to)).unwrap_or(groups.len()), Some((index, check.go_to)));
+            break;
+        }
+        for i in group.clone() {
+            let expected = next.1.filter(|&(from, _)| from == i).map(|(_, to)| to);
+            // A quit can land between saving the last reply and recording its deterministic check.
+            if went[&i] != expected && (went[&i].is_some() || position + 1 != run.steps.len()) {
+                return Err(unclear());
+            }
+        }
+        let named: Vec<(usize, &str, &str)> = group
+            .clone()
+            .map(|i| (i, names.get(&steps[i].agent_id).map_or("A familiar", String::as_str), from.saved[&i].1.as_str()))
+            .collect();
+        from.previous = Some((join_replies(&named), group.len() > 1));
+        from.group = next.0;
+        from.saved.clear();
+        went.clear();
+        cut_off.clear();
+    }
+    let run_next: Vec<usize> = groups.get(from.group).map(|g| g.clone().filter(|i| !from.saved.contains_key(i)).collect()).unwrap_or_default();
+    let uncertain = run_next.iter().copied().filter(|i| cut_off.contains(i)).collect();
+    Ok((ResumePlan { steps: run_next, uncertain }, from))
 }
 
 /// Runs a cast to the end, recording every step, and returns its final state and error.
-pub async fn execute<T: Turns>(db: Arc<Db>, turns: T, cast: Cast, emit: Emit) -> (&'static str, Option<String>) {
+pub async fn execute<T: Turns>(db: Arc<Db>, turns: T, mut cast: Cast, emit: Emit) -> (&'static str, Option<String>) {
     let mut last = Vec::new();
-    let (state, error) = run_groups(&db, &turns, &cast, &emit, &mut last).await;
+    let from = std::mem::take(&mut cast.from);
+    let (state, error) = run_groups(&db, &turns, &cast, from, &emit, &mut last).await;
     let _ = workflow_runs::finish(&db, &cast.run_id, state, error.as_deref());
     emit(progress(&cast, &last, state, error.clone()));
     (state, error)
@@ -197,29 +310,43 @@ fn progress(cast: &Cast, range: &[usize], state: &'static str, error: Option<Str
 }
 
 /// Runs each group of steps in turn. `last` ends up holding the steps that ran last, for the final event.
-async fn run_groups<T: Turns>(db: &Arc<Db>, turns: &T, cast: &Cast, emit: &Emit, last: &mut Vec<usize>) -> (&'static str, Option<String>) {
+async fn run_groups<T: Turns>(
+    db: &Arc<Db>,
+    turns: &T,
+    cast: &Cast,
+    from: Resume,
+    emit: &Emit,
+    last: &mut Vec<usize>,
+) -> (&'static str, Option<String>) {
     let steps = &cast.workflow.steps;
     let groups = groups(steps);
     let group_of = |step: usize| groups.iter().position(|g| g.contains(&step)).unwrap_or(groups.len());
     let source = format!("{}{}", crate::runtime::SPELL_SOURCE, cast.workflow.name);
-    let mut loops: HashMap<usize, u32> = HashMap::new();
-    let mut previous: Option<(String, bool)> = None;
-    let mut current = 0;
+    let Resume { group: mut current, mut previous, mut loops, mut saved } = from;
     while let Some(range) = groups.get(current).cloned() {
         if cast.stop.load(Ordering::SeqCst) {
             return ("stopped", None);
         }
         let indices: Vec<usize> = range.collect();
-        last.clone_from(&indices);
-        emit(progress(cast, &indices, "running", None));
+        let to_run: Vec<usize> = indices.iter().copied().filter(|i| !saved.contains_key(i)).collect();
+        last.clone_from(&to_run);
+        emit(progress(cast, &to_run, "running", None));
         let mut handles = Vec::new();
         for &index in &indices {
+            if let Some((row, text)) = saved.remove(&index) {
+                handles.push(tokio::spawn(async move { (row, TurnOutcome::Done(text)) }));
+                continue;
+            }
             let step = &steps[index];
             let prompt = step_prompt(&step.prompt, &cast.input, previous.as_ref().map(|p| p.0.as_str()), previous.as_ref().is_some_and(|p| p.1));
-            let row = workflow_runs::start_step(db, &cast.run_id, index, &step.agent_id, &prompt).unwrap_or_default();
+            // A step that isn't in the history must not run, or a resume could run it twice.
+            let Ok(row) = workflow_runs::start_step(db, &cast.run_id, index, &step.agent_id, &prompt) else {
+                handles.push(tokio::spawn(async { (0, TurnOutcome::Failed("Couldn't save the step to the cast's history.".into())) }));
+                continue;
+            };
             let (db, turns, emit) = (db.clone(), turns.clone(), emit.clone());
             let (agent_id, source) = (step.agent_id.clone(), source.clone());
-            let running = progress(cast, &indices, "running", None);
+            let running = progress(cast, &to_run, "running", None);
             handles.push(tokio::spawn(async move {
                 let outcome = turns.turn(agent_id, prompt, source).await;
                 let (state, reply, error) = match &outcome {
@@ -227,7 +354,9 @@ async fn run_groups<T: Turns>(db: &Arc<Db>, turns: &T, cast: &Cast, emit: &Emit,
                     TurnOutcome::Stopped => ("stopped", None, None),
                     TurnOutcome::Failed(reason) => ("failed", None, Some(reason.as_str())),
                 };
-                let _ = workflow_runs::finish_step(&db, row, state, reply, error);
+                if workflow_runs::finish_step(&db, row, state, reply, error).is_err() {
+                    return (row, TurnOutcome::Failed("Couldn't save this step's result. Check its effects before retrying.".into()));
+                }
                 emit(running);
                 (row, outcome)
             }));
@@ -277,7 +406,9 @@ async fn run_groups<T: Turns>(db: &Arc<Db>, turns: &T, cast: &Cast, emit: &Emit,
                 );
             }
             *count += 1;
-            let _ = workflow_runs::set_went_to(db, row, check.go_to);
+            if workflow_runs::set_went_to(db, row, check.go_to).is_err() {
+                return ("failed", Some("Couldn't record where the check sent this spell.".into()));
+            }
             current = group_of(check.go_to);
             break;
         }
@@ -324,17 +455,62 @@ impl WorkflowRunner {
             if running.contains_key(workflow_id) {
                 return Err("This spell is already being cast.".into());
             }
-            let run_id = workflow_runs::start(&self.db, workflow_id, &input, ritual)?;
+            let run_id = workflow_runs::start(&self.db, &workflow, &input, ritual)?;
             running.insert(workflow_id.to_string(), Live { run_id: run_id.clone(), agents: Vec::new(), stop: stop.clone() });
             run_id
         };
         let names = self.db.list_agents()?.into_iter().map(|a| (a.id, a.name)).collect();
-        let cast = Cast { workflow, run_id: run_id.clone(), input, names, stop };
+        self.spawn(Cast { workflow, run_id: run_id.clone(), input, names, stop, from: Resume::default() });
+        Ok(run_id)
+    }
+
+    fn spawn(self: &Arc<Self>, cast: Cast) {
         let runner = self.clone();
         let emit: Emit = Arc::new(move |progress| runner.progress(progress));
         let (db, runtime) = (self.db.clone(), self.runtime.clone());
         tauri::async_runtime::spawn(async move { execute(db, runtime, cast, emit).await });
-        Ok(run_id)
+    }
+
+    fn prepare_resume(&self, run_id: &str) -> Result<(ResumePlan, Cast), String> {
+        let run = workflow_runs::detail(&self.db, run_id)?.ok_or("That cast is gone.")?;
+        let workflow = self
+            .db
+            .list_workflows()?
+            .into_iter()
+            .find(|w| w.id == run.run.workflow_id)
+            .ok_or("That spell no longer exists.")?;
+        let agents = self.db.list_agents()?;
+        validate(&workflow, |id| agents.iter().any(|a| a.id == id))?;
+        let names = agents.into_iter().map(|a| (a.id, a.name)).collect();
+        let started_with = workflow_runs::cast_steps(&self.db, run_id)?;
+        let (plan, from) = plan_resume(&workflow, started_with.as_deref(), &run, &names)?;
+        let stop = Arc::new(AtomicBool::new(false));
+        Ok((plan, Cast { workflow, run_id: run_id.to_string(), input: run.run.input, names, stop, from }))
+    }
+
+    /// What resuming a stopped or failed cast would run, or why it can't resume.
+    pub fn resume_plan(&self, run_id: &str) -> Result<ResumePlan, String> {
+        self.prepare_resume(run_id).map(|(plan, _)| plan)
+    }
+
+    /// Resumes a stopped or failed cast where it left off, keeping its saved replies. `acknowledged` lists the
+    /// steps the person agreed to run again although they may have already acted.
+    pub fn resume(self: &Arc<Self>, run_id: &str, acknowledged: &[usize]) -> Result<(), String> {
+        let cast = {
+            let mut running = self.running.lock().map_err(|_| "workflow state poisoned")?;
+            let (plan, cast) = self.prepare_resume(run_id)?;
+            if running.contains_key(&cast.workflow.id) {
+                return Err("This spell is already being cast.".into());
+            }
+            plan.confirm(acknowledged)?;
+            if !workflow_runs::reopen(&self.db, run_id)? {
+                return Err("This cast is no longer stopped or failed.".into());
+            }
+            running.insert(cast.workflow.id.clone(), Live { run_id: run_id.to_string(), agents: Vec::new(), stop: cast.stop.clone() });
+            cast
+        };
+        self.spawn(cast);
+        Ok(())
     }
 
     pub async fn stop(&self, workflow_id: &str) -> Result<(), String> {
@@ -518,12 +694,12 @@ mod tests {
             db.insert_agent(&agent(id, name)).unwrap();
         }
         let workflow = save(&db, None, "Post", steps, None).unwrap();
-        let run_id = workflow_runs::start(&db, &workflow.id, "otters", None).unwrap();
+        let run_id = workflow_runs::start(&db, &workflow, "otters", None).unwrap();
         let names = db.list_agents().unwrap().into_iter().map(|a| (a.id, a.name)).collect();
         let events = Arc::new(Mutex::new(Vec::new()));
         let sink = events.clone();
         let emit: Emit = Arc::new(move |p| sink.lock().unwrap().push(p));
-        let cast = Cast { workflow, run_id, input: "otters".into(), names, stop: Arc::new(AtomicBool::new(false)) };
+        let cast = Cast { workflow, run_id, input: "otters".into(), names, stop: Arc::new(AtomicBool::new(false)), from: Resume::default() };
         (Setup { db, events }, cast, emit)
     }
 
@@ -640,5 +816,130 @@ mod tests {
         let (s, cast, emit) = setup(vec![step("r", "Research"), step("w", "Write")]);
         cast.stop.store(true, Ordering::SeqCst);
         assert_eq!(execute(s.db.clone(), Fake::default(), cast, emit).await, ("stopped", None));
+    }
+
+    fn names(db: &Db) -> HashMap<String, String> {
+        db.list_agents().unwrap().into_iter().map(|a| (a.id, a.name)).collect()
+    }
+
+    /// Plans a resume from the cast's saved history and the spell as it is now, the way the runner does.
+    fn plan_of(s: &Setup, run_id: &str) -> Result<(ResumePlan, Resume), String> {
+        let run = workflow_runs::detail(&s.db, run_id).unwrap().unwrap();
+        let workflow = s.db.list_workflows().unwrap().into_iter().find(|w| w.id == run.run.workflow_id).unwrap();
+        let started_with = workflow_runs::cast_steps(&s.db, run_id).unwrap();
+        plan_resume(&workflow, started_with.as_deref(), &run, &names(&s.db))
+    }
+
+    async fn resume(s: &Setup, workflow: &Workflow, run_id: &str, turns: Fake, acknowledged: &[usize]) -> Result<(&'static str, Option<String>), String> {
+        let (plan, from) = plan_of(s, run_id)?;
+        plan.confirm(acknowledged)?;
+        assert!(workflow_runs::reopen(&s.db, run_id).unwrap());
+        let stop = Arc::new(AtomicBool::new(false));
+        let cast = Cast { workflow: workflow.clone(), run_id: run_id.into(), input: "otters".into(), names: names(&s.db), stop, from };
+        Ok(execute(s.db.clone(), turns, cast, Arc::new(|_| {})).await)
+    }
+
+    #[tokio::test]
+    async fn resuming_a_failed_cast_reruns_only_the_unfinished_step() {
+        let (s, cast, emit) = setup(vec![step("r", "Research {{input}}"), step("w", "Write"), alongside("a", "Draw"), step("e", "Combine")]);
+        let (workflow, run_id) = (cast.workflow.clone(), cast.run_id.clone());
+        let mut fake = Fake::default()
+            .replies("w", vec![done("A post.")])
+            .replies("a", vec![TurnOutcome::Failed("Out of credits.".into()), done("A sketch.")]);
+        fake.delay.insert("a".into(), 10);
+        assert_eq!(execute(s.db.clone(), fake.clone(), cast, emit).await.0, "failed");
+
+        let (plan, _) = plan_of(&s, &run_id).unwrap();
+        assert_eq!(plan, ResumePlan { steps: vec![2], uncertain: vec![2] });
+        assert!(resume(&s, &workflow, &run_id, fake.clone(), &[]).await.unwrap_err().contains("Confirm"));
+        assert_eq!(resume(&s, &workflow, &run_id, fake.clone(), &[2]).await.unwrap(), ("done", None));
+
+        let sent = fake.sent.lock().unwrap().clone();
+        assert_eq!(sent.iter().map(|(a, _)| a.as_str()).collect::<Vec<_>>(), vec!["r", "w", "a", "a", "e"], "the writer's finished step doesn't run again");
+        assert_eq!(sent[4].1, "Combine\n\nResults from the previous steps:\nWriter replied:\nA post.\n\nArtist replied:\nA sketch.");
+        let run = workflow_runs::detail(&s.db, &run_id).unwrap().unwrap();
+        assert_eq!((run.run.state.as_str(), run.run.input.as_str(), run.run.error), ("done", "otters", None));
+        let rows: Vec<(usize, &str)> = run.steps.iter().map(|s| (s.step, s.state.as_str())).collect();
+        assert_eq!(rows, vec![(0, "done"), (1, "done"), (2, "failed"), (2, "done"), (3, "done")]);
+        assert!(plan_of(&s, &run_id).unwrap_err().contains("Only a stopped or failed cast"));
+    }
+
+    #[tokio::test]
+    async fn a_cast_cut_off_by_a_restart_resumes_where_it_left_off() {
+        // The app quit while step 2 was waiting for a reply.
+        let (s, cast, _) = setup(vec![step("r", "Research {{input}}"), step("w", "Write")]);
+        let (workflow, run_id) = (cast.workflow.clone(), cast.run_id.clone());
+        let row = workflow_runs::start_step(&s.db, &run_id, 0, "r", "Research otters").unwrap();
+        workflow_runs::finish_step(&s.db, row, "done", Some("Otters hold hands."), None).unwrap();
+        workflow_runs::start_step(&s.db, &run_id, 1, "w", "Write\n\nResult from the previous step:\nOtters hold hands.").unwrap();
+        workflow_runs::close_unfinished(&s.db).unwrap();
+
+        let (plan, _) = plan_of(&s, &run_id).unwrap();
+        assert_eq!(plan, ResumePlan { steps: vec![1], uncertain: vec![1] });
+        assert!(plan.confirm(&[]).is_err());
+        let fake = Fake::default();
+        assert_eq!(resume(&s, &workflow, &run_id, fake.clone(), &[1]).await.unwrap(), ("done", None));
+        assert_eq!(*fake.sent.lock().unwrap(), vec![("w".to_string(), "Write\n\nResult from the previous step:\nOtters hold hands.".to_string())]);
+
+        // The app quit between steps, so nothing was cut off and no confirmation is needed.
+        let (s, cast, _) = setup(vec![step("r", "Research {{input}}"), step("w", "Write")]);
+        let (workflow, run_id) = (cast.workflow.clone(), cast.run_id.clone());
+        let row = workflow_runs::start_step(&s.db, &run_id, 0, "r", "Research otters").unwrap();
+        workflow_runs::finish_step(&s.db, row, "done", Some("Notes."), None).unwrap();
+        workflow_runs::close_unfinished(&s.db).unwrap();
+        assert_eq!(plan_of(&s, &run_id).unwrap().0, ResumePlan { steps: vec![1], uncertain: vec![] });
+        assert_eq!(resume(&s, &workflow, &run_id, Fake::default(), &[]).await.unwrap(), ("done", None));
+    }
+
+    #[tokio::test]
+    async fn resume_applies_a_check_interrupted_after_the_reply_was_saved() {
+        let review = WorkflowStep { check: check(CheckWhen::Lacks, "approved", 2), ..step("e", "Review") };
+        let (s, cast, _) = setup(vec![review, step("r", "Publish"), step("w", "Revise")]);
+        let row = workflow_runs::start_step(&s.db, &cast.run_id, 0, "e", "Review").unwrap();
+        workflow_runs::finish_step(&s.db, row, "done", Some("Please revise."), None).unwrap();
+        workflow_runs::close_unfinished(&s.db).unwrap();
+        let (plan, _) = plan_of(&s, &cast.run_id).unwrap();
+        assert_eq!(plan.steps, [2]);
+        assert!(plan.uncertain.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_resumed_cast_keeps_counting_its_loops() {
+        let review = WorkflowStep { check: check(CheckWhen::Contains, "redo", 0), ..step("e", "Review") };
+        let (s, cast, emit) = setup(vec![step("w", "Write"), review]);
+        let (workflow, run_id) = (cast.workflow.clone(), cast.run_id.clone());
+        let fake = Fake::default().replies("w", vec![done("Draft 1"), TurnOutcome::Stopped]).replies("e", vec![done("Redo"); 10]);
+        assert_eq!(execute(s.db.clone(), fake.clone(), cast, emit).await.0, "stopped");
+
+        let (plan, from) = plan_of(&s, &run_id).unwrap();
+        assert_eq!(plan, ResumePlan { steps: vec![0], uncertain: vec![0] });
+        assert_eq!(from.loops, HashMap::from([(1, 1)]));
+        let (state, error) = resume(&s, &workflow, &run_id, fake.clone(), &[0]).await.unwrap();
+        assert_eq!(state, "failed");
+        assert!(error.unwrap().contains("3 times"));
+        assert_eq!(fake.sent.lock().unwrap().len(), 9, "three turns before the resume, then two loops and the last review");
+        // The loop limit ended it, so resuming again would only hit the limit.
+        assert!(plan_of(&s, &run_id).unwrap_err().contains("already sent the spell back 3 times"));
+    }
+
+    #[tokio::test]
+    async fn resuming_refuses_changed_spells_and_unclear_history() {
+        let (s, cast, emit) = setup(vec![step("r", "Research"), step("w", "Write")]);
+        let (workflow, run_id) = (cast.workflow.clone(), cast.run_id.clone());
+        assert!(plan_of(&s, &run_id).unwrap_err().contains("Only a stopped or failed cast"), "a running cast can't resume");
+        let fake = Fake::default().replies("w", vec![TurnOutcome::Failed("Offline.".into())]);
+        assert_eq!(execute(s.db.clone(), fake, cast, emit).await.0, "failed");
+        assert!(plan_of(&s, &run_id).is_ok());
+
+        let set = |sql: &str| s.db.with(|c| c.execute(sql, rusqlite::params![run_id])).unwrap();
+        set("UPDATE workflow_run_steps SET step = 1, agent_id = 'w' WHERE run_id = ?1 AND step = 0");
+        assert!(plan_of(&s, &run_id).unwrap_err().contains("doesn't match how the spell runs"));
+        set("UPDATE workflow_run_steps SET step = 0, agent_id = 'r' WHERE id = (SELECT MIN(id) FROM workflow_run_steps WHERE run_id = ?1)");
+        assert!(plan_of(&s, &run_id).is_ok());
+
+        save(&s.db, Some(&workflow.id), "Post", vec![step("r", "Research"), step("w", "Write it short")], None).unwrap();
+        assert!(plan_of(&s, &run_id).unwrap_err().contains("The spell changed"));
+        set("UPDATE workflow_runs SET steps = NULL WHERE id = ?1");
+        assert!(plan_of(&s, &run_id).unwrap_err().contains("from before Grimoire could resume"));
     }
 }

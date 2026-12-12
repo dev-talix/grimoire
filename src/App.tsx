@@ -10,7 +10,7 @@ import { createChatStore } from "./chatStore";
 import HomePage from "./HomePage";
 import Onboarding from "./Onboarding";
 import HandoffsPage from "./Handoffs";
-import InboxPage, { InboxLink } from "./Inbox";
+import InboxPage, { createInbox, InboxLink } from "./Inbox";
 import { MemorySheet } from "./MemoryEditor";
 import RoomsPage from "./Rooms";
 import RoutinesPage from "./RoutinesPage";
@@ -44,6 +44,7 @@ function NavItem(props: { label: string; icon: JSX.Element; active: boolean; onC
 }
 
 export default function App() {
+  const inbox = createInbox();
   const [agents, setAgents] = createSignal<Agent[]>([]);
   const [busy, setBusy] = createStore<Record<string, boolean>>({});
   const [unread, setUnread] = createStore<Record<string, boolean>>({});
@@ -285,7 +286,7 @@ export default function App() {
         </div>
         <nav class="nav" aria-label="Sections">
           <NavItem label="Home" icon={<HomeIcon />} active={is("home")} onClick={() => setView("home")} />
-          <InboxLink active={is("inbox")} onClick={() => setView("inbox")} />
+          <InboxLink count={inbox.count()} active={is("inbox")} onClick={() => setView("inbox")} />
           <NavItem label="Handoffs" icon={<TalkIcon />} active={is("handoffs")} onClick={() => setView("handoffs")} />
           <NavItem label="Rooms" icon={<RoomIcon />} active={is("rooms")} onClick={() => setView("rooms")} />
           <NavItem label="Rituals" icon={<ClockIcon />} active={is("routines")} onClick={() => setView("routines")} />
@@ -373,6 +374,7 @@ export default function App() {
               </button>
             )}
           </Show>
+          <Drafts store={inbox.drafts} agents={agents()} />
           <NavItem label="Settings" icon={<GearIcon />} active={settings() !== null} onClick={() => openSettings()} shortcut="⌘," />
         </div>
       </aside>
@@ -433,7 +435,7 @@ export default function App() {
               <Onboarding onCreated={imported} onSkip={summon} />
             </Match>
             <Match when={is("inbox")}>
-              <InboxPage agents={agents()} onOpenAgent={openAgent} />
+              <InboxPage inbox={inbox} agents={agents()} onOpenAgent={openAgent} />
             </Match>
             <Match when={is("handoffs")}>
               <HandoffsPage agents={agents()} onOpenAgent={openAgent} />
@@ -449,6 +451,9 @@ export default function App() {
             </Match>
             <Match when={true}>
               <HomePage
+                waiting={inbox.count()}
+                onSettings={openSettings}
+                onInbox={() => setView("inbox")}
                 agents={agents()}
                 spells={spells()}
                 covens={covens()}
@@ -476,7 +481,6 @@ export default function App() {
         />
       </Show>
       <Approvals agents={agents()} />
-      <Drafts agents={agents()} />
     </div>
   );
 }

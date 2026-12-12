@@ -1,37 +1,16 @@
-/* Draft cards share the approval cards' look, in the bottom corner beside the sidebar. */
-.drafts {
+body:has(.sheet-backdrop, .settings-backdrop) .drafts-panel {
+  display: none;
+}
+
+.drafts-panel {
   position: fixed;
   left: calc(248px + 18px);
   bottom: 18px;
   z-index: 59;
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
   gap: 10px;
   width: min(400px, calc(100vw - 248px - 36px));
-}
-
-.drafts-launcher {
-  padding: 5px 12px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: var(--surface);
-  font-size: 13px;
-  color: var(--muted);
-  box-shadow: 0 8px 22px rgb(0 0 0 / 0.18);
-}
-
-.drafts-launcher.waiting {
-  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
-  color: var(--text);
-  font-weight: 500;
-}
-
-.drafts-panel {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  width: 100%;
   max-height: calc(100vh - 90px);
   padding: 12px;
   border: 1px solid var(--line);
@@ -182,4 +161,42 @@
   white-space: pre-wrap;
   word-break: break-word;
   user-select: text;
+}
+
+.draft-hint.error {
+  color: var(--danger);
+}
+
+/* A draft as an Inbox row: a quiet preview that opens into the same fields as the corner card. */
+.draft-inline {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.draft-preview {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  padding-left: 10px;
+  border-left: 2px solid color-mix(in srgb, var(--agent) 40%, var(--line));
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--muted);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.draft-inline .inbox-meta {
+  margin-top: 0;
+}
+
+.draft-inline .draft-actions {
+  flex-wrap: wrap;
+}
+
+.quick .draft-inline .draft-actions .spacer {
+  flex-basis: 100%;
 }
