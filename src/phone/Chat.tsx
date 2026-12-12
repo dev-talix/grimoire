@@ -1,7 +1,7 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { api, errorText, type Familiar, type Message } from "./api";
 import { device, keepScreenAwake, native } from "./native";
-import { type AudioPhase, canSubmit, encodeFile, messageStatus, smallerPhoto, timeAgo, uploadLimit, voiceAnswer, voiceProgress } from "./logic";
+import { type AudioPhase, callNumber, canSubmit, encodeFile, messageStatus, smallerPhoto, timeAgo, uploadLimit, voiceAnswer, voiceProgress } from "./logic";
 import { FamiliarFace } from "./Face";
 
 export function ChatList(props: { familiars: Familiar[]; busy: string[]; onOpen: (id: string) => void }) {
@@ -11,21 +11,21 @@ export function ChatList(props: { familiars: Familiar[]; busy: string[]; onOpen:
       <Show when={props.familiars.length === 0}>
         <div class="empty">
           <p class="empty-title">No familiars yet</p>
-          <p>Make one on your Mac and it shows up here.</p>
+          <p>Create one on this Mac or turn on Linked chat for this phone in your Mac’s Phone settings.</p>
         </div>
       </Show>
       <ul class="familiars">
         <For each={[...props.familiars].sort((a, b) => (b.recent?.createdAt ?? 0) - (a.recent?.createdAt ?? 0))}>
           {(f) => (
             <li>
-              <button class="familiar-row" aria-label={`Chat with ${f.name}`} onClick={() => props.onOpen(f.id)} style={{ "--agent": f.avatar.color }}>
+              <button class="familiar-row" disabled={f.home?.online === false} aria-label={`Chat with ${f.name}`} onClick={() => props.onOpen(f.id)} style={{ "--agent": f.avatar.color }}>
                 <FamiliarFace familiar={f} size={44} working={props.busy.includes(f.id)} />
                 <span class="familiar-text">
                   <span class="row-summary">
                     <span class="familiar-name">{f.name}</span>
                     <Show when={f.recent}>{(last) => <span class="hint">{timeAgo(last().createdAt)}</span>}</Show>
                   </span>
-                  <span class="familiar-meta">{props.busy.includes(f.id) ? "Working…" :
+                  <span class="familiar-meta">{f.home && f.home.name + " · "}{f.home?.online === false ? "Offline" : props.busy.includes(f.id) ? "Working…" :
                     f.recent ? (messageStatus(f.recent.status) ? messageStatus(f.recent.status) + " · " : f.recent.role === "user" ? "You · " : "") + (f.recent.text || "Attachment") : f.model || f.provider}</span>
                 </span>
                 <span class="chevron" aria-hidden="true">
@@ -240,7 +240,7 @@ export function Conversation(props: { familiar: Familiar; canStop: boolean; acti
         <FamiliarFace familiar={props.familiar} size={28} working={props.busy} />
         <div class="conversation-title">
           <h1>{props.familiar.name}</h1>
-          <p>{props.busy ? "Working…" : props.familiar.model || props.familiar.provider}</p>
+          <p>{props.familiar.home && props.familiar.home.name + " · "}{props.familiar.home?.online === false ? "Offline" : props.busy ? "Working…" : props.familiar.model || props.familiar.provider}</p>
         </div>
         <Show when={props.busy && props.canStop}>
           <button class="ghost danger" disabled={!props.active} onClick={() => setStopPrompt(true)}>Stop</button>
@@ -270,6 +270,9 @@ export function Conversation(props: { familiar: Familiar; canStop: boolean; acti
               {m.text || (m.status === "streaming" ? "…" : "")}
               <Show when={messageStatus(m.status)}>{(status) => <p class="hint">{status()}</p>}</Show>
               <Show when={native && m.role === "assistant" && m.status === "done" && m.text && audio() === "idle" && !handsFree()}>
+                <Show when={callNumber(m.text)}>
+                  {(number) => <a class="dial-number" href={`tel:${number()}`}>Open Phone for {number()}</a>}
+                </Show>
                 <button class="read-aloud" disabled={!props.active || sending()} onClick={() => void speak(m.text)}>Read aloud</button>
               </Show>
             </div>

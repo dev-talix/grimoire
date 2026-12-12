@@ -1,10 +1,15 @@
 package dev.talix.grimoire.mobile;
 
+import android.content.Context;
 import android.net.ConnectivityManager;
 import android.net.LinkProperties;
 import android.net.Network;
 import android.net.NetworkCapabilities;
+import android.net.NetworkRequest;
+import android.net.nsd.NsdManager;
+import android.os.SystemClock;
 
+import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 import org.json.JSONTokener;
@@ -20,11 +25,20 @@ import java.net.Proxy;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+import javax.net.ssl.HttpsURLConnection;
+import javax.net.ssl.SSLSocketFactory;
 
 /**
- * Talks to the paired Mac. Only literal Tailscale addresses on the companion port, only /api/
- * paths, no proxy, no redirects, no cookies. The token stays here; the page never sees it.
- * Every method blocks, so call them off the main thread.
+ * Android transport adapter for talking to the paired Mac over pinned LAN HTTPS and/or Tailscale
+ * HTTP. No proxies, no redirects, no cookies, no system CA fallback on LAN. Tokens stay here; the
+ * page never sees them. Every request method blocks, so call off the main thread.
  */
 final class MacClient {
     /** A failure the page shows as is. */
@@ -36,183 +50,518 @@ final class MacClient {
         }
     }
 
-    private static final int CONNECT_TIMEOUT_MS = 10_000;
-    // /api/events holds a request for up to 25 seconds.
-    private static final int READ_TIMEOUT_MS = 45_000;
     private static final int BODY_LIMIT = 6 << 20;
     private static final int RESPONSE_LIMIT = 16 << 20;
-    private static final String NOT_PAIRED = "This phone isn't paired. Pair it again from Grimoire's settings on your Mac.";
+    private static final int PREFLIGHT_DRAIN_LIMIT = 4096;
 
-    private final PairingStore store;
     private final ConnectivityManager connectivity;
-    private boolean loaded;
-    private PairingStore.Pairing pairing;
-    // Bumped whenever the pairing changes, so a reply that started under an older one is dropped.
-    private long generation;
+    private final ExecutorService probeExecutor;
+    private final LanDiscovery discovery;
+    private final ConnectionRouter router;
+    private final Set<Network> lanNetworks = ConcurrentHashMap.newKeySet();
+    private final List<ConnectivityManager.NetworkCallback> networkCallbacks = new ArrayList<>();
 
-    MacClient(PairingStore store, ConnectivityManager connectivity) {
+    private volatile CertPinning.PinnedTls cachedTls;
+    private final ConcurrentHashMap<Network, CachedSocketFactory> boundFactories = new ConcurrentHashMap<>();
+
+    private record CachedSocketFactory(String pin, SSLSocketFactory factory) {}
+
+    MacClient(Context appContext, PairingStore store, ConnectivityManager connectivity) {
         this.connectivity = connectivity;
-        this.store = store;
         CookieHandler.setDefault(null);
+        this.probeExecutor = Executors.newFixedThreadPool(4, runnable -> {
+            Thread t = new Thread(runnable, "grimoire-probe");
+            t.setDaemon(true);
+            return t;
+        });
+        NsdManager nsd = appContext == null ? null : appContext.getSystemService(NsdManager.class);
+        this.discovery = new LanDiscovery(nsd, probeExecutor, this::onLanOriginDiscovered);
+        this.router = new ConnectionRouter(
+                store,
+                new AndroidTransport(),
+                SystemClock::elapsedRealtime,
+                discovery,
+                probeExecutor,
+                true);
+        registerLanNetworkCallbacks();
     }
 
-    synchronized boolean paired() {
-        return current() != null;
+    private void onLanOriginDiscovered(String pin, String origin) {
+        router.onLanOriginDiscovered(pin, origin);
     }
 
-    synchronized void forget() {
-        drop();
+    boolean paired() {
+        return router.paired();
     }
 
-    /** Runs a "request" action and returns {status, body} as JSON text. */
-    String request(String method, String path, JSONObject body, String origin) throws Refused {
-        if (!"GET".equals(method) && !"POST".equals(method)) throw new Refused("Only GET and POST are allowed.");
-        if (!Rules.apiPath(path)) throw new Refused("That path isn't part of Grimoire's API.");
-        if ("GET".equals(method) && body != null) throw new Refused("A GET request can't have a body.");
-        String route = Rules.route(path);
-        boolean pair = "/api/pair".equals(route);
-        if (pair && (!"POST".equals(method) || !"/api/pair".equals(path))) throw new Refused("Pairing is POST /api/pair.");
-        if (pair && body == null) throw new Refused("Pairing needs a code.");
+    void forget() {
+        router.forget();
+        cachedTls = null;
+        boundFactories.clear();
+    }
 
-        String target;
-        String token;
-        long started;
-        synchronized (this) {
-            started = generation;
-            if (pair) {
-                target = Rules.macOrigin(origin);
-                if (target == null) {
-                    throw new Refused("Pair with your Mac's Tailscale address, like http://100.101.102.103:" + Rules.PORT + ".");
-                }
-                token = null;
-            } else {
-                if (origin != null) throw new Refused("Only pairing takes an origin.");
-                PairingStore.Pairing now = current();
-                if (now == null) throw new Refused(NOT_PAIRED);
-                target = now.origin;
-                token = now.token;
+    void onForeground() {
+        probeExecutor.execute(router::onForeground);
+    }
+
+    void onBackground() {
+        router.onBackground();
+    }
+
+    void close() {
+        discovery.stop();
+        if (connectivity != null) {
+            for (ConnectivityManager.NetworkCallback cb : networkCallbacks) {
+                try {
+                    connectivity.unregisterNetworkCallback(cb);
+                } catch (RuntimeException ignored) {}
             }
         }
+        networkCallbacks.clear();
+        lanNetworks.clear();
+        boundFactories.clear();
+        probeExecutor.shutdownNow();
+    }
 
-        Response result = exchange(target + path, method, token, body);
-        int status = result.status();
-        Object parsed = result.body();
-        if (pair && status == 200) {
-            String newToken = parsed instanceof JSONObject ? ((JSONObject) parsed).optString("token", null) : null;
-            if (!Rules.token(newToken)) throw new Refused("The Mac's pairing answer had no usable token.");
-            boolean saved = false;
-            try {
-                synchronized (this) {
-                    if (generation != started) throw new Refused("This phone's pairing changed while pairing.");
-                    try {
-                        PairingStore.Pairing next = new PairingStore.Pairing(target, newToken);
-                        store.save(next);
-                        pairing = next;
-                        loaded = true;
-                        generation++;
-                        saved = true;
-                    } catch (GeneralSecurityException | RuntimeException e) {
-                        drop();
-                        throw new Refused("Couldn't store the pairing securely on this phone.");
-                    }
-                }
-            } finally {
-                if (!saved) {
-                    try {
-                        exchange(target + "/api/unpair", "POST", newToken, null);
-                    } catch (Refused | RuntimeException ignored) {
-                        // A phone that lost its connection can still be removed on the Mac.
-                    }
-                }
-            }
-        } else synchronized (this) {
-            if (generation != started) throw new Refused("This phone was paired again or forgotten while that request ran.");
-            if ((!pair && status == 401) || ("/api/unpair".equals(route) && "POST".equals(method) && status >= 200 && status < 300)) drop();
-        }
-        if (parsed instanceof JSONObject) ((JSONObject) parsed).remove("token");
+    /** Runs the "connection" bridge action and returns {mode, route, hasLan, hasTailscale} JSON. */
+    String connection(String requestedMode) throws Refused {
         try {
-            return new JSONObject().put("status", status).put("body", parsed).toString();
+            return router.connection(requestedMode).toJson();
+        } catch (ConnectionRouter.Refused e) {
+            throw new Refused(e.getMessage());
+        }
+    }
+
+    /** Runs a "request" bridge action and returns {status, body} as JSON text. */
+    String request(
+            String method,
+            String path,
+            JSONObject body,
+            String origin,
+            JSONObject lan,
+            String mode) throws Refused {
+        String bodyJson = null;
+        if (body != null) {
+            bodyJson = body.toString().replace("\\/", "/");
+            if (bodyJson.getBytes(StandardCharsets.UTF_8).length > BODY_LIMIT) {
+                throw new Refused("That request is too large.");
+            }
+        }
+        ConnectionRouter.PairLanInput pairLan = null;
+        if (lan != null) {
+            Object rawPin = lan.opt("pin");
+            if (!(rawPin instanceof String)) {
+                throw new Refused("lan.pin must be a string.");
+            }
+            Object rawOrigins = lan.opt("origins");
+            if (!(rawOrigins instanceof JSONArray)) {
+                throw new Refused("lan.origins must be an array.");
+            }
+            JSONArray array = (JSONArray) rawOrigins;
+            List<String> origins = new ArrayList<>(array.length());
+            for (int i = 0; i < array.length(); i++) {
+                Object entry = array.opt(i);
+                if (!(entry instanceof String)) {
+                    throw new Refused("lan.origins entries must be strings.");
+                }
+                origins.add((String) entry);
+            }
+            pairLan = new ConnectionRouter.PairLanInput(origins, (String) rawPin);
+        }
+
+        ConnectionRouter.RawResponse result;
+        try {
+            result = router.request(method, path, bodyJson, origin, pairLan, mode);
+        } catch (ConnectionRouter.Refused e) {
+            throw new Refused(e.getMessage());
+        }
+        Object parsed = result.body();
+        if (parsed instanceof JSONObject) {
+            ((JSONObject) parsed).remove("token");
+        }
+        try {
+            return new JSONObject().put("status", result.status()).put("body", parsed).toString();
         } catch (JSONException e) {
             throw new Refused("The Mac sent an answer this app can't read.");
         }
     }
 
-    private record Response(int status, Object body) {}
+    private void registerLanNetworkCallbacks() {
+        if (connectivity == null) return;
+        registerLanTransportCallback(NetworkCapabilities.TRANSPORT_WIFI);
+        registerLanTransportCallback(NetworkCapabilities.TRANSPORT_ETHERNET);
+    }
 
-    private Response exchange(String target, String method, String token, JSONObject body) throws Refused {
-        try {
-            HttpURLConnection http = connect(new URL(target));
-            try {
-                http.setInstanceFollowRedirects(false);
-                http.setUseCaches(false);
-                http.setConnectTimeout(CONNECT_TIMEOUT_MS);
-                http.setReadTimeout(READ_TIMEOUT_MS);
-                http.setRequestMethod(method);
-                http.setRequestProperty("Accept", "application/json");
-                if (token != null) http.setRequestProperty("Authorization", "Bearer " + token);
-                if (body != null) {
-                    byte[] bytes = body.toString().replace("\\/", "/").getBytes(StandardCharsets.UTF_8);
-                    if (bytes.length > BODY_LIMIT) throw new Refused("That request is too large.");
-                    http.setRequestProperty("Content-Type", "application/json");
-                    http.setDoOutput(true);
-                    http.setFixedLengthStreamingMode(bytes.length);
-                    try (OutputStream out = http.getOutputStream()) {
-                        out.write(bytes);
-                    }
-                } else if ("POST".equals(method)) {
-                    http.setDoOutput(true);
-                    http.setFixedLengthStreamingMode(0);
-                    http.getOutputStream().close();
-                }
-                int status = http.getResponseCode();
-                InputStream in = status >= 400 ? http.getErrorStream() : http.getInputStream();
-                return new Response(status, parse(in));
-            } finally {
-                http.disconnect();
+    private void registerLanTransportCallback(int transportType) {
+        NetworkRequest request = new NetworkRequest.Builder()
+                .addTransportType(transportType)
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                .build();
+        ConnectivityManager.NetworkCallback cb = new ConnectivityManager.NetworkCallback() {
+            @Override
+            public void onAvailable(Network network) {
+                lanNetworks.add(network);
+                probeExecutor.execute(router::onLanNetworkChanged);
             }
+
+            @Override
+            public void onLinkPropertiesChanged(Network network, LinkProperties linkProperties) {
+                lanNetworks.add(network);
+                probeExecutor.execute(router::onLanNetworkChanged);
+            }
+
+            @Override
+            public void onLost(Network network) {
+                lanNetworks.remove(network);
+                boundFactories.remove(network);
+                if (lanNetworks.isEmpty()) {
+                    probeExecutor.execute(router::onLanNetworkLost);
+                }
+            }
+        };
+        try {
+            connectivity.registerNetworkCallback(request, cb);
+            networkCallbacks.add(cb);
+        } catch (RuntimeException ignored) {
+            // Fall back to direct ConnectivityManager queries if callback registration fails.
+        }
+    }
+
+    private CertPinning.PinnedTls tlsForPin(String pin) throws ConnectionRouter.TransportException {
+        CertPinning.PinnedTls current = cachedTls;
+        if (current != null && current.pin.equals(pin)) return current;
+        try {
+            CertPinning.PinnedTls created = CertPinning.forPin(pin);
+            cachedTls = created;
+            boundFactories.clear();
+            return created;
+        } catch (GeneralSecurityException e) {
+            throw new ConnectionRouter.TransportException(
+                    ConnectionRouter.TransportException.Kind.PROTOCOL, false, "Invalid LAN certificate pin.");
+        }
+    }
+
+    private SSLSocketFactory boundSocketFactory(Network network, CertPinning.PinnedTls tls) {
+        CachedSocketFactory existing = boundFactories.get(network);
+        if (existing != null && existing.pin.equals(tls.pin)) {
+            return existing.factory;
+        }
+        SSLSocketFactory created = tls.socketFactoryFor(network.getSocketFactory());
+        boundFactories.put(network, new CachedSocketFactory(tls.pin, created));
+        return created;
+    }
+
+    private final class AndroidTransport implements ConnectionRouter.Transport {
+        @Override
+        public boolean hasLanNetwork() {
+            return findLanNetwork(null) != null;
+        }
+
+        @Override
+        public boolean preflightLan(String lanOrigin, String lanPin, int timeoutMs)
+                throws ConnectionRouter.TransportException {
+            InetAddress target = literalAddress(lanOrigin);
+            Network network = findLanNetwork(target);
+            if (network == null) {
+                throw new ConnectionRouter.TransportException(
+                        ConnectionRouter.TransportException.Kind.NO_LAN_NETWORK, false, "No Wi-Fi or Ethernet network.");
+            }
+            CertPinning.PinnedTls tls = tlsForPin(lanPin);
+            String host = Rules.hostOfOrigin(lanOrigin);
+            HttpURLConnection http = null;
+            boolean keepAlive = false;
+            try {
+                URL url = new URL(lanOrigin + "/api/health");
+                HttpURLConnection raw = (HttpURLConnection) network.openConnection(url, Proxy.NO_PROXY);
+                if (!(raw instanceof HttpsURLConnection https)) {
+                    raw.disconnect();
+                    throw new ConnectionRouter.TransportException(
+                            ConnectionRouter.TransportException.Kind.PROTOCOL, false, "LAN requires HTTPS.");
+                }
+                http = https;
+                https.setSSLSocketFactory(boundSocketFactory(network, tls));
+                https.setHostnameVerifier(tls.hostnameVerifier(host));
+                https.setInstanceFollowRedirects(false);
+                https.setUseCaches(false);
+                https.setConnectTimeout(timeoutMs);
+                https.setReadTimeout(timeoutMs);
+                https.setRequestMethod("GET");
+                https.setRequestProperty("Accept", "application/json");
+                https.connect();
+                int status = https.getResponseCode();
+                InputStream in = status >= 400 ? https.getErrorStream() : https.getInputStream();
+                boolean drained = drainUpTo(in, PREFLIGHT_DRAIN_LIMIT);
+                if (status == 200 && drained) {
+                    keepAlive = true;
+                    return true;
+                }
+                return false;
+            } catch (IOException e) {
+                if (CertPinning.isPinFailure(e)) {
+                    throw new ConnectionRouter.TransportException(
+                            ConnectionRouter.TransportException.Kind.PIN_MISMATCH, false, "Certificate pin mismatch.");
+                }
+                throw new ConnectionRouter.TransportException(
+                        ConnectionRouter.TransportException.Kind.UNREACHABLE, false, "LAN health check failed.");
+            } finally {
+                if (http != null && !keepAlive) {
+                    http.disconnect();
+                }
+            }
+        }
+
+        @Override
+        public ConnectionRouter.RawResponse sendLan(
+                String lanOrigin,
+                String lanPin,
+                String method,
+                String path,
+                String token,
+                String bodyJson,
+                int connectTimeoutMs,
+                int readTimeoutMs) throws ConnectionRouter.TransportException {
+            InetAddress target = literalAddress(lanOrigin);
+            Network network = findLanNetwork(target);
+            if (network == null) {
+                throw new ConnectionRouter.TransportException(
+                        ConnectionRouter.TransportException.Kind.NO_LAN_NETWORK, false, "No Wi-Fi or Ethernet network.");
+            }
+            CertPinning.PinnedTls tls = tlsForPin(lanPin);
+            String host = Rules.hostOfOrigin(lanOrigin);
+            HttpURLConnection http = null;
+            boolean keepAlive = false;
+            boolean dispatched = false;
+            try {
+                URL url = new URL(lanOrigin + path);
+                HttpURLConnection raw = (HttpURLConnection) network.openConnection(url, Proxy.NO_PROXY);
+                if (!(raw instanceof HttpsURLConnection https)) {
+                    raw.disconnect();
+                    throw new ConnectionRouter.TransportException(
+                            ConnectionRouter.TransportException.Kind.PROTOCOL, false, "LAN requires HTTPS.");
+                }
+                http = https;
+                https.setSSLSocketFactory(boundSocketFactory(network, tls));
+                https.setHostnameVerifier(tls.hostnameVerifier(host));
+                configure(https, method, token, bodyJson, connectTimeoutMs, readTimeoutMs);
+                // Complete TCP + pinned TLS handshake BEFORE sending codes, tokens, or request body.
+                https.connect();
+                dispatched = true;
+                ConnectionRouter.RawResponse res = finishExchange(https, method, bodyJson);
+                keepAlive = true;
+                return res;
+            } catch (ConnectionRouter.TransportException e) {
+                throw e;
+            } catch (IOException e) {
+                if (CertPinning.isPinFailure(e)) {
+                    throw new ConnectionRouter.TransportException(
+                            ConnectionRouter.TransportException.Kind.PIN_MISMATCH, false, "Certificate pin mismatch.");
+                }
+                throw new ConnectionRouter.TransportException(
+                        ConnectionRouter.TransportException.Kind.UNREACHABLE, dispatched, "LAN request failed.");
+            } finally {
+                if (http != null && !keepAlive) {
+                    http.disconnect();
+                }
+            }
+        }
+
+        @Override
+        public ConnectionRouter.RawResponse sendTailscale(
+                String tailscaleOrigin,
+                String method,
+                String path,
+                String token,
+                String bodyJson,
+                int connectTimeoutMs,
+                int readTimeoutMs) throws ConnectionRouter.TransportException {
+            InetAddress target = literalAddress(tailscaleOrigin);
+            Network vpn = findTailscaleVpn(target);
+            if (vpn == null) {
+                throw new ConnectionRouter.TransportException(
+                        ConnectionRouter.TransportException.Kind.NO_VPN, false,
+                        "Connect this phone to Tailscale before contacting your Mac.");
+            }
+            HttpURLConnection http = null;
+            boolean keepAlive = false;
+            boolean dispatched = false;
+            try {
+                URL url = new URL(tailscaleOrigin + path);
+                http = (HttpURLConnection) vpn.openConnection(url, Proxy.NO_PROXY);
+                configure(http, method, token, bodyJson, connectTimeoutMs, readTimeoutMs);
+                http.connect();
+                dispatched = true;
+                ConnectionRouter.RawResponse res = finishExchange(http, method, bodyJson);
+                keepAlive = true;
+                return res;
+            } catch (ConnectionRouter.TransportException e) {
+                throw e;
+            } catch (IOException e) {
+                throw new ConnectionRouter.TransportException(
+                        ConnectionRouter.TransportException.Kind.UNREACHABLE, dispatched, "Tailscale request failed.");
+            } finally {
+                if (http != null && !keepAlive) {
+                    http.disconnect();
+                }
+            }
+        }
+    }
+
+    private static void configure(
+            HttpURLConnection http,
+            String method,
+            String token,
+            String bodyJson,
+            int connectTimeoutMs,
+            int readTimeoutMs) throws IOException {
+        http.setInstanceFollowRedirects(false);
+        http.setUseCaches(false);
+        http.setConnectTimeout(connectTimeoutMs);
+        http.setReadTimeout(readTimeoutMs);
+        http.setRequestMethod(method);
+        http.setRequestProperty("Accept", "application/json");
+        if (token != null) http.setRequestProperty("Authorization", "Bearer " + token);
+        if (bodyJson != null) {
+            byte[] bytes = bodyJson.getBytes(StandardCharsets.UTF_8);
+            http.setRequestProperty("Content-Type", "application/json");
+            http.setDoOutput(true);
+            http.setFixedLengthStreamingMode(bytes.length);
+        } else if ("POST".equals(method)) {
+            http.setDoOutput(true);
+            http.setFixedLengthStreamingMode(0);
+        }
+    }
+
+    private static ConnectionRouter.RawResponse finishExchange(
+            HttpURLConnection http, String method, String bodyJson)
+            throws IOException, ConnectionRouter.TransportException {
+        if (bodyJson != null) {
+            byte[] bytes = bodyJson.getBytes(StandardCharsets.UTF_8);
+            try (OutputStream out = http.getOutputStream()) {
+                out.write(bytes);
+            }
+        } else if ("POST".equals(method)) {
+            http.getOutputStream().close();
+        }
+        int status = http.getResponseCode();
+        InputStream in = status >= 400 ? http.getErrorStream() : http.getInputStream();
+        Object parsed = parse(in);
+        String extractedToken = null;
+        if (parsed instanceof JSONObject obj) {
+            Object rawTok = obj.opt("token");
+            if (rawTok instanceof String s) extractedToken = s;
+        }
+        return new ConnectionRouter.RawResponse(status, parsed, extractedToken);
+    }
+
+    private Network findLanNetwork(InetAddress target) {
+        if (connectivity == null) return null;
+        Network fallback = null;
+        for (Network net : lanNetworks) {
+            if (!isQualifyingLanNetwork(net)) {
+                lanNetworks.remove(net);
+                continue;
+            }
+            if (target != null && hasDirectRouteTo(net, target)) return net;
+            if (fallback == null) fallback = net;
+        }
+        if (fallback != null) return fallback;
+
+        // Cold-start fallback before NetworkCallback delivers initial networks.
+        Network[] all = allNetworks();
+        for (Network net : all) {
+            if (!isQualifyingLanNetwork(net)) continue;
+            lanNetworks.add(net);
+            if (target != null && hasDirectRouteTo(net, target)) return net;
+            if (fallback == null) fallback = net;
+        }
+        return fallback;
+    }
+
+    private boolean isQualifyingLanNetwork(Network net) {
+        if (net == null || connectivity == null) return false;
+        NetworkCapabilities caps = connectivity.getNetworkCapabilities(net);
+        if (caps == null || caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return false;
+        return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                || caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET);
+    }
+
+    private boolean hasDirectRouteTo(Network net, InetAddress target) {
+        LinkProperties links = connectivity.getLinkProperties(net);
+        return links != null && links.getRoutes().stream().anyMatch(
+                route -> route.getDestination().getPrefixLength() > 0 && route.matches(target));
+    }
+
+    // A carrier may use the same 100.64.0.0/10 range. Bind Tailscale traffic to the VPN only.
+    private Network findTailscaleVpn(InetAddress mac) {
+        if (connectivity == null) return null;
+        Network active = connectivity.getActiveNetwork();
+        if (isQualifyingTailscaleVpn(active, mac)) return active;
+        for (Network net : allNetworks()) {
+            if (net != null && !net.equals(active) && isQualifyingTailscaleVpn(net, mac)) {
+                return net;
+            }
+        }
+        return null;
+    }
+
+    private boolean isQualifyingTailscaleVpn(Network network, InetAddress mac) {
+        if (network == null || connectivity == null) return false;
+        NetworkCapabilities caps = connectivity.getNetworkCapabilities(network);
+        LinkProperties links = connectivity.getLinkProperties(network);
+        return caps != null
+                && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+                && links != null
+                && links.getRoutes().stream().anyMatch(route -> route.matches(mac))
+                && links.getLinkAddresses().stream()
+                        .anyMatch(link -> Rules.tailnet(link.getAddress().getHostAddress()));
+    }
+
+    @SuppressWarnings("deprecation")
+    private Network[] allNetworks() {
+        Network[] nets = connectivity.getAllNetworks();
+        return nets == null ? new Network[0] : nets;
+    }
+
+    private static InetAddress literalAddress(String origin) throws ConnectionRouter.TransportException {
+        byte[] raw = Rules.literalAddressBytes(origin);
+        if (raw == null) {
+            throw new ConnectionRouter.TransportException(
+                    ConnectionRouter.TransportException.Kind.PROTOCOL, false, "Invalid Mac address.");
+        }
+        try {
+            return InetAddress.getByAddress(raw);
         } catch (IOException e) {
-            throw new Refused("Couldn't reach your Mac. Check that Tailscale is on and Grimoire is open on the Mac.");
+            throw new ConnectionRouter.TransportException(
+                    ConnectionRouter.TransportException.Kind.PROTOCOL, false, "Invalid Mac address.");
         }
     }
 
-    // A carrier may use the same address range. Bind the request to the VPN, even if it drops.
-    private HttpURLConnection connect(URL url) throws IOException, Refused {
-        Network network = connectivity.getActiveNetwork();
-        NetworkCapabilities caps = network == null ? null : connectivity.getNetworkCapabilities(network);
-        LinkProperties links = network == null ? null : connectivity.getLinkProperties(network);
-        InetAddress mac = InetAddress.getByName(url.getHost());
-        if (caps == null || !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) || links == null
-                || links.getRoutes().stream().noneMatch(route -> route.matches(mac))
-                || links.getLinkAddresses().stream().noneMatch(link -> Rules.tailnet(link.getAddress().getHostAddress()))) {
-            throw new Refused("Connect this phone to Tailscale before contacting your Mac.");
+    private static boolean drainUpTo(InputStream in, int maxBytes) throws IOException {
+        if (in == null) return true;
+        try (InputStream stream = in) {
+            byte[] buf = new byte[512];
+            int total = 0;
+            for (int n; (n = stream.read(buf)) != -1; ) {
+                total += n;
+                if (total > maxBytes) return false;
+            }
+            return true;
         }
-        return (HttpURLConnection) network.openConnection(url, Proxy.NO_PROXY);
-    }
-
-    private PairingStore.Pairing current() {
-        if (!loaded) {
-            pairing = store.load();
-            loaded = true;
-        }
-        return pairing;
-    }
-
-    private void drop() {
-        store.clear();
-        pairing = null;
-        loaded = true;
-        generation++;
     }
 
     /** The response as JSON, or JSONObject.NULL when it is empty or not JSON. */
-    private static Object parse(InputStream in) throws IOException, Refused {
+    private static Object parse(InputStream in) throws IOException, ConnectionRouter.TransportException {
         if (in == null) return JSONObject.NULL;
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         try (InputStream stream = in) {
             byte[] buffer = new byte[16 * 1024];
             for (int n; (n = stream.read(buffer)) != -1; ) {
                 bytes.write(buffer, 0, n);
-                if (bytes.size() > RESPONSE_LIMIT) throw new Refused("The Mac's answer was too large.");
+                if (bytes.size() > RESPONSE_LIMIT) {
+                    throw new ConnectionRouter.TransportException(
+                            ConnectionRouter.TransportException.Kind.PROTOCOL, true,
+                            "The Mac's answer was too large.");
+                }
             }
         }
         String text = bytes.toString("UTF-8").trim();

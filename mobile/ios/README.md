@@ -25,8 +25,11 @@ QR pairing, and push. Bundle id `dev.talix.grimoire.mobile`, scheme `Grimoire`.
 4. To run on an iPhone, copy `Config/Local.xcconfig.example` to `Config/Local.xcconfig` (git ignores
    it) and set `DEVELOPMENT_TEAM`.
 
-The iPhone needs the Tailscale app on the same tailnet as the Mac. Debug simulator builds can reach
-`http://127.0.0.1:47621`, for a mock server while testing in the simulator. Release builds can't.
+The iPhone can pair with a nearby Mac over encrypted LAN (without Tailscale), over Tailscale, or
+both. In `auto` mode the app prefers the local network, falls back to Tailscale when away, and
+switches back to LAN automatically when Wi-Fi returns or the Mac's local IP changes (via Bonjour).
+Debug simulator builds can also reach `http://127.0.0.1:47621` for a local Tailscale mock server.
+Release builds can't.
 
 ## Push notifications (opt in)
 
@@ -54,7 +57,8 @@ argument serialization, never string building.
 | Action | Fields | Result |
 |---|---|---|
 | `state` | | `{ paired, platform: "ios" }` |
-| `request` | `method` (GET or POST), `path` (`/api/...`), `body?` (object), `origin?` | `{ status, body }` |
+| `connection` | `mode?` (`"auto"`, `"lan"`, or `"tailscale"`) | `{ mode, route: "lan" \| "tailscale" \| null, hasLan, hasTailscale }`. Persists `mode` on the active pairing when supplied; never returns credentials. |
+| `request` | `method` (GET or POST), `path` (`/api/...`), `body?` (object), and for `POST /api/pair` only: `origin?` (Tailscale origin or `""`), `lan?` (`{ origins, pin }`), `mode?` | `{ status, body }` |
 | `forget` | | `null` |
 | `scan` | | The QR code's raw text |
 | `listen` | `continuous?` | One final transcript. Voice chat waits up to 12 seconds for speech, then finishes each utterance after a two-second pause. |
@@ -74,14 +78,33 @@ message and defines that function.
   sends. Messages from any other frame or origin are ignored.
 - `http`, `https`, `mailto`, `tel`, `sms`, and `slack` links open in other apps. Every other navigation
   and download is refused. Files come in through the page's own `<input type="file">`.
-- `origin` is allowed only for `POST /api/pair`. It must be `http://` plus a literal Tailscale address
-  (100.64.0.0/10 or fd7a:115c:a1e0::/48) and port 47621. A successful pairing binds that address, and
-  every later request checks the tunnel route before contacting the Mac.
+- `origin`, `lan`, and `mode` on `request` are allowed only for `POST /api/pair`.
+  - Tailscale `origin` must be `http://` plus a literal Tailscale address (`100.64.0.0/10` or
+    `fd7a:115c:a1e0::/48`) on port `47621` (or empty when pairing LAN-only), and every Tailscale
+    request checks the `utun` tunnel route before contacting the Mac.
+  - Local network `lan.origins` must strictly be `https://<RFC1918_IPv4>:47621`, and `lan.pin` must
+    be the lowercase 64-character hex SHA-256 of the paired Mac's DER leaf certificate. Every LAN
+    request enforces exact leaf certificate pinning during the TLS handshake before sending
+    credentials or pairing codes, with no system CA fallback, proxies, or redirects.
+  - When saved LAN IPs fail, the app resolves Bonjour `_grimoire._tcp.` for
+    `Grimoire-<first 16 lowercase hex of pin>` to private RFC 1918 IPv4 addresses only and verifies
+    the pinned certificate with unauthenticated `GET /api/health` before use.
+  - Routes are preflighted without credentials before `POST`; a `POST` is never retried after
+    dispatch. `GET` requests may fail over once across verified routes on transport failure.
 - The token is kept in the Keychain on this device only, sent as a bearer header, and removed from
-  the pairing reply before the page sees it. A fresh install starts unpaired.
+  the pairing reply before the page sees it. Legacy Tailscale-only Keychain entries remain valid. A
+  fresh install starts unpaired.
 - No cookies, cache, proxies, or redirects. A 3xx comes back to the page as its status.
 - A 401, or a successful `POST /api/unpair`, clears the local pairing. A reply that arrives after the
   pairing changed fails instead of acting, and replies meant for an earlier page load are dropped.
 - Dictation runs only on the device. It fails with a clear message when on-device recognition isn't
   available for the language, and stops when the app goes to the background or another app takes the
   microphone. The page never gets direct microphone or camera access.
+
+## Tests
+
+Run the native Swift connectivity, TLS pinning, and routing test harness from `mobile/ios/`:
+
+```sh
+./Tests/run_tests.sh
+```

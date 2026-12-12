@@ -5,6 +5,7 @@ import { DraftList } from "./Drafts";
 import { InboxList } from "./Inbox";
 import { applyChatEvent, backoff, draftAlert, inboxAlert, mergeHistory, pendingDrafts, replyAlert, titleText, type PhoneEvent } from "./logic";
 import Pair from "./Pair";
+import type { Mode, Routes } from "./pairing";
 import TodayPage from "./Today";
 import { device, native, onNotification } from "./native";
 import { Settings, TabBar, Toast, TopBar, type Connection, type Tab } from "./Shell";
@@ -36,6 +37,10 @@ export default function App() {
 const canNotify = () => "Notification" in window && window.isSecureContext;
 
 function Home(props: { onUnpaired: () => void }) {
+  const [routes, setRoutes] = createSignal<Routes>();
+  const refreshRoute = async (mode?: Mode) => {
+    if (native) setRoutes(await device<Routes>("connection", { mode }));
+  };
   const [mac, setMac] = createSignal("");
   // Older Macs have the same app version but only serve the original web companion routes.
   const [mobile, setMobile] = createSignal<boolean>();
@@ -88,8 +93,17 @@ function Home(props: { onUnpaired: () => void }) {
     seenDrafts = new Set([...(seenDrafts ?? []), ...list.map((d) => d.id)]);
     setDrafts(list);
   };
+  let rosterRequest = 0;
   const loadFamiliars = async () => {
+    const request = ++rosterRequest;
     const { familiars: list, busy: running } = await api.familiars();
+    if (request !== rosterRequest) return;
+    if (openId() && !list.some((f) => f.id === openId())) {
+      historyRequest++;
+      setOpenId(null);
+      setMessages([]);
+      setHistoryError("");
+    }
     setFamiliars(list);
     setBusy(running);
   };
@@ -121,7 +135,7 @@ function Home(props: { onUnpaired: () => void }) {
       loadFamiliars(),
       loadInbox(),
       loadDrafts(),
-      loadMessages(),
+      loadMessages().catch(() => {}), // History errors belong to the open chat, even if its linked Mac is offline.
     ]);
 
   // An event says a list changed; a failed reload tries again, then waits for the next good poll,
@@ -167,6 +181,10 @@ function Home(props: { onUnpaired: () => void }) {
     else if (event.kind === "inbox") void retrying(loadInbox);
     else if (event.kind === "drafts") void retrying(loadDrafts);
     else if (event.kind === "familiars") void retrying(loadFamiliars);
+    else if (event.kind === "linked") {
+      void retrying(loadFamiliars);
+      if (openId()?.startsWith("peer:")) void retrying(loadMessages);
+    }
   };
 
   onSettled(() => {
@@ -192,6 +210,7 @@ function Home(props: { onUnpaired: () => void }) {
         try {
           const batch = await api.events(seq, stop.signal);
           setConnection("online");
+          void refreshRoute().catch(() => {});
           failures = 0;
           for (const load of [...stale]) void retrying(load);
           if (seq === null || batch.reset || batch.epoch !== epoch) {
@@ -231,6 +250,19 @@ function Home(props: { onUnpaired: () => void }) {
     },
   );
 
+  const changeMode = async (mode: Mode) => {
+    await refreshRoute(mode);
+    setConnection("connecting");
+    try {
+      await api.hello();
+      await refreshRoute();
+      setConnection("online");
+    } catch (e) {
+      setConnection("offline");
+      throw e;
+    }
+  };
+
   const openChat = (id: string | null) => {
     setHistoryError("");
     setMessages([]);
@@ -260,7 +292,10 @@ function Home(props: { onUnpaired: () => void }) {
 
   return (
     <div class="phone">
-      <TopBar mac={mac()} connection={connection()} onSettings={() => setSettings(true)} />
+      <TopBar mac={mac()} routes={routes()} connection={connection()} onSettings={() => {
+        void refreshRoute().catch(() => {});
+        setSettings(true);
+      }} />
       <Show when={toast()}>
         {(t) => (
           <Toast
@@ -289,8 +324,8 @@ function Home(props: { onUnpaired: () => void }) {
             {(_key) => (
               <Conversation
                 familiar={open()!}
-                canStop={mobile() === true}
-                active={connection() === "online" && !settings()}
+                canStop={mobile() === true && !open()!.home}
+                active={connection() === "online" && !settings() && open()!.home?.online !== false}
                 historyError={historyError()}
                 retry={() => void loadMessages().catch(() => {})}
                 messages={messages()}
@@ -313,6 +348,8 @@ function Home(props: { onUnpaired: () => void }) {
       />
       <Show when={settings()}>
         <Settings
+          routes={routes()}
+          changeMode={changeMode}
           supported={mobile()}
           mac={mac()}
           notify={!native && canNotify() ? notify() : null}

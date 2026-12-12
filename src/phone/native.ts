@@ -2,7 +2,7 @@ import { createEffect, createMemo } from "solid-js";
 
 type Bridge = { postMessage: (message: string) => void };
 type NativeTab = "inbox" | "drafts" | "chat";
-type Action = "state" | "request" | "scan" | "listen" | "finish" | "cancel" | "speak" | "silence" | "awake" | "push" | "forget";
+type Action = "state" | "connection" | "request" | "scan" | "listen" | "finish" | "cancel" | "speak" | "silence" | "awake" | "push" | "forget";
 export type Registration = { platform: "ios" | "android"; token: string };
 
 declare global {

@@ -2,6 +2,10 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>Grimoire lets your paired phone reach this Mac directly on your local network.</string>
+  <key>NSBonjourServices</key>
+  <array><string>_grimoire._tcp</string></array>
   <key>NSMicrophoneUsageDescription</key>
   <string>Grimoire listens only while you dictate a message to an agent.</string>
   <key>NSSpeechRecognitionUsageDescription</key>

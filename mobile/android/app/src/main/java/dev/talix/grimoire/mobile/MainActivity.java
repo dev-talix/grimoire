@@ -102,7 +102,10 @@ public final class MainActivity extends ComponentActivity {
             }
             callback.onReceiveValue(picked);
         });
-        client = new MacClient(new PairingStore(getApplicationContext()), getSystemService(ConnectivityManager.class));
+        client = new MacClient(
+                getApplicationContext(),
+                new PairingStore(getApplicationContext()),
+                getSystemService(ConnectivityManager.class));
         listening = new Listening(this, permissions);
         speaking = new Speaking(this);
         scanning = new Scanning(this);
@@ -178,7 +181,8 @@ public final class MainActivity extends ComponentActivity {
                 if (bundled(url)) return false;
                 String scheme = url.getScheme() == null ? "" : url.getScheme().toLowerCase(Locale.ROOT);
                 if (request.isForMainFrame() && (scheme.equals("http") || scheme.equals("https") || scheme.equals("mailto")
-                        || "slack://open".equals(url.toString()))) {
+                        || "slack://open".equals(url.toString())
+                        || (request.hasGesture() && url.toString().matches("tel:[+][1-9][0-9]{6,14}")))) {
                     openOutside(url, scheme);
                 }
                 return true;
@@ -275,7 +279,8 @@ public final class MainActivity extends ComponentActivity {
     }
 
     private void openOutside(Uri url, String scheme) {
-        Intent intent = scheme.equals("mailto")
+        Intent intent = scheme.equals("tel") ? new Intent(Intent.ACTION_DIAL, url)
+                : scheme.equals("mailto")
                 ? new Intent(Intent.ACTION_SENDTO, url)
                 : new Intent(Intent.ACTION_VIEW, url).addCategory(Intent.CATEGORY_BROWSABLE);
         try {
@@ -310,6 +315,9 @@ public final class MainActivity extends ComponentActivity {
         switch (action) {
             case "state":
                 work.execute(() -> reply.ok("{\"paired\":" + client.paired() + ",\"platform\":\"android\"}"));
+                break;
+            case "connection":
+                connection(message, reply);
                 break;
             case "request":
                 request(message, reply);
@@ -378,13 +386,36 @@ public final class MainActivity extends ComponentActivity {
         }
     }
 
+    private void connection(JSONObject message, Reply reply) {
+        Object mode = message.opt("mode");
+        if (mode == JSONObject.NULL) mode = null;
+        if (mode != null && !(mode instanceof String)) {
+            reply.fail("mode must be a string.");
+            return;
+        }
+        String requestedMode = (String) mode;
+        work.execute(() -> {
+            try {
+                reply.ok(client.connection(requestedMode));
+            } catch (MacClient.Refused e) {
+                reply.fail(e.getMessage());
+            } catch (RuntimeException e) {
+                reply.fail("Couldn't read the connection status on this phone.");
+            }
+        });
+    }
+
     private void request(JSONObject message, Reply reply) {
         String method = text(message, "method");
         String path = text(message, "path");
         Object body = message.opt("body");
         Object origin = message.opt("origin");
+        Object lan = message.opt("lan");
+        Object mode = message.opt("mode");
         if (body == JSONObject.NULL) body = null;
         if (origin == JSONObject.NULL) origin = null;
+        if (lan == JSONObject.NULL) lan = null;
+        if (mode == JSONObject.NULL) mode = null;
         if (method == null || path == null) {
             reply.fail("request needs a method and a path.");
             return;
@@ -397,11 +428,21 @@ public final class MainActivity extends ComponentActivity {
             reply.fail("origin must be a string.");
             return;
         }
+        if (lan != null && !(lan instanceof JSONObject)) {
+            reply.fail("lan must be an object.");
+            return;
+        }
+        if (mode != null && !(mode instanceof String)) {
+            reply.fail("mode must be a string.");
+            return;
+        }
         JSONObject json = (JSONObject) body;
         String from = (String) origin;
+        JSONObject lanJson = (JSONObject) lan;
+        String requestedMode = (String) mode;
         work.execute(() -> {
             try {
-                reply.ok(client.request(method, path, json, from));
+                reply.ok(client.request(method, path, json, from, lanJson, requestedMode));
             } catch (MacClient.Refused e) {
                 reply.fail(e.getMessage());
             } catch (RuntimeException e) {
@@ -475,12 +516,14 @@ public final class MainActivity extends ComponentActivity {
     protected void onStart() {
         super.onStart();
         PushService.inForeground = true;
+        if (client != null) client.onForeground();
         if (web != null) web.onResume();
     }
 
     @Override
     protected void onStop() {
         PushService.inForeground = false;
+        if (client != null) client.onBackground();
         // A microphone permission prompt pauses the activity while the page is still visible.
         if (web != null) {
             web.setKeepScreenOn(false);
@@ -496,6 +539,7 @@ public final class MainActivity extends ComponentActivity {
         destroyed = true;
         listening.cancel(getString(R.string.listen_background));
         speaking.shutdown();
+        if (client != null) client.close();
         work.shutdownNow();
         if (files != null) files.onReceiveValue(null);
         files = null;

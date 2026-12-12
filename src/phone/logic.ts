@@ -7,7 +7,7 @@ export type PhoneEvent =
   | { kind: "delta"; payload: { agentId: string; messageId: number; chunk: string } }
   | { kind: "status"; payload: { agentId: string; busy: boolean } }
   | { kind: "chat"; payload: { agentId: string } }
-  | { kind: "inbox" | "drafts" | "familiars" | "today"; payload?: unknown };
+  | { kind: "inbox" | "drafts" | "familiars" | "today" | "linked"; payload?: unknown };
 
 /**
  * One familiar's chat after an event. A message event adds or replaces a message by id; a delta
@@ -178,4 +178,12 @@ export async function encodeFile(file: File) {
   let binary = "";
   for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
   return { name: file.name, data: btoa(binary) };
+}
+
+// Offer a dialer only for a complete, unambiguous international number. Never accept dial codes.
+export function callNumber(text: string): string | null {
+  const line = text.split("\n").find((row) => /^(?:call|phone|tel)\s*:/i.test(row.trim()));
+  if (!line) return null;
+  const number = line.slice(line.indexOf(":") + 1).trim().replace(/[ ()-]/g, "");
+  return /^\+[1-9]\d{6,14}$/.test(number) ? number : null;
 }

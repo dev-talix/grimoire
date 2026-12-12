@@ -2,6 +2,7 @@ import type { Draft, DraftEdits, InboxItem, Attachment, Message as DesktopMessag
 import type { Avatar } from "../avatar";
 import { device, native, type Registration } from "./native";
 import type { Brief } from "../daily";
+import type { Lan, Mode } from "./pairing";
 import type { PhoneEvent } from "./logic";
 
 export type { Draft, InboxItem };
@@ -17,6 +18,7 @@ export interface Familiar {
   name: string;
   provider: string;
   acceptsFiles?: boolean;
+  home?: { name: string; online: boolean };
   recent?: Pick<Message, "role" | "text" | "status" | "createdAt">;
   model: string | null;
   avatar: Avatar;
@@ -64,10 +66,10 @@ export const endSession = () => {
   if (!native) clearToken();
 };
 
-async function call<T>(method: "GET" | "POST", path: string, body?: unknown, signal?: AbortSignal, origin?: string): Promise<T> {
+async function call<T>(method: "GET" | "POST", path: string, body?: unknown, signal?: AbortSignal, pairing?: { origin?: string; lan?: Lan; mode?: Mode }): Promise<T> {
   const current = session;
   const res = native
-    ? await device<{ status: number; body: unknown }>("request", { method, path, body, origin })
+    ? await device<{ status: number; body: unknown }>("request", { method, path, body, ...pairing })
     : await browserRequest(method, path, body, signal);
   if (current !== session || signal?.aborted) throw new Unauthorized("This session ended.");
   if (res.status === 401 && path !== "/api/pair") {
@@ -86,8 +88,8 @@ async function call<T>(method: "GET" | "POST", path: string, body?: unknown, sig
 const id = encodeURIComponent;
 
 export const api = {
-  pair: async (code: string, name: string, origin?: string) => {
-    const paired = await call<{ token?: string; deviceId: string; mac: string }>("POST", "/api/pair", { code, name }, undefined, origin);
+  pair: async (code: string, name: string, origin?: string, lan?: Lan, mode?: Mode) => {
+    const paired = await call<{ token?: string; deviceId: string; mac: string }>("POST", "/api/pair", { code, name }, undefined, { origin, lan, mode });
     if (!native && paired.token) saveToken(paired.token);
   },
   today: () => call<Today>("GET", "/api/today"),

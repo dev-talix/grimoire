@@ -12,6 +12,9 @@
     "dialog:allow-save",
     "dialog:allow-open",
     "core:window:allow-start-dragging",
-    "opener:allow-open-url"
+    {
+      "identifier": "opener:allow-open-url",
+      "allow": [{ "url": "https://github.com/dev-talix/grimoire/releases/*" }]
+    }
   ]
 }

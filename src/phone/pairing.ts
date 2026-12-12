@@ -1,8 +1,22 @@
 const port = "47621";
 
-// Only an address and a single-use code travel in a QR image. Never a paired phone's token.
-export function pairingText(origin: string, code: string) {
-  return JSON.stringify({ origin, code });
+export type Lan = { origins: string[]; pin: string };
+export type Pairing = { origin: string; code: string; lan?: Lan };
+export type Mode = "auto" | "lan" | "tailscale";
+export type Routes = { mode: Mode; route: Exclude<Mode, "auto"> | null; hasLan: boolean; hasTailscale: boolean };
+
+export function pairingText(origin: string, code: string, lan?: Lan | null) {
+  return JSON.stringify({ origin, code, lan: lan ?? undefined });
+}
+
+function privateOrigin(value: unknown) {
+  if (typeof value !== "string") return false;
+  const host = /^https:\/\/([0-9.]+):47621$/.exec(value)?.[1];
+  if (!host) return false;
+  const parts = host.split(".");
+  const [a, b] = parts.map(Number);
+  return parts.length === 4 && parts.every((p) => String(Number(p)) === p && Number(p) <= 255)
+    && (a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168));
 }
 
 export function macAddress(value: string, debug = false): string {
@@ -23,11 +37,16 @@ export function macAddress(value: string, debug = false): string {
   throw new Error("Enter the Tailscale address shown in Settings under Phone on your Mac.");
 }
 
-export function parsePairing(value: string) {
+export function parsePairing(value: string): Pairing {
   try {
-    const { origin, code } = JSON.parse(value);
+    if (value.length > 1024) throw new Error();
+    const { origin, code, lan } = JSON.parse(value);
     if (typeof origin === "string" && typeof code === "string" && /^[A-HJ-NP-Z2-9]{8}$/.test(code)) {
-      return { origin: macAddress(origin), code };
+      if (lan === undefined) return { origin: macAddress(origin), code };
+      if (typeof lan.pin === "string" && /^[a-f0-9]{64}$/.test(lan.pin)
+        && Array.isArray(lan.origins) && lan.origins.length >= 1 && lan.origins.length <= 8 && lan.origins.every(privateOrigin)) {
+        return { origin: origin ? macAddress(origin) : "", code, lan: { pin: lan.pin, origins: lan.origins } };
+      }
     }
   } catch { /* A QR code may belong to another app. */ }
   throw new Error("Scan the pairing code in Grimoire on your Mac.");

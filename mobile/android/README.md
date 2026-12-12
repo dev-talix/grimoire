@@ -1,8 +1,10 @@
 # Grimoire for Android
 
-Grimoire bundles the phone page and talks to your Mac over Tailscale. It supports QR pairing,
-on-device speech and optional notifications. The Android package is `dev.talix.grimoire.mobile`.
-It targets SDK 36 and runs on SDK 26 and newer.
+Grimoire bundles the phone page and talks to your Mac over pinned local-network HTTPS and/or
+Tailscale. It supports nearby QR pairing without Tailscale, automatic LAN-first routing with
+Tailscale fallback and switch-back, Android NSD discovery, on-device speech, and optional
+notifications. The Android package is `dev.talix.grimoire.mobile`. It targets SDK 36 and runs on
+SDK 26 and newer.
 
 ## Build
 
@@ -61,7 +63,8 @@ page that has since reloaded are dropped.
 | Action | Fields | Result |
 |---|---|---|
 | `state` | | `{ paired, platform: "android" }` |
-| `request` | `method`, `path`, `body?`, `origin?` | `{ status, body }` |
+| `connection` | `mode?` (`"auto" \| "lan" \| "tailscale"`) | `{ mode, route: "lan" \| "tailscale" \| null, hasLan, hasTailscale }` (persists `mode` when provided; no credentials) |
+| `request` | `method`, `path`, `body?`, `origin?`, `lan?`, `mode?` | `{ status, body }` |
 | `forget` | | `null`. Clears the pairing on this phone only. |
 | `scan` | | The QR code's raw text |
 | `listen` | | The final transcript, once |
@@ -82,11 +85,24 @@ with an origin allowlist. There is no `addJavascriptInterface`.
 
 - `method` is `GET` or `POST`. `path` starts with `/api/`, uses URL characters only, and has no
   empty, `.`, or `..` segments. `body`, when present, is a JSON object, and a GET can't have one.
-- `origin` is allowed only for `POST /api/pair`. It must be `http://` plus a literal Tailscale
-  address and port 47621. Use IPv4 in `100.64.0.0/10`, or IPv6 in `fd7a:115c:a1e0::/48` in brackets.
-  Names are refused, so nothing is looked up in DNS.
+- `origin`, `lan`, and `mode` are allowed only for `POST /api/pair`:
+  - `origin` is `http://` plus a literal Tailscale address on port 47621 (`100.64.0.0/10` or
+    `[fd7a:115c:a1e0::/48]`), or `""` when pairing without Tailscale.
+  - `lan`, when present, is `{ origins, pin }`. Each origin must be strict
+    `https://<RFC1918_IPv4>:47621`, and `pin` must be the 64-character lowercase hex SHA-256 of the
+    Mac's DER leaf certificate.
+  - `mode`, when present, is `"auto"` (default), `"lan"`, or `"tailscale"`.
+- On LAN, every HTTPS connection verifies the exact leaf certificate pin during the TLS handshake
+  before any pairing code or bearer token is sent, with no system CA fallback. Connections are bound
+  to a non-VPN Wi-Fi or Ethernet network.
+- Unauthenticated pinned `GET /api/health` preflights LAN reachability without sending secrets.
+  `GET` requests can fail over between LAN and Tailscale in `auto` mode; `POST` requests preflight
+  before dispatch and are never replayed after dispatch.
+- Android NSD browses `_grimoire._tcp.` for `Grimoire-<first 16 lowercase hex of pin>` while
+  foregrounded on Wi-Fi, resolving only private IPv4 addresses on port 47621. Discovered IPs are
+  persisted only after pinned TLS succeeds.
 - A successful pairing answer `{ token, deviceId, mac }` comes back to the page without `token`. The
-  app binds that origin and token together, and later requests go only to that origin.
+  app binds the saved routes, certificate pin, mode, and token together.
 - Requests skip any proxy, don't follow redirects, and send or keep no cookies.
 - `body` in the result is the parsed JSON answer, or `null` when the answer is empty or not JSON. A
   top-level `token` field is always removed.
@@ -94,11 +110,14 @@ with an origin allowlist. There is no `addJavascriptInterface`.
   to a request that started before the pairing changed fails instead of returning, so an old Mac's
   answer or 401 can't touch a newer pairing.
 
-The origin and token are sealed with AES-256-GCM under a Keystore key that never leaves the phone,
-and stored in the app's private preferences. Backups and device transfer exclude them.
+The pairing record (Tailscale origin, LAN origins, certificate pin, mode, and token) is sealed with
+AES-256-GCM under a Keystore key that never leaves the phone, and stored in the app's private
+preferences (`pairing.v2`, with transparent read fallback for legacy `pairing.v1` Tailscale stores).
+Backups and device transfer exclude them.
 
-The Mac serves HTTP inside the encrypted Tailscale tunnel. `MacClient` requires an active VPN
-with a Tailscale address and a route to the Mac. It binds the connection to that network.
+Over Tailscale, the Mac serves HTTP inside the encrypted WireGuard tunnel. `MacClient` requires an
+active VPN with a Tailscale address and a route to the Mac, and binds Tailscale connections to that
+VPN network.
 
 ## Speech, scanning, files
 
@@ -112,5 +131,7 @@ with a Tailscale address and a route to the Mac. It binds the connection to that
 
 ## Tests
 
-`app/src/test` covers the address, path, token, tab, and id checks, string quoting for
-`evaluateJavascript`, and text splitting for speech.
+`app/src/test` covers address/pin/NSD/mode validation (`RulesTest`), v1/v2 pairing codecs
+(`PairingRecordTest`), in-memory TLS handshake pinning and wrong-pin rejection (`CertPinningTest`),
+and routing, failover, cooldown, switch-back, modes, NSD recovery, and non-replay POST invariants
+(`ConnectionRouterTest`).

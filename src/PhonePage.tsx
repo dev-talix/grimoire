@@ -3,12 +3,12 @@ import { api, errorText, onEvent, onMountAsync, relativeTime, type CompanionStat
 import { countdown } from "./linked";
 import { Page, Toggle } from "./ui";
 import { BackgroundSection } from "./BackgroundSettings";
-import { pairingText } from "./phone/pairing";
+import { pairingText, type Lan } from "./phone/pairing";
 import qrcode from "qrcode-generator";
 
-function pairingQR(origin: string, code: string) {
+function pairingQR(origin: string, code: string, lan?: Lan | null) {
   const qr = qrcode(0, "M");
-  qr.addData(pairingText(origin, code));
+  qr.addData(pairingText(origin, code, lan));
   qr.make();
   return qr.createDataURL(5);
 }
@@ -19,7 +19,9 @@ export default function PhonePage() {
   const [loadError, setLoadError] = createSignal("");
   const load = async () => {
     try {
-      setStatus(await api.companionStatus());
+      const next = await api.companionStatus();
+      setStatus(next);
+      if (!next.pairingLive) setPairing(null);
       setLoadError("");
     } catch (e) {
       setLoadError(errorText(e));
@@ -45,7 +47,7 @@ export default function PhonePage() {
     setStarting(true);
     setPairingError("");
     try {
-      setPairing(await api.companionStartPairing());
+      setPairing(await api.companionStartPairing(local()));
       setNow(Date.now());
       void load();
     } catch (e) {
@@ -54,15 +56,29 @@ export default function PhonePage() {
       setStarting(false);
     }
   };
-  // The address to open: the server's once it listens, or what the pairing call saw.
-  const url = () => status()?.urls[0] ?? pairing()?.urls[0];
+  const local = () => status()?.localEnabled ?? false;
+  const url = () => status()?.urls[0] ?? "";
+  const lan = () => status()?.lan;
+  const setLocal = async (enabled: boolean) => {
+    setStarting(true);
+    setPairingError("");
+    try {
+      await api.companionSetLocal(enabled);
+      await load();
+    } catch (e) {
+      setPairingError(errorText(e));
+    } finally {
+      setStarting(false);
+    }
+  };
 
   const [sharing, setSharing] = createSignal(false);
-  const shareBrief = async (phone: PairedPhone, enabled: boolean) => {
+  const share = async (phone: PairedPhone, kind: "brief" | "linked", enabled: boolean) => {
     setSharing(true);
     setRemoveError("");
     try {
-      await api.companionShareBrief(phone.id, enabled);
+      if (kind === "linked") await api.companionLinkedChat(phone.id, enabled);
+      else await api.companionShareBrief(phone.id, enabled);
       await load();
     } catch (e) {
       setRemoveError(errorText(e));
@@ -99,6 +115,13 @@ export default function PhonePage() {
         <div class="list">
           <div class="list-row settings-row">
             <div class="list-main">
+              <div class="list-title">Local network</div>
+              <p class="settings-detail">Connect directly over Wi-Fi or Ethernet. While pairing or paired, this Mac advertises a stable device ID on each private network it joins.</p>
+            </div>
+            <Toggle label="Allow local network connections" checked={local()} disabled={!status() || starting()} onChange={(on) => void setLocal(on)} />
+          </div>
+          <div class="list-row settings-row">
+            <div class="list-main">
               <div class="list-title">Pairing code</div>
               <Show
                 when={pairing() && left()}
@@ -106,7 +129,8 @@ export default function PhonePage() {
                   <p class="settings-detail">
                     {pairing()
                       ? "That code expired. Show a new one to pair a phone."
-                      : "Pair a phone to chat, attach files, stop turns, review drafts and answer requests."}
+                      : local() ? "Pair once to use your local network here and Tailscale when you're away."
+                      : "Use Tailscale on both devices. Turn on Local network to pair without it."}
                   </p>
                 }
               >
@@ -116,19 +140,25 @@ export default function PhonePage() {
                 <p class="settings-detail" role="timer">
                   Expires in {left()}
                 </p>
-                <Show when={url()} fallback={<p class="settings-detail">Waiting for Tailscale on this Mac…</p>}>
-                  <img class="pairing-qr" src={pairingQR(url()!, pairing()!.code)} alt="Scan this code with Grimoire on your phone" />
-                  <p class="settings-detail">
-                    Scan with the Grimoire app, or open <code>{url()}</code> on your phone and enter the code.
-                  </p>
+                <Show when={url() || lan()}>
+                  <img class="pairing-qr" src={pairingQR(url(), pairing()!.code, lan())} alt="Scan this code with Grimoire on your phone" />
+                  <p class="settings-detail">In Grimoire on your phone, tap Scan QR code, then Pair.</p>
+                  <Show when={url()}><p class="settings-detail">Manual pairing on Tailscale uses <code>{url()}</code>.</p></Show>
                 </Show>
               </Show>
             </div>
-            <button type="button" class="ghost small" disabled={starting()} onClick={() => void showCode()}>
+            <button type="button" class="primary small" disabled={!status() || starting()} onClick={() => void showCode()}>
               {pairing() && left() ? "New code" : "Show a pairing code"}
             </button>
           </div>
         </div>
+        <Show when={status()?.listening}>
+          <p class="hint settings-footnote" role="status">
+            {lan() && url() ? "Local network and Tailscale are ready."
+              : lan() ? "Local network only. Connect Tailscale on this Mac before pairing for access away from home."
+              : local() && !status()?.error ? "Tailscale only. Join a private Wi-Fi or Ethernet network to enable local pairing." : "Tailscale only."}
+          </p>
+        </Show>
         <Show when={pairingError() || status()?.error || loadError()}>
           {(error) => (
             <p class="error-box settings-error" role="alert">
@@ -138,7 +168,7 @@ export default function PhonePage() {
         </Show>
 
         <h2 class="section-title">Paired phones</h2>
-        <p class="hint settings-footnote">Turn on sharing for a phone to let it read today's brief, including selected email and Slack details.</p>
+        <p class="hint settings-footnote">Briefs can include email and Slack details. Linked chat lets this phone read and send text to familiar chats on linked Macs. Approvals stay on the Mac that runs the familiar.</p>
         <div class="list">
           <For
             each={status()?.phones ?? []}
@@ -149,14 +179,19 @@ export default function PhonePage() {
             }
           >
             {(phone) => (
-              <div class="list-row settings-row">
+              <div class="list-row settings-row phone-access">
                 <div class="list-main">
                   <div class="list-title">{phone.name}</div>
                   <div class="list-sub">{phone.lastSeen ? `Last seen ${relativeTime(phone.lastSeen, now())}` : "Not seen yet"}</div>
                 </div>
-                <span class="list-sub">Share brief</span>
-                <Toggle label={`Share today's brief with ${phone.name}`} checked={phone.shareBrief} disabled={sharing()}
-                  onChange={(enabled) => void shareBrief(phone, enabled)} />
+                <div class="phone-grant"><span class="list-sub">Share brief</span>
+                  <Toggle label={`Share today's brief with ${phone.name}`} checked={phone.shareBrief} disabled={sharing()}
+                    onChange={(enabled) => void share(phone, "brief", enabled)} />
+                </div>
+                <div class="phone-grant"><span class="list-sub">Linked chat</span>
+                  <Toggle label={`Share linked chats with ${phone.name}`} checked={phone.linkedChat} disabled={sharing()}
+                    onChange={(enabled) => void share(phone, "linked", enabled)} />
+                </div>
                 <button type="button" class="ghost small danger" onClick={() => void remove(phone)}>
                   {confirming() === phone.id ? "Click again to remove" : "Remove"}
                 </button>
@@ -170,8 +205,7 @@ export default function PhonePage() {
           </p>
         </Show>
         <p class="hint settings-footnote">
-          Your phone needs Tailscale, signed in to the same tailnet as this Mac. Grimoire only listens for phones while one is paired or a code is
-          showing. From a phone you can allow an approval once or deny it. Always allow stays on this Mac.
+          Grimoire listens while a code is active or a phone is paired. Keep this Mac awake and Grimoire running to stay connected.
         </p>
         <BackgroundSection />
       </div>

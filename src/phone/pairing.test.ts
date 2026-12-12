@@ -17,3 +17,25 @@ test("rejects unrelated QR codes, redirects, invalid addresses and non-tailnet t
   expect(() => parsePairing("https://example.com")).toThrow();
   expect(() => parsePairing(pairingText("100.64.1.2", "ABCDEFG0"))).toThrow();
 });
+
+const pin = "0123456789abcdef".repeat(4);
+const code = "ABCDEFG2";
+test("one scanned identity supports nearby pairing with or without a Tailscale address", () => {
+  const lan = { origins: ["https://192.168.10.21:47621", "https://10.0.0.3:47621", "https://172.31.1.5:47621"], pin };
+  for (const origin of ["", "http://100.64.0.1:47621"]) {
+    expect(parsePairing(pairingText(origin, code, lan))).toEqual({ origin, code, lan });
+  }
+});
+
+test("rejects malformed LAN routes even with a valid fallback", () => {
+  const valid = "https://10.0.0.3:47621";
+  const invalid = ["http://10.0.0.3:47621", "https://10.0.0.3:443", "https://10.1:47621", valid + "/", valid + "@example.net",
+    ...["1.2.3.4", "127.0.0.1", "172.32.1.1", "172.15.1.1", "10.0.00.1", "10.0.0.256", "169.254.0.1", "100.64.1.1"].map(ip => "https://" + ip + ":47621")];
+  for (const origins of [[], Array(9).fill(valid), ...invalid.map(ip => [valid, ip])]) {
+    expect(() => parsePairing(pairingText("100.65.1.1", code, { origins, pin }))).toThrow();
+  }
+  for (const bad of ["", "g".repeat(64), pin.slice(1)]) {
+    expect(() => parsePairing(pairingText("", code, { origins: [valid], pin: bad }))).toThrow();
+  }
+  expect(() => parsePairing(pairingText("", code))).toThrow();
+});
