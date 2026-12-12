@@ -216,11 +216,16 @@ fn trusted_host(host: Option<&str>) -> bool {
 
 /// A familiar as the phone lists it: no workspace, access, or session.
 fn familiar_value(agent: &crate::db::Agent) -> Value {
+    let model = if agent.provider == crate::db::Provider::Acp {
+        agent.model.as_deref().and_then(|id| id.split_once('#').map(|(name, _)| name))
+    } else {
+        agent.active_model.as_deref().or(agent.model.as_deref())
+    };
     json!({
         "id": agent.id,
         "name": agent.name,
         "provider": agent.provider,
-        "model": agent.active_model.as_ref().or(agent.model.as_ref()),
+        "model": model,
         "acceptsFiles": !agent.provider.text_only() && agent.host.is_none(),
         "avatar": agent.avatar,
     })

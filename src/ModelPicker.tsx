@@ -1,7 +1,7 @@
-import { For, onSettled, Show } from "solid-js";
-import { createFetch, isTextOnly, PROVIDER_NAMES, type Agent, type ModelOption } from "./api";
+import { createSignal, For, onSettled, Show } from "solid-js";
+import { createFetch, isCloud, isTextOnly, PROVIDER_NAMES, type Agent, type ModelOption } from "./api";
 import { CheckIcon } from "./icons";
-import { effortName, modelCatalog, modelName } from "./models";
+import { effortName, modelCatalog, modelListHint, modelName } from "./models";
 
 export default function ModelPicker(props: {
   agent: Agent;
@@ -9,11 +9,13 @@ export default function ModelPicker(props: {
   onClose: () => void;
 }) {
   const local = () => isTextOnly(props.agent.provider);
-  const copilot = () => props.agent.provider === "copilot";
+  const cloud = () => isCloud(props.agent.provider);
+  const [query, setQuery] = createSignal("");
   const catalog = createFetch(() => props.agent.provider, modelCatalog);
   let panel!: HTMLDivElement;
 
   const models = () => catalog() ?? [];
+  const shown = () => models().filter((m) => `${m.name} ${m.id}`.toLowerCase().includes(query().trim().toLowerCase()));
   const selected = () => props.agent.model ?? "";
   const effort = () => props.agent.effort ?? "";
   const current = (): ModelOption | undefined =>
@@ -45,7 +47,7 @@ export default function ModelPicker(props: {
     // Defer so the click that opened the picker does not close it.
     const listenTimer = setTimeout(() => document.addEventListener("pointerdown", onPointer));
     document.addEventListener("keydown", onKey, true);
-    panel.querySelector<HTMLButtonElement>("[aria-checked='true']")?.focus();
+    panel.querySelector<HTMLElement>("input, [aria-checked='true']")?.focus();
     return () => {
       clearTimeout(listenTimer);
       document.removeEventListener("pointerdown", onPointer);
@@ -76,14 +78,16 @@ export default function ModelPicker(props: {
   return (
     <div class="picker" ref={panel} role="menu" aria-label={`${PROVIDER_NAMES[props.agent.provider]} model`}>
       <div class="picker-section">{PROVIDER_NAMES[props.agent.provider]} model</div>
+      <Show when={cloud()}>
+        <input type="search" class="connector-search" aria-label="Search models" placeholder="Search models" value={query()} onInput={(e) => setQuery(e.currentTarget.value)} />
+      </Show>
       <div class="picker-list">
         <Show when={!local()}><Row id="" name="Default" note={defaultNote()} /></Show>
-        <Show when={catalog() !== undefined} fallback={<div class="picker-status">Loading models…</div>}>
-          <Show when={catalog() !== null} fallback={<div class="picker-status">{copilot() ? "Sign in to GitHub Copilot in Models & plans, then reopen this menu." : local() ? `Start ${PROVIDER_NAMES[props.agent.provider]} and reopen this menu.` : "Could not load the model list. Default still works."}</div>}>
-            <Show when={local() && !models().length}><div class="picker-status">{copilot() ? "OpenCode lists no GitHub Copilot models." : "Download a chat model and reopen this menu."}</div></Show>
-            <For each={models()}>{(model) => <Row id={model.id} name={model.name} note={model.description} />}</For>
-          </Show>
+        <Show when={modelListHint(props.agent.provider, catalog(), "reopen this menu")}>
+          {(hint) => <div class="picker-status">{hint()}</div>}
         </Show>
+        <Show when={models().length && !shown().length}><div class="picker-status">No matching models.</div></Show>
+        <For each={shown()}>{(model) => <Row id={model.id} name={model.name} note={model.description} />}</For>
       </div>
       <Show when={!local()}>
         <div class="picker-section">Effort</div>

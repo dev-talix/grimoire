@@ -109,7 +109,7 @@ fn unique_name(taken: &mut HashSet<String>, name: &str) -> String {
     candidate
 }
 
-fn decode_name(raw: &str) -> String {
+pub(crate) fn decode_name(raw: &str) -> String {
     let bytes = raw.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;

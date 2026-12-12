@@ -12,6 +12,46 @@ pub enum Provider {
     Ollama,
     LmStudio,
     Copilot,
+    Acp,
+    #[serde(untagged)]
+    Cloud(Cloud),
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Cloud {
+    OpenCode,
+    Google,
+    Xai,
+    DeepSeek,
+    OpenRouter,
+    Mistral,
+    Groq,
+    MoonshotAi,
+    Zai,
+    MiniMax,
+}
+
+impl Cloud {
+    pub const ALL: [Self; 10] = [
+        Self::OpenCode, Self::Google, Self::Xai, Self::DeepSeek, Self::OpenRouter,
+        Self::Mistral, Self::Groq, Self::MoonshotAi, Self::Zai, Self::MiniMax,
+    ];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::OpenCode => "opencode",
+            Self::Google => "google",
+            Self::Xai => "xai",
+            Self::DeepSeek => "deepseek",
+            Self::OpenRouter => "openrouter",
+            Self::Mistral => "mistral",
+            Self::Groq => "groq",
+            Self::MoonshotAi => "moonshotai",
+            Self::Zai => "zai",
+            Self::MiniMax => "minimax",
+        }
+    }
 }
 
 impl Provider {
@@ -19,9 +59,9 @@ impl Provider {
         matches!(self, Self::Ollama | Self::LmStudio)
     }
 
-    /// Chat through Grimoire's own text runner: no tools, files, or other Macs.
+    /// No Grimoire tools, attachments or remote hosts. ACP processes have their own OS access.
     pub fn text_only(&self) -> bool {
-        matches!(self, Self::Ollama | Self::LmStudio | Self::Copilot)
+        matches!(self, Self::Ollama | Self::LmStudio | Self::Copilot | Self::Acp | Self::Cloud(_))
     }
 
     fn as_str(&self) -> &'static str {
@@ -31,22 +71,15 @@ impl Provider {
             Provider::Ollama => "ollama",
             Provider::LmStudio => "lmstudio",
             Provider::Copilot => "copilot",
+            Provider::Acp => "acp",
+            Provider::Cloud(service) => service.id(),
         }
     }
 
     fn parse(value: &str) -> rusqlite::Result<Self> {
-        match value {
-            "codex" => Ok(Provider::Codex),
-            "claude" => Ok(Provider::Claude),
-            "ollama" => Ok(Provider::Ollama),
-            "lmstudio" => Ok(Provider::LmStudio),
-            "copilot" => Ok(Provider::Copilot),
-            other => Err(rusqlite::Error::InvalidColumnType(
-                0,
-                format!("unknown provider {other}"),
-                rusqlite::types::Type::Text,
-            )),
-        }
+        serde_json::from_value(serde_json::Value::String(value.into())).map_err(|_| {
+            rusqlite::Error::InvalidColumnType(0, format!("unknown provider {value}"), rusqlite::types::Type::Text)
+        })
     }
 }
 
@@ -183,6 +216,19 @@ pub enum Schedule {
     },
     /// Runs when new mail reaches the Mail app's inbox.
     Email,
+    /// Runs when new unread mail reaches a label in the connected Gmail, the inbox when `label` is
+    /// empty, from a sender containing `from` when it's set. See `mailbox`.
+    GmailUnread {
+        #[serde(default)]
+        label: String,
+        #[serde(default)]
+        from: String,
+    },
+    /// Runs when someone mentions the person in the connected Slack, in `channel` when it's set.
+    SlackMention {
+        #[serde(default)]
+        channel: String,
+    },
 }
 
 impl Schedule {
@@ -600,6 +646,7 @@ impl Db {
             "UPDATE messages SET status = 'interrupted' WHERE status = 'streaming'",
             [],
         )?;
+        crate::jobs::ensure(&conn)?;
         Ok(Db {
             conn: Mutex::new(conn),
         })
@@ -686,7 +733,12 @@ impl Db {
     }
 
     pub fn delete_agent(&self, id: &str) -> Result<(), String> {
-        self.with(|c| c.execute("DELETE FROM agents WHERE id = ?1", params![id]).map(|_| ()))
+        self.with(|c| {
+            let tx = c.unchecked_transaction()?;
+            tx.execute("DELETE FROM settings WHERE key = ?1", [crate::mailbox::tools_key(id)])?;
+            tx.execute("DELETE FROM agents WHERE id = ?1", params![id])?;
+            tx.commit()
+        })
     }
 
     /// Saves the session on the familiar and on its current chat, so reopening the chat resumes it.
@@ -1016,7 +1068,9 @@ mod tests {
 
     #[test]
     fn text_only_providers_use_the_same_name_in_backups_and_storage() {
-        for provider in [Provider::Ollama, Provider::LmStudio, Provider::Copilot] {
+        for provider in [Provider::Ollama, Provider::LmStudio, Provider::Copilot, Provider::Acp].into_iter().chain(Cloud::ALL.map(Provider::Cloud)) {
+            assert!(provider.text_only());
+            assert_eq!(serde_json::from_value::<Provider>(serde_json::to_value(&provider).unwrap()).unwrap(), provider);
             let name = provider.as_str();
             assert_eq!(serde_json::to_value(&provider).unwrap(), name);
             assert_eq!(Provider::parse(name).unwrap(), provider);

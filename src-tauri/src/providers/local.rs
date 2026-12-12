@@ -1,4 +1,4 @@
-//! Text-only chat: a model served on this Mac, or GitHub Copilot through OpenCode. No shell or tool calls.
+//! Text turns on this Mac. ACP agents run independently with explicit full access.
 use super::{EventTx, ModelOption, ProviderEvent};
 use crate::db::{Agent, Db, Provider};
 use serde_json::{json, Value};
@@ -20,12 +20,24 @@ fn local_id(id: &str) -> bool {
 }
 
 pub fn validate(provider: &Provider, model: Option<&str>, host: Option<&str>) -> Result<(), String> {
-    if *provider == Provider::Copilot {
+    if *provider == Provider::Acp {
+        let saved = model.and_then(|m| m.split_once('#')).is_some_and(|(name, id)| !name.is_empty() && uuid::Uuid::parse_str(id).is_ok());
+        if host.is_some() || !saved {
+            return Err("Choose a saved ACP agent on this Mac.".into());
+        }
+    } else if *provider == Provider::Copilot {
         if host.is_some() {
             return Err("GitHub Copilot chat runs on this Mac only.".into());
         }
-        if !model.is_some_and(|m| super::copilot::model_id(m.trim())) {
+        if !model.is_some_and(|m| super::opencode::model_id(m.trim())) {
             return Err("Choose a GitHub Copilot model.".into());
+        }
+    } else if let Provider::Cloud(_) = provider {
+        if host.is_some() {
+            return Err("OpenCode chat runs on this Mac only.".into());
+        }
+        if !model.is_some_and(|m| super::opencode::cloud_id(m.trim())) {
+            return Err("Choose an OpenCode chat model.".into());
         }
     } else if provider.is_local() {
         if host.is_some() {
@@ -102,19 +114,29 @@ pub async fn models(provider: &Provider) -> Result<Vec<ModelOption>, String> {
     parse_models(provider, &output.stdout)
 }
 
+struct ActiveTurn {
+    owner: String,
+    cancel: oneshot::Sender<()>,
+}
+
 #[derive(Default)]
 pub struct Local {
-    active: Mutex<HashMap<String, oneshot::Sender<()>>>,
+    active: Mutex<HashMap<String, ActiveTurn>>,
 }
 
 impl Local {
     pub fn stop(&self, key: &str) {
-        if let Some(cancel) = self.active.lock().unwrap().remove(key) {
-            let _ = cancel.send(());
+        if let Some(turn) = self.active.lock().unwrap().remove(key) {
+            let _ = turn.cancel.send(());
         }
     }
 
-    pub fn start(self: &Arc<Self>, agent: &Agent, key: &str, mut messages: Vec<Value>, prompt: &str, tx: EventTx) -> Result<(), String> {
+    pub fn stop_familiar(&self, agent_id: &str) {
+        // Dropping a sender also wakes the cancellation branch, including room and side turns.
+        self.active.lock().unwrap().retain(|_, turn| turn.owner != agent_id);
+    }
+
+    pub fn start(self: &Arc<Self>, db: &Db, agent: &Agent, key: &str, mut messages: Vec<Value>, prompt: &str, tx: EventTx) -> Result<(), String> {
         validate(&agent.provider, agent.model.as_deref(), agent.host.as_deref())?;
         let model = agent.model.clone().ok_or("Choose a model.")?;
         let provider = agent.provider.clone();
@@ -125,12 +147,28 @@ impl Local {
         let (cancel, stopped) = oneshot::channel();
         let key = key.to_string();
         let local = self.clone();
-        self.active.lock().unwrap().insert(key.clone(), cancel);
+        // Revocation must see a turn that has already passed the database check.
+        let mut active = self.active.lock().unwrap();
+        let acp = if provider == Provider::Acp {
+            // A room may have queued this turn before the owner changed or disabled the agent.
+            let current = db.get_agent(&agent.id)?.filter(|a| a.model == agent.model && a.provider == Provider::Acp)
+                .ok_or("The ACP agent changed. Retry with the current familiar settings.")?;
+            Some((super::acp_registry::resolve(db, &model, &current.access)?, current.workspace))
+        } else {
+            None
+        };
+        active.insert(key.clone(), ActiveTurn { owner: agent.id.clone(), cancel });
+        drop(active);
         tauri::async_runtime::spawn(async move {
             let event = tokio::select! {
                 biased;
                 _ = stopped => ProviderEvent::Stopped,
-                result = reply(&provider, &model, messages, &tx) => {
+                result = async {
+                    match acp {
+                        Some((launch, workspace)) => super::acp::reply(launch, &workspace, &messages, &tx).await,
+                        None => reply(&provider, &model, messages, &tx).await,
+                    }
+                } => {
                     local.active.lock().unwrap().remove(&key);
                     match result {
                         Ok(()) => ProviderEvent::Done,
@@ -171,8 +209,8 @@ pub fn history(db: &Db, message_id: i64) -> Result<Vec<Value>, String> {
 }
 
 async fn reply(provider: &Provider, model: &str, messages: Vec<Value>, tx: &EventTx) -> Result<(), String> {
-    if *provider == Provider::Copilot {
-        return super::copilot::reply(model, messages, tx).await;
+    if matches!(provider, Provider::Copilot | Provider::Cloud(_)) {
+        return super::opencode::reply(provider, model, messages, tx).await;
     }
     let (name, port, _) = server(provider)?;
     if !models(provider).await?.iter().any(|m| m.id == model) {
@@ -221,6 +259,23 @@ async fn read_reply(stream: impl tokio::io::AsyncBufRead + Unpin, name: &str, mo
 mod tests {
     use super::*;
 
+    #[test]
+    fn revocation_stops_all_lanes_of_only_that_familiar() {
+        let local = Local::default();
+        let register = |key: &str, owner: &str| {
+            let (cancel, stopped) = oneshot::channel();
+            local.active.lock().unwrap().insert(key.into(), ActiveTurn { owner: owner.into(), cancel });
+            stopped
+        };
+        let mut main = register("a", "a");
+        let mut side = register("room-1", "a");
+        let mut other = register("room-2", "b");
+        local.stop_familiar("a");
+        assert_eq!(main.try_recv(), Err(oneshot::error::TryRecvError::Closed));
+        assert_eq!(side.try_recv(), Err(oneshot::error::TryRecvError::Closed));
+        assert_eq!(other.try_recv(), Err(oneshot::error::TryRecvError::Empty));
+    }
+
     #[tokio::test]
     async fn streams_text_and_usage_but_refuses_incomplete_replies() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
@@ -263,6 +318,14 @@ data: [DONE]
             assert!(validate(&provider, Some("test"), Some("other")).is_err());
             assert!(validate(&provider, Some("test"), None).is_ok());
         }
+        let command = format!("Agent#{}", uuid::Uuid::new_v4());
+        assert!(validate(&Provider::Acp, Some(&command), None).is_ok());
+        assert!(validate(&Provider::Acp, Some(&command), Some("other")).is_err());
+        assert!(validate(&Provider::Acp, Some("my-command"), None).is_err());
+        let router = Provider::Cloud(crate::db::Cloud::OpenRouter);
+        assert!(validate(&router, None, None).is_err());
+        assert!(validate(&router, Some("vendor/model"), Some("other")).is_err());
+        assert!(validate(&router, Some("vendor/model"), None).is_ok());
         assert!(validate(&Provider::Codex, None, Some("other")).is_ok());
         assert!(validate(&Provider::Copilot, None, None).is_err());
         assert!(validate(&Provider::Copilot, Some("auto"), None).is_err());

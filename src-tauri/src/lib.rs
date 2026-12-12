@@ -8,10 +8,12 @@ mod companion;
 mod briefing;
 mod browser;
 mod budgets;
+mod chat_channels;
 mod covens;
 mod daily;
 mod db;
 mod delegation;
+mod discord;
 mod dock;
 mod drafts;
 mod exports;
@@ -19,8 +21,10 @@ mod handoffs;
 mod helpers;
 mod http;
 mod inbox;
+mod jobs;
 mod ledger;
 mod link;
+mod local_connectors;
 mod mac_apps;
 mod mailbox;
 mod marketplace;
@@ -28,6 +32,7 @@ mod mcp;
 mod memory;
 mod notify;
 mod onboarding;
+mod outputs;
 mod permissions;
 mod providers;
 mod quick;
@@ -47,6 +52,7 @@ mod vault;
 mod workflow_runs;
 mod workflows;
 mod telegram;
+mod whatsapp;
 
 use db::{now_ms, Access, Agent, Avatar, Db, Message, Provider, Routine, Workflow, WorkflowStep};
 use routines::Scheduler;
@@ -247,7 +253,7 @@ async fn create_agent(app: AppHandle, state: State<'_, AppState>, input: NewAgen
             return Err("A familiar on a linked Mac runs on that Mac, so it can't have an SSH host too.".into());
         }
         if input.provider.text_only() {
-            return Err("Choose This Mac for local models and GitHub Copilot.".into());
+            return Err("Choose This Mac for text-only chat.".into());
         }
         input.avatar.validate()?;
         let familiar = link::NewFamiliar {
@@ -273,6 +279,9 @@ async fn new_agent(db: &Db, input: NewAgent) -> Result<remote::AgentStatus, Stri
     let id = uuid::Uuid::new_v4().to_string();
     let host = remote::clean_host(input.host.as_deref())?;
     providers::local::validate(&input.provider, input.model.as_deref(), host.as_deref())?;
+    if input.provider == Provider::Acp {
+        providers::acp_registry::resolve(db, input.model.as_deref().unwrap_or_default(), &input.access)?;
+    }
     let effort = clean_effort(input.effort)?;
     let coven_id = clean_coven(db, input.coven_id)?;
     let mut setup_pending = false;
@@ -324,6 +333,9 @@ async fn update_agent(
     let mut agent = state.db.get_agent(&agent_id)?.ok_or("That familiar no longer exists.")?;
     changes.avatar.validate()?;
     providers::local::validate(&agent.provider, changes.model.as_deref(), agent.host.as_deref())?;
+    if agent.provider == Provider::Acp && changes.access == Access::Full {
+        providers::acp_registry::resolve(&state.db, changes.model.as_deref().unwrap_or_default(), &changes.access)?;
+    }
     let settings_changed = agent.model != clean_model(changes.model.clone()) || agent.access != changes.access;
     agent.name = clean_name(&changes.name)?;
     agent.model = clean_model(changes.model);
@@ -333,7 +345,11 @@ async fn update_agent(
     agent.coven_id = next_coven(&state.db, agent.coven_id.take(), changes.coven_id)?;
     state.db.update_agent(&agent)?;
     if settings_changed {
-        state.runtime.settings_changed(&agent_id).await;
+        if agent.provider == Provider::Acp {
+            state.runtime.stop_acp(&agent_id)?;
+        } else {
+            state.runtime.settings_changed(&agent_id).await;
+        }
     }
     let _ = app.emit("agents_changed", ());
     Ok(agent)
@@ -790,6 +806,7 @@ pub fn run() {
         .register_asynchronous_uri_scheme_protocol(attachments::SCHEME, |ctx, request, responder| {
             attachments::protocol(ctx.app_handle(), request, responder)
         })
+        .register_asynchronous_uri_scheme_protocol(outputs::SCHEME, outputs::protocol)
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -819,6 +836,10 @@ pub fn run() {
             if let Err(e) = rooms::recover(&db) {
                 eprintln!("Couldn't close room replies left unfinished: {e}");
             }
+            // Before anything can queue a turn: nothing left from the last launch runs again on its own.
+            if let Err(e) = jobs::recover(&db) {
+                eprintln!("Couldn't settle turns left unfinished: {e}");
+            }
             remote::install(app.handle().clone(), db.clone());
             let runtime = Runtime::new(db.clone(), app.handle().clone());
             let workflows = WorkflowRunner::new(db.clone(), runtime.clone(), app.handle().clone());
@@ -834,6 +855,7 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             let secrets: Arc<dyn vault::SecretStore> = Arc::new(vault::Keychain);
             connectors::install(db.clone());
+            local_connectors::install(db.clone());
             skills::install(db.clone(), &dir);
             skills::sync(&db);
             let tools = tools::Context {
@@ -855,6 +877,7 @@ pub fn run() {
                 eprintln!("The phone companion is off: {e}");
             }
             telegram::install(app.handle(), db.clone(), secrets.clone(), runtime.clone(), approvals.clone());
+            chat_channels::install(db.clone(), secrets.clone());
             // Rituals can fire as soon as the scheduler starts, so the approval gate and the tool socket
             // have to be up first.
             let scheduler = Scheduler::start(db.clone(), &runtime, &workflows, app.handle().clone());
@@ -884,6 +907,9 @@ pub fn run() {
             send_message,
             attachments::stage_attachment,
             attachments::open_attachment,
+            outputs::list_outputs,
+            outputs::read_output_text,
+            outputs::reveal_output,
             stop_turn,
             chats::new_chat,
             chats::list_chats,
@@ -903,6 +929,10 @@ pub fn run() {
             rooms::room_prompt,
             get_settings,
             list_models,
+            providers::opencode::opencode_model_counts,
+            providers::acp_registry::acp_registry,
+            providers::acp_registry::add_acp_agent,
+            providers::acp_registry::remove_acp_agent,
             dock_edge,
             dock_resize,
             dock::dock_hidden,
@@ -990,6 +1020,8 @@ pub fn run() {
             inbox::dismiss_question,
             ledger::get_ledger,
             ledger::save_ledger,
+            jobs::mission_control,
+            jobs::clear_jobs,
             helpers::list_helpers,
             helpers::stop_helper,
             memory::add_memory,
@@ -1015,6 +1047,7 @@ pub fn run() {
             link::link_pair,
             link::link_unlink,
             connectors::connector_catalog,
+            connectors::open_connector_guide,
             connectors::list_connectors,
             connectors::add_connector,
             connectors::remove_connector,
@@ -1022,6 +1055,11 @@ pub fn run() {
             connectors::connector_set_token,
             connectors::connector_sign_out,
             connectors::set_agent_connectors,
+            local_connectors::local_connector_presets,
+            local_connectors::list_local_connectors,
+            local_connectors::add_local_connector,
+            local_connectors::remove_local_connector,
+            local_connectors::set_local_connector_access,
             background::background_settings,
             background::set_background_switch,
             dock::main_ready,
@@ -1031,11 +1069,23 @@ pub fn run() {
             telegram::telegram_set_enabled,
             telegram::telegram_start_pairing,
             telegram::telegram_unpair,
+            chat_channels::chat_channels_status,
+            chat_channels::chat_channels_add_discord,
+            chat_channels::chat_channels_add_whatsapp,
+            chat_channels::chat_channels_remove,
+            chat_channels::chat_channels_connect_whatsapp_api,
+            chat_channels::chat_channels_disconnect_whatsapp_api,
+            chat_channels::chat_channels_compose,
+            chat_channels::chat_channels_edit,
+            chat_channels::chat_channels_discard,
+            chat_channels::chat_channels_confirm,
             mailbox::mailbox_status,
             mailbox::mailbox_connect_gmail,
             mailbox::mailbox_connect_slack,
             mailbox::mailbox_disconnect,
             mailbox::mailbox_preview,
+            mailbox::agent_mailbox_tools,
+            mailbox::set_agent_mailbox_tools,
             checkins::get_checkins,
             checkins::save_checkins,
             checkins::list_checkins,

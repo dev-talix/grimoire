@@ -1,7 +1,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { createMemo, createSignal, createStore, For, onCleanup, Show } from "solid-js";
 import BotAvatar, { type Mood } from "./BotAvatar";
-import { api, createFetch, isLocal, describeSchedule, onEvent, onMountAsync, PROVIDER_NAMES, relativeTime, type Agent, type Message, type Coven, type Routine, type Workflow } from "./api";
+import { api, createFetch, isCloud, isLocal, describeSchedule, onEvent, onMountAsync, PROVIDER_NAMES, relativeTime, type Agent, type Message, type Coven, type Routine, type Workflow } from "./api";
 import DailyBrief from "./DailyBrief";
 import { accountState, accountSummary } from "./ModelsPage";
 import { PROVIDERS } from "./models";
@@ -9,6 +9,8 @@ import type { SettingsSection } from "./SettingsPage";
 import CovenEditor from "./CovenEditor";
 import { RitualPauseNotice } from "./BudgetControls";
 import HomeCircle from "./HomeCircle";
+import MissionControl from "./MissionControl";
+import type { ChatIntent } from "./Chat";
 import { ChevronIcon, PlusIcon, RefreshIcon } from "./icons";
 import { EmptyState, HostBadge, Page, Segmented, Sheet } from "./ui";
 import { ritualAgents, ritualWho } from "./spells";
@@ -51,6 +53,7 @@ export default function HomePage(props: {
   busy: Record<string, boolean>;
   mood: (agentId: string) => Mood;
   onOpenAgent: (id: string) => void;
+  onOpenChat: (intent: ChatIntent) => void;
   onNewAgent: () => void;
   onOpenRoutines: () => void;
   onOpenSpells: () => void;
@@ -205,6 +208,9 @@ export default function HomePage(props: {
             </p>
           </Show>
 
+          <Show when={view() === "today"}>
+            <MissionControl agents={props.agents} now={now()} onOpenChat={props.onOpenChat} onOpenSpells={props.onOpenSpells} />
+          </Show>
           <div class="home-columns">
             <section>
               <h2 class="section-title">Activity</h2>
@@ -306,6 +312,9 @@ export default function HomePage(props: {
 function ProviderOverview(props: { open: () => void }) {
   const [refresh, setRefresh] = createSignal(0);
   const accounts = createFetch(refresh, () => api.providerStatus());
+  const counts = createFetch(refresh, api.opencodeModelCounts);
+  const acp = createFetch(refresh, () => api.listModels("acp"));
+  const shown = () => PROVIDERS.filter((id) => id === "acp" ? acp()?.length : !isCloud(id) || counts()?.[id]);
   return (
     <>
       <div class="home-provider-head">
@@ -313,7 +322,14 @@ function ProviderOverview(props: { open: () => void }) {
         <button class="icon-button" aria-label="Refresh model status" onClick={() => setRefresh((n) => n + 1)}><RefreshIcon /></button>
       </div>
       <button title="Open Models & plans" class="list home-providers" onClick={props.open}>
-        <For each={PROVIDERS}>{(id) => {
+        <For each={shown()}>{(id) => {
+          if (id === "acp" || isCloud(id)) return (
+            <span class="home-provider">
+              <i class="status-dot" data-state="ok" aria-hidden="true" />
+              <span>{PROVIDER_NAMES[id]}</span>
+              <span class="list-sub">{id === "acp" ? `${acp()?.length} saved` : `${counts()?.[id]} ${counts()?.[id] === 1 ? "model" : "models"}`}</span>
+            </span>
+          );
           const account = () => accounts()?.find((s) => s.provider === id);
           const local = isLocal(id) ? createFetch(refresh, () => api.listModels(id)) : null;
           const label = () => local

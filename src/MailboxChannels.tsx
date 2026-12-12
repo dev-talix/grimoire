@@ -135,8 +135,8 @@ export default function MailboxChannels() {
 
   return (
     <>
-      <h2 class="section-title">Brief sources</h2>
-      <p class="settings-detail mailbox-intro">Preview unread Gmail subjects and senders or recent Slack mentions. Choose sources on Home to include them in your brief. Grimoire can only read here.</p>
+      <h2 class="section-title">Gmail and Slack</h2>
+      <p class="settings-detail mailbox-intro">Connect read-only accounts for your daily brief and rituals. You can also give individual familiars access in their settings.</p>
       <div class="list mailbox-list">
         <Show
           when={status()?.gmail}

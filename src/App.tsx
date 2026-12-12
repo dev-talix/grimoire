@@ -147,6 +147,7 @@ export default function App() {
     startUpdateChecks();
     void loadSpells();
     const openIfKnown = (id: string | null) => {
+      if (id === "settings:channels") return openSettings("channels");
       if (id && agents().some((a) => a.id === id)) openAgent(id);
     };
     // A live click is newer than one queued while the page loaded, so it wins.
@@ -461,6 +462,7 @@ export default function App() {
                 busy={busy}
                 mood={moodOf}
                 onOpenAgent={openAgent}
+                onOpenChat={openChatWith}
                 onNewAgent={summon}
                 onOpenRoutines={() => setView("routines")}
               />

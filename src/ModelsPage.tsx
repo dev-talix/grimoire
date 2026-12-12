@@ -1,10 +1,13 @@
-import { createSignal, For, onSettled, Show } from "solid-js";
-import { api, createFetch, errorText, PROVIDER_NAMES, relativeTime, type CliProvider, type PlanLimits, type ProviderStatus, type Settings } from "./api";
+import { createSignal, For, lazy, Loading, onSettled, Show } from "solid-js";
+import { api, createFetch, errorText, PROVIDER_NAMES, relativeTime, type CliProvider, type CloudProvider, type PlanLimits, type ProviderStatus, type Settings } from "./api";
+import ProviderLogo from "./ProviderLogo";
 import { RefreshIcon } from "./icons";
-import { DEFAULT_PROVIDER_KEY, preferredProvider, PROVIDERS } from "./models";
+import { CLOUD_PROVIDERS, DEFAULT_PROVIDER_KEY, preferredProvider, PROVIDERS } from "./models";
 import { Page, Segmented } from "./ui";
 import { claudeWindows, codexWindows } from "./usage";
 import { Meter, planName } from "./UsagePage";
+
+const AcpRegistry = lazy(() => import("./AcpRegistry"));
 
 export function accountState(status: ProviderStatus | undefined): "loading" | "ok" | "unknown" | "off" {
   if (!status) return "loading";
@@ -33,6 +36,7 @@ function LocalModels(props: { provider: "ollama" | "lmstudio"; refresh: number }
   return (
     <div class="list-row settings-row">
       <span class="status-dot" data-state={catalog() === undefined ? "loading" : catalog() === null ? "off" : catalog()?.length ? "ok" : "unknown"} aria-hidden="true" />
+      <ProviderLogo provider={props.provider} />
       <div class="list-main">
         <div class="model-heading">
           <span class="list-title">{name}</span>
@@ -60,6 +64,7 @@ function CopilotAccount(props: { account: ProviderStatus | undefined; refresh: n
   return (
     <div class="list-row settings-row">
       <span class="status-dot" data-state={accountState(props.account)} aria-hidden="true" />
+      <ProviderLogo provider="copilot" />
       <div class="list-main">
         <div class="model-heading">
           <span class="list-title">{PROVIDER_NAMES.copilot}</span>
@@ -86,6 +91,44 @@ function CopilotAccount(props: { account: ProviderStatus | undefined; refresh: n
         <button type="button" class="ghost small" onClick={() => props.onSignIn()}>Sign in</button>
       </Show>
     </div>
+  );
+}
+
+function CloudAccounts(props: { installed?: boolean; refresh: number; onConnect: (id: CloudProvider) => void }) {
+  const counts = createFetch(() => props.refresh, api.opencodeModelCounts);
+  const [query, setQuery] = createSignal("");
+  const shown = () => CLOUD_PROVIDERS.filter((id) => `${id} ${PROVIDER_NAMES[id]}`.toLowerCase().includes(query().toLowerCase().trim()));
+  return (
+    <>
+      <h2 class="section-title">Chat providers via OpenCode</h2>
+      <p class="hint">
+        {props.installed === undefined || counts() === undefined ? "Checking OpenCode…"
+          : props.installed === false ? "Install OpenCode from opencode.ai, then refresh."
+          : "Connect in Terminal, then refresh. Zen offers some free models without sign-in."}
+        {" "}Providers receive chat history and memory. Usage may cost money. No files or tools.
+      </p>
+      <Show when={counts() === null && props.installed}>
+        <p class="settings-detail" role="alert">Couldn't list models. Check OpenCode and refresh.</p>
+      </Show>
+      <input class="connector-search" type="search" placeholder="Search providers" aria-label="Search providers" value={query()} onInput={(e) => setQuery(e.currentTarget.value)} />
+      <div class="list cloud-providers">
+        <For each={shown()} fallback={<p class="list-row hint">No matching providers.</p>}>
+          {(id) => {
+            const count = () => counts()?.[id] ?? 0;
+            return (
+              <div class="list-row">
+                <ProviderLogo provider={id} />
+                <div class="list-main">
+                  <span class="list-title">{PROVIDER_NAMES[id]}</span>
+                  <Show when={count()}><span class="list-sub">{count()} {count() === 1 ? "model" : "models"}</span></Show>
+                </div>
+                <button type="button" class="ghost small" disabled={!props.installed} aria-label={`Connect ${PROVIDER_NAMES[id]}`} onClick={() => props.onConnect(id)}>Connect</button>
+              </div>
+            );
+          }}
+        </For>
+      </div>
+    </>
   );
 }
 
@@ -157,6 +200,7 @@ export default function ModelsPage() {
               return (
                 <div class="list-row settings-row">
                   <span class="status-dot" data-state={accountState(account())} aria-hidden="true" />
+                  <ProviderLogo provider={provider} />
                   <div class="list-main">
                     <div class="model-heading">
                       <span class="list-title">{PROVIDER_NAMES[provider]}</span>
@@ -205,6 +249,10 @@ export default function ModelsPage() {
           </For>
           <CopilotAccount account={status("copilot")} refresh={refresh()} onSignIn={() => api.openSignIn("copilot").catch((e) => setError(errorText(e)))} />
         </div>
+        <CloudAccounts installed={status("copilot")?.installed} refresh={refresh()} onConnect={(id) => api.openSignIn(id).catch((e) => setError(errorText(e)))} />
+        <Loading fallback={<p class="hint">Loading ACP settings…</p>}>
+          <AcpRegistry refresh={refresh()} />
+        </Loading>
         <h2 class="section-title">Local models</h2>
         <div class="list">
           <LocalModels provider="ollama" refresh={refresh()} />

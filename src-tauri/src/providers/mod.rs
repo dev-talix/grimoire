@@ -1,6 +1,8 @@
+pub mod acp;
+pub mod acp_registry;
 pub mod claude;
 pub mod codex;
-pub mod copilot;
+pub mod opencode;
 pub mod local;
 
 use std::collections::VecDeque;

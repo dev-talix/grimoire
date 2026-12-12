@@ -1,7 +1,8 @@
-//! Event rituals: a ritual that runs when a pull request opens, a file changes, mail arrives, or its
-//! webhook is called. Each watcher keeps a cursor of what it has seen in `trigger_state`. The first
-//! check only records that cursor, so saving a ritual or starting Grimoire never runs it; later checks
-//! run it when something new shows up, and say what in the message. A ritual runs at most once a
+//! Event rituals: a ritual that runs when a pull request opens, a file changes, mail arrives in Mail or
+//! Gmail, someone mentions the person in Slack, or its webhook is called. Each watcher keeps a cursor of
+//! what it has seen in `trigger_state`. The first check only records that cursor, so saving a ritual or
+//! starting Grimoire never runs it; later checks run it when something new shows up, and say what in
+//! the message. A ritual runs at most once a
 //! minute however noisy its source is. Webhooks arrive on a small HTTP listener bound to 127.0.0.1.
 
 use crate::db::{now_ms, Db, Routine, Schedule};
@@ -32,6 +33,8 @@ fn check_every(schedule: &Schedule) -> Option<i64> {
         Schedule::GithubPr { .. } => Some(3 * 60_000),
         Schedule::Email => Some(60_000),
         Schedule::File { .. } => Some(30_000),
+        // Gmail and Slack count calls against the person's quota, and Slack's search allows 20 a minute.
+        Schedule::GmailUnread { .. } | Schedule::SlackMention { .. } => Some(2 * 60_000),
         _ => None,
     }
 }
@@ -91,6 +94,8 @@ fn source_key(schedule: &Schedule) -> String {
         Schedule::File { path } => format!("file:{path}"),
         Schedule::Webhook { .. } => "webhook".into(),
         Schedule::Email => "email".into(),
+        Schedule::GmailUnread { label, from } => format!("gmailUnread:{}:{}", label.to_lowercase(), from.to_lowercase()),
+        Schedule::SlackMention { channel } => format!("slackMention:{channel}"),
         _ => String::new(),
     }
 }
@@ -414,6 +419,14 @@ async fn round(scheduler: &Arc<Scheduler>) -> Result<(), String> {
             Schedule::File { path } => real_home()
                 .and_then(|home| scan(Path::new(path), &home)).and_then(|entries| files_diff(cursor.as_deref(), path, entries)),
             Schedule::Email => check_mail(cursor).await,
+            Schedule::GmailUnread { label, from } => match secrets(scheduler) {
+                Ok(secrets) => crate::mailbox::check_gmail(&db, secrets.as_ref(), label, from, cursor.as_deref()).await,
+                Err(e) => Err(e),
+            },
+            Schedule::SlackMention { channel } => match secrets(scheduler) {
+                Ok(secrets) => crate::mailbox::check_slack(&db, secrets.as_ref(), channel, cursor.as_deref()).await,
+                Err(e) => Err(e),
+            },
             _ => continue,
         };
         let (next, change) = advance(prev.as_ref(), &routine.id, &source, now, |_| result);
@@ -434,6 +447,12 @@ async fn round(scheduler: &Arc<Scheduler>) -> Result<(), String> {
         let _ = scheduler.app.emit("routines_changed", ());
     }
     Ok(())
+}
+
+/// The Keychain store Gmail and Slack sign-ins live in.
+fn secrets(scheduler: &Scheduler) -> Result<Arc<dyn crate::vault::SecretStore>, String> {
+    use tauri::Manager;
+    scheduler.app.try_state::<crate::AppState>().map(|state| state.secrets.clone()).ok_or_else(|| "Grimoire is still starting.".into())
 }
 
 // ---------- Webhooks ----------

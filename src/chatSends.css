@@ -1,0 +1,54 @@
+.list-row.chat-send {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.chat-send-text,
+.chat-send-edit {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--raised);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.chat-send-text {
+  max-height: 260px;
+  overflow: auto;
+}
+
+.chat-send-edit {
+  min-height: 110px;
+  resize: vertical;
+}
+
+.chat-send-edit:focus-visible {
+  outline: none;
+  border-color: var(--agent);
+}
+
+.chat-send-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.chat-send-compose {
+  flex: 1 1 100% !important;
+}
+
+.chat-send-compose textarea {
+  min-height: 70px;
+  resize: vertical;
+}
+
+.chat-send-list {
+  margin-bottom: 14px;
+}

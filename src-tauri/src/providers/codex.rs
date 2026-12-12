@@ -146,6 +146,12 @@ fn thread_params(agent: &Agent, tools_key: &str, skills: Option<&crate::skills::
                 }));
             }
         }
+        // Local servers the person turned on for this familiar, in its main chat only.
+        for launch in crate::local_connectors::for_turn(agent, tools_key == agent.id) {
+            if !servers.contains_key(&launch.key) {
+                servers.insert(launch.key.clone(), crate::local_connectors::codex_server(&launch, &agent.workspace));
+            }
+        }
         params["config"] = json!({ "mcp_servers": servers });
     }
     if crate::checkins::unattended(tools_key) {
@@ -324,7 +330,8 @@ impl Codex {
 
     async fn open_thread(&self, process: &Arc<CodexProcess>, agent: &Agent, key: &str, lane: Option<&Lane>, skills: Option<&crate::skills::CodexSkills>) -> Result<(String, Option<String>), String> {
         let model_of = |result: &Value| result["model"].as_str().map(str::to_string);
-        let signature = skills.map_or(String::new(), |s| s.signature.clone());
+        // A change to the familiar's local servers opens the thread again with the new config.
+        let signature = skills.map_or(String::new(), |s| s.signature.clone()) + &crate::local_connectors::signature(agent);
         let opened = |id: &str| drop(process.loaded.lock().map(|mut l| l.insert(id.to_string(), Some(signature.clone()))));
         let (saved, fork) = match lane.map(|l| &l.session) {
             None => (agent.session_id.as_deref(), None),

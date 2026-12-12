@@ -49,14 +49,20 @@ pub struct CatalogEntry {
     pub exact_apps: bool,
     /// Set when the server doesn't let apps register themselves, so the person pastes a token instead.
     pub token_help: Option<&'static str>,
+    /// The service's own setup page for its MCP server, which names `url`.
+    pub docs: Option<&'static str>,
 }
 
 const fn entry(id: &'static str, name: &'static str, url: &'static str, description: &'static str, apps: &'static [&'static str]) -> CatalogEntry {
-    CatalogEntry { id, name, url, description, apps, exact_apps: false, token_help: None }
+    CatalogEntry { id, name, url, description, apps, exact_apps: false, token_help: None, docs: None }
 }
 
 const fn exact(entry: CatalogEntry) -> CatalogEntry {
     CatalogEntry { exact_apps: true, ..entry }
+}
+
+const fn docs(docs: &'static str, entry: CatalogEntry) -> CatalogEntry {
+    CatalogEntry { docs: Some(docs), ..entry }
 }
 
 /// Hosted MCP servers that sign in through the browser with no developer app. Each one's OAuth
@@ -115,6 +121,45 @@ pub const CATALOG: &[CatalogEntry] = &[
     entry("mixpanel", "Mixpanel", "https://mcp.mixpanel.com/mcp", "Reports, events, and funnels", &["mixpanel"]),
     exact(entry("make", "Make", "https://mcp.make.com", "Scenarios you've built in Make", &["make", "make.com", "integromat"])),
     entry("apify", "Apify", "https://mcp.apify.com", "Web scrapers and their results", &["apify"]),
+    docs("https://resend.com/docs/mcp-server", exact(entry("resend", "Resend", "https://mcp.resend.com/mcp", "Emails, domains, and contacts", &["resend", "resend.com"]))),
+    docs("https://www.revenuecat.com/docs/tools/mcp/setup", entry("revenuecat", "RevenueCat", "https://mcp.revenuecat.ai/mcp", "Subscriptions, products, and charts", &["revenuecat"])),
+    docs("https://mobbin.com/mcp", entry("mobbin", "Mobbin", "https://api.mobbin.com/mcp", "Screens and flows from real apps", &["mobbin"])),
+    docs("https://docs.firecrawl.dev/developer-guides/mcp-setup-guides/oauth", entry("firecrawl", "Firecrawl", "https://mcp.firecrawl.dev/v2/mcp-oauth", "Scrape, search, and crawl the web", &["firecrawl"])),
+    CatalogEntry {
+        token_help: Some("X signs in only for apps you register in the X Developer Console. Copy your app's App-only Bearer token from its Keys and tokens page and paste it here. It reads public X data and can't post or act as you."),
+        ..docs("https://docs.x.com/tools/mcp", exact(entry("x", "X", "https://api.x.com/mcp", "Public posts and users, read-only", &["x", "x.com", "twitter"])))
+    },
+    docs("https://docs.honeycomb.io/integrations/mcp/configuration-guide", entry("honeycomb", "Honeycomb", "https://mcp.honeycomb.io/mcp", "Traces, queries, triggers, and SLOs", &["honeycomb", "honeycomb.io"])),
+    docs("https://buildkite.com/docs/apis/mcp-server/remote/configuring-ai-tools", entry("buildkite", "Buildkite", "https://mcp.buildkite.com/mcp", "Pipelines, builds, and job logs", &["buildkite"])),
+    docs("https://www.prisma.io/docs/ai/tools/mcp-server", entry("prisma", "Prisma", "https://mcp.prisma.io/mcp", "Prisma Postgres databases and backups", &["prisma", "prisma postgres"])),
+    docs("https://planetscale.com/docs/connect/mcp", entry("planetscale", "PlanetScale", "https://mcp.pscale.dev/mcp/planetscale", "Databases, branches, schema, and Insights", &["planetscale"])),
+    docs("https://www.sanity.io/docs/ai/mcp-server", exact(entry("sanity", "Sanity", "https://mcp.sanity.io", "Content, schemas, and GROQ queries", &["sanity", "sanity.io"]))),
+    docs("https://jam.dev/docs/jam-mcp", exact(entry("jam", "Jam", "https://mcp.jam.dev/mcp", "Bug reports with console and network logs", &["jam", "jam.dev"]))),
+    docs("https://axiom.co/docs/console/intelligence/mcp-server", exact(entry("axiom", "Axiom", "https://mcp.axiom.co/mcp", "Logs and events, queried with APL", &["axiom", "axiom.co"]))),
+    docs("https://learning.postman.com/docs/developer/postman-api/postman-mcp-server/postman-mcp-remote-server", entry("postman", "Postman", "https://mcp.postman.com/mcp", "Workspaces, collections, and APIs", &["postman"])),
+    docs("https://agents.ramp.com/docs/mcp/setup", exact(entry("ramp", "Ramp", "https://mcp.ramp.com/mcp", "Transactions, cards, and spend", &["ramp", "ramp.com"]))),
+    docs("https://docs.mercury.com/docs/connecting-mercury-mcp", exact(entry("mercury", "Mercury", "https://mcp.mercury.com/mcp", "Business bank accounts and transactions", &["mercury", "mercury bank", "mercury.com"]))),
+    docs("https://www.shortcut.com/help/integrations/mcp-server/", exact(entry("shortcut", "Shortcut", "https://mcp.shortcut.com/mcp", "Stories, epics, and docs", &["shortcut", "shortcut.com"]))),
+    docs("https://docs.socket.dev/docs/remote-socket-mcp", exact(entry("socket", "Socket", "https://mcp.socket.dev/", "Security scores for open source packages", &["socket", "socket.dev"]))),
+    docs("https://launchdarkly.com/docs/home/getting-started/mcp-hosted", entry("launchdarkly", "LaunchDarkly", "https://mcp.launchdarkly.com/mcp", "Feature flags and AI configs", &["launchdarkly"])),
+    docs("https://docs.incident.io/ai/remote-mcp", entry("incident-io", "incident.io", "https://mcp.incident.io/mcp", "Incidents, alerts, and on-call", &["incident.io", "incidentio"])),
+    docs("https://devcenter.heroku.com/articles/heroku-remote-mcp-server", entry("heroku", "Heroku", "https://mcp.heroku.com/mcp", "Apps, dynos, add-ons, and logs", &["heroku"])),
+    docs("https://clickhouse.com/docs/products/cloud/features/ai-ml/remote-mcp", entry("clickhouse", "ClickHouse Cloud", "https://mcp.clickhouse.cloud/mcp", "Read-only queries and service details", &["clickhouse", "clickhouse cloud"])),
+    docs("https://motherduck.com/docs/sql-reference/mcp/", entry("motherduck", "MotherDuck", "https://api.motherduck.com/mcp", "DuckDB databases and SQL queries", &["motherduck"])),
+    docs("https://learn.hex.tech/docs/administration/mcp-server", exact(entry("hex", "Hex", "https://app.hex.tech/mcp", "Projects and questions about your data", &["hex", "hex.tech"]))),
+    docs("https://www.contentful.com/developers/docs/tools/mcp-server/", entry("contentful", "Contentful", "https://mcp.contentful.com/mcp", "Entries, content types, and assets", &["contentful"])),
+    docs("https://docs.helpscout.com/article/1779-connect-your-ai-agent-with-help-scout-to-search-conversations-and-pull-reports", entry("helpscout", "Help Scout", "https://mcp.helpscout.net/mcp", "Conversations and reports, read-only", &["help scout", "helpscout"])),
+    docs("https://polar.sh/docs/integrate/mcp", exact(entry("polar", "Polar", "https://mcp.polar.sh/mcp/polar-mcp", "Products, orders, and subscriptions", &["polar", "polar.sh"]))),
+    docs("https://workos.com/docs/mcp", entry("workos", "WorkOS", "https://mcp.workos.com/mcp", "Organizations, users, and SSO settings", &["workos"])),
+    docs("https://developer.vanta.com/docs/vanta-mcp", entry("vanta", "Vanta", "https://mcp.vanta.com/mcp", "Compliance tests, controls, and vendors", &["vanta"])),
+    docs("https://help.lucid.co/hc/en-us/articles/42578801807508-Integrate-Lucid-with-AI-tools-using-the-Lucid-MCP-server", exact(entry("lucid", "Lucid", "https://mcp.lucid.app/mcp", "Lucidchart and Lucidspark diagrams", &["lucid", "lucidchart", "lucidspark"]))),
+    docs("https://docs.newrelic.com/docs/agentic-ai/mcp/setup", entry("newrelic", "New Relic", "https://mcp.newrelic.com/mcp/", "Telemetry, alerts, and NRQL queries", &["new relic", "newrelic"])),
+    docs("https://dev.bitly.com/bitly-mcp/", entry("bitly", "Bitly", "https://api-ssl.bitly.com/v4/mcp", "Short links and click counts", &["bitly"])),
+    docs("https://www.jotform.com/developers/mcp/", entry("jotform", "Jotform", "https://mcp.jotform.com", "Forms and submissions", &["jotform"])),
+    docs("https://docs.apollo.io/docs/apollo-mcp", exact(entry("apollo", "Apollo.io", "https://mcp.apollo.io/mcp", "People, companies, and sequences", &["apollo", "apollo.io"]))),
+    docs("https://docs.customer.io/ai/mcp/get-started/", entry("customerio", "Customer.io", "https://mcp.customer.io/mcp", "People, campaigns, and messages", &["customer.io", "customerio"])),
+    docs("https://www.mux.com/docs/integrations/mcp-server", exact(entry("mux", "Mux", "https://mcp.mux.com", "Video assets and live streams", &["mux", "mux.com"]))),
+    docs("https://docs.rootly.com/integrations/mcp-server", entry("rootly", "Rootly", "https://mcp.rootly.com/mcp", "Incidents, alerts, and on-call", &["rootly"])),
 ];
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -1012,6 +1057,16 @@ pub fn connector_catalog() -> &'static [CatalogEntry] {
 }
 
 #[tauri::command]
+pub fn open_connector_guide(app: AppHandle, id: String) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    let url = match id.strip_prefix("local:") {
+        Some(id) => crate::local_connectors::PRESETS.iter().find(|p| p.id == id).map(|p| p.docs),
+        None => CATALOG.iter().find(|entry| entry.id == id).and_then(|entry| entry.docs),
+    }.ok_or("No setup guide for this connector.")?;
+    app.opener().open_url(url, None::<&str>).map_err(|e| format!("Could not open the setup guide: {e}"))
+}
+
+#[tauri::command]
 pub fn list_connectors(state: State<crate::AppState>) -> Result<Vec<Connector>, String> {
     list(&state.db)
 }
@@ -1106,7 +1161,13 @@ mod tests {
         ids.dedup();
         assert_eq!(ids.len(), CATALOG.len());
         for e in CATALOG {
-            assert!(check_url(e.url).is_ok(), "{}", e.id);
+            let url = check_url(e.url).unwrap_or_else(|why| panic!("{}: {why}", e.id));
+            // A key in the address would sit in the database and in logs; tokens go in the Keychain.
+            assert!(url.query().is_none() && url.fragment().is_none(), "{} has a query or fragment", e.id);
+            if let Some(docs) = e.docs {
+                let docs = Url::parse(docs).unwrap_or_else(|_| panic!("{} docs", e.id));
+                assert!(docs.scheme() == "https" && docs.username().is_empty() && docs.query().is_none(), "{} docs", e.id);
+            }
             assert_eq!(server_key(e.id, &[]), e.id, "catalog ids are already server names");
             assert!(e.apps.iter().all(|a| *a == a.to_lowercase()), "{}", e.id);
         }

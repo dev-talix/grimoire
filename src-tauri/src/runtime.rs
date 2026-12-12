@@ -58,7 +58,7 @@ pub fn hold(db: &Db, agent_id: &str, chat: Option<&str>, text: &str, source: &st
     Ok(row)
 }
 
-fn hold_result(db: &Db, id: i64) -> Result<(), String> {
+pub(crate) fn hold_result(db: &Db, id: i64) -> Result<(), String> {
     db.with(|c| {
         c.execute(
             "INSERT INTO pending_notes (agent_id, chat_id, source, text, created_at)
@@ -89,6 +89,12 @@ fn turn_notes(db: &Db, agent: &Agent) -> (Vec<String>, Vec<i64>) {
         format!("(Grimoire: this message, {source}, came in while you couldn't take a turn.)\n{text}")
     }));
     (notes, ids)
+}
+
+/// Whether a message from `source` that couldn't start a turn waits for the next one: results from
+/// helpers and other familiars do. Commands and scheduled work never replay.
+pub(crate) fn keeps_result(source: Option<&str>) -> bool {
+    source.is_some_and(|s| s.starts_with(crate::helpers::SOURCE) || s.starts_with(crate::delegation::REPLY_SOURCE))
 }
 
 fn clear_notes(db: &Db, ids: &[i64]) {
@@ -197,6 +203,10 @@ impl Runtime {
             .unwrap_or_default()
     }
 
+    fn jobs_changed(&self) {
+        let _ = self.app.emit(crate::jobs::CHANGED, ());
+    }
+
     fn set_busy(&self, agent_id: &str, busy: bool) {
         let _ = self.app.emit("agent_status", StatusPayload { agent_id, busy });
         crate::link::record("status", || serde_json::json!(StatusPayload { agent_id, busy }));
@@ -250,6 +260,8 @@ impl Runtime {
         let mut message = self.db.insert_message_from(agent_id, "user", &text, status, source)?;
         message.attachments = staged.store(&self.db, message.id).inspect_err(|_| crate::attachments::drop_message(&self.db, message.id))?;
         self.app.message(&message);
+        let _ = crate::jobs::queue(&self.db, message.id, !state.busy);
+        self.jobs_changed();
         let attachments = message.attachments.clone();
         let job = Job { message_id: message.id, text, source: source.map(String::from), attachments, reply };
         if state.busy {
@@ -277,6 +289,8 @@ impl Runtime {
         };
         for job in cancelled {
             self.update_status(job.message_id, agent_id, if stopped { "cancelled" } else { "paused" });
+            let _ = crate::jobs::end(&self.db, job.message_id);
+            self.jobs_changed();
             crate::telegram::turn_ended(agent_id, job.message_id, outcome);
             if let Some(reply) = job.reply {
                 let _ = reply.send(outcome.clone());
@@ -319,13 +333,20 @@ impl Runtime {
     pub async fn list_models(&self, provider: &Provider) -> Result<Vec<crate::providers::ModelOption>, String> {
         match provider {
             Provider::Ollama | Provider::LmStudio => crate::providers::local::models(provider).await,
-            Provider::Copilot => crate::providers::copilot::models().await,
+            Provider::Copilot => crate::providers::opencode::copilot_models().await,
+            Provider::Acp => crate::providers::acp_registry::models(&self.db),
+            Provider::Cloud(service) => crate::providers::opencode::models(*service).await,
             Provider::Claude => Ok(crate::providers::claude::models()),
             Provider::Codex => {
                 let home = std::env::var("HOME").unwrap_or_else(|_| "/".into());
                 self.codex.list_models(&home).await
             }
         }
+    }
+
+    pub fn stop_acp(&self, agent_id: &str) -> Result<(), String> {
+        self.local.stop_familiar(agent_id);
+        self.drain_queue(agent_id, &TurnOutcome::Stopped)
     }
 
     pub async fn settings_changed(&self, agent_id: &str) {
@@ -369,10 +390,7 @@ impl Runtime {
             .and_then(|m| m.into_iter().find(|m| m.id == id))
         {
             let _ = crate::attachments::attach(&self.db, std::slice::from_mut(&mut message));
-            // Keep incoming results for the next turn. Never replay commands or scheduled work.
-            if status == "paused" && message.source.as_deref().is_some_and(|s| {
-                s.starts_with(crate::helpers::SOURCE) || s.starts_with(crate::delegation::REPLY_SOURCE)
-            }) {
+            if status == "paused" && keeps_result(message.source.as_deref()) {
                 let _ = hold_result(&self.db, id);
             }
             message.status = status.to_string();
@@ -385,6 +403,8 @@ impl Runtime {
         let runtime = self.clone();
         tauri::async_runtime::spawn(async move {
             let outcome = runtime.run_turn(&agent_id, job.message_id, &job.text, job.source.as_deref(), &job.attachments).await;
+            let _ = crate::jobs::end(&runtime.db, job.message_id);
+            runtime.jobs_changed();
             crate::notify::turn_ended(&runtime.app, &agent_id, job.source.as_deref(), &outcome);
             crate::telegram::turn_ended(&agent_id, job.message_id, &outcome);
             if let Some(reply) = job.reply {
@@ -405,6 +425,8 @@ impl Runtime {
         match next {
             Some(job) => {
                 self.update_status(job.message_id, agent_id, "done");
+                let _ = crate::jobs::start(&self.db, job.message_id);
+                self.jobs_changed();
                 self.spawn_turn(agent_id.to_string(), job);
             }
             None => self.set_busy(agent_id, false),
@@ -476,8 +498,8 @@ impl Runtime {
         let prompt = crate::side::framed(asker, message);
         let (tx, rx) = mpsc::unbounded_channel();
         let started = match agent.provider {
-            Provider::Ollama | Provider::LmStudio | Provider::Copilot => crate::providers::local::history(&self.db, message_id)
-                .and_then(|history| self.local.start(&agent, &lane.key, history, &prompt, tx)),
+            Provider::Ollama | Provider::LmStudio | Provider::Copilot | Provider::Acp | Provider::Cloud(_) => crate::providers::local::history(&self.db, message_id)
+                .and_then(|history| self.local.start(&self.db, &agent, &lane.key, history, &prompt, tx)),
             Provider::Codex => self.codex_for(&agent).start_turn_in(&agent, Some(&lane), &prompt, &[], tx).await,
             Provider::Claude => self.claude.start_turn_in(&agent, Some(&lane), &prompt, &[], tx).await,
         };
@@ -529,7 +551,7 @@ impl Runtime {
         }
         let (tx, rx) = mpsc::unbounded_channel();
         let started = match agent.provider {
-            Provider::Ollama | Provider::LmStudio | Provider::Copilot => self.local.start(&agent, &lane.key, vec![], prompt, tx),
+            Provider::Ollama | Provider::LmStudio | Provider::Copilot | Provider::Acp | Provider::Cloud(_) => self.local.start(&self.db, &agent, &lane.key, vec![], prompt, tx),
             Provider::Codex => self.codex.start_turn_in(&agent, Some(&lane), prompt, &[], tx).await,
             Provider::Claude => self.claude.start_turn_in(&agent, Some(&lane), prompt, &[], tx).await,
         };
@@ -545,7 +567,7 @@ impl Runtime {
     pub async fn start_lane(&self, agent: &Agent, lane: &Lane, prompt: &str, tx: mpsc::UnboundedSender<ProviderEvent>) -> Result<(), String> {
         crate::remote::ready(&self.db, agent, crate::remote::quick_setup, crate::remote::probe).await?;
         match agent.provider {
-            Provider::Ollama | Provider::LmStudio | Provider::Copilot => self.local.start(agent, &lane.key, vec![], prompt, tx),
+            Provider::Ollama | Provider::LmStudio | Provider::Copilot | Provider::Acp | Provider::Cloud(_) => self.local.start(&self.db, agent, &lane.key, vec![], prompt, tx),
             Provider::Codex => self.codex_for(agent).start_turn_in(agent, Some(lane), prompt, &[], tx).await,
             Provider::Claude => self.claude.start_turn_in(agent, Some(lane), prompt, &[], tx).await,
         }
@@ -595,8 +617,8 @@ impl Runtime {
         }
         let (tx, rx) = mpsc::unbounded_channel();
         let started = match agent.provider {
-            Provider::Ollama | Provider::LmStudio | Provider::Copilot => crate::providers::local::history(&self.db, message_id)
-                .and_then(|history| self.local.start(&agent, agent_id, history, &input.text, tx)),
+            Provider::Ollama | Provider::LmStudio | Provider::Copilot | Provider::Acp | Provider::Cloud(_) => crate::providers::local::history(&self.db, message_id)
+                .and_then(|history| self.local.start(&self.db, &agent, agent_id, history, &input.text, tx)),
             Provider::Codex => self.codex_for(&agent).start_turn(&agent, &input.text, &input.images, tx).await,
             Provider::Claude => self.claude.start_turn(&agent, &input.text, &input.images, tx).await,
         };
@@ -605,7 +627,7 @@ impl Runtime {
                 // A stop that came while the turn was starting found nothing to interrupt yet.
                 if self.take_stop(agent_id) {
                     match agent.provider {
-                        Provider::Ollama | Provider::LmStudio | Provider::Copilot => self.local.stop(agent_id),
+                        Provider::Ollama | Provider::LmStudio | Provider::Copilot | Provider::Acp | Provider::Cloud(_) => self.local.stop(agent_id),
                         Provider::Codex => drop(self.codex_for(&agent).stop(agent_id).await),
                         Provider::Claude => self.claude.stop(agent_id).await,
                     }

@@ -1,5 +1,5 @@
 import { getVersion } from "@tauri-apps/api/app";
-import { createEffect, createSignal, For, Match, onSettled, Show, Switch } from "solid-js";
+import { createEffect, createSignal, For, lazy, Loading, Match, onSettled, Show, Switch } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { api, createFetch, errorText, type Agent, type DockEdge, type Settings } from "./api";
 import BotAvatar from "./BotAvatar";
@@ -11,9 +11,6 @@ import { appIcon, readMode, setAppIcon, setMode, type AppIconSetting, type ModeS
 import nightIcon from "./assets/icon-night.svg";
 import paperIcon from "./assets/icon-paper.svg";
 import { BarsIcon, BellIcon, ChannelIcon, CloseIcon, DownloadIcon, GearIcon, LinkIcon, PaletteIcon, PhoneIcon, PlugIcon, KeyIcon, ScrollIcon, ShieldIcon, VaultIcon } from "./icons";
-import ChannelsPage from "./ChannelsPage";
-import SkillsPage from "./SkillsPage";
-import ConnectorsPage from "./ConnectorsPage";
 import LinkedMacsPage from "./LinkedMacsPage";
 import PhonePage from "./PhonePage";
 import { shortcutFromKey, shortcutLabel } from "./quick";
@@ -24,6 +21,10 @@ import UsagePage from "./UsagePage";
 import PermissionsPage from "./PermissionsPage";
 import VaultPage from "./VaultPage";
 import "./settings.css";
+
+const SkillsPage = lazy(() => import("./SkillsPage"));
+const ChannelsPage = lazy(() => import("./ChannelsPage"));
+const ConnectorsPage = lazy(() => import("./ConnectorsPage"));
 
 const APP_ICONS: { value: AppIconSetting; label: string; art: string[] }[] = [
   { value: "auto", label: "Match appearance", art: [paperIcon, nightIcon] },
@@ -281,17 +282,17 @@ export type SettingsSection = "general" | "models" | "appearance" | "notificatio
 /** The sections, with words the ⌘K palette also finds them by. */
 export const SETTINGS_SECTIONS: { id: SettingsSection; label: string; icon: () => JSX.Element; keywords: string }[] = [
   { id: "general", label: "General", icon: GearIcon, keywords: "dock about menu bar quick ask shortcut hotkey background login awake sleep" },
-  { id: "models", label: "Models & plans", icon: KeyIcon, keywords: "accounts providers subscriptions sign in codex chatgpt claude github copilot opencode billing api key local ollama lm studio" },
+  { id: "models", label: "Models & plans", icon: KeyIcon, keywords: "accounts providers subscriptions sign in codex chatgpt claude github copilot opencode zen google gemini xai grok deepseek openrouter mistral groq moonshot kimi zai glm minimax acp registry agents local command billing api key local ollama lm studio" },
   { id: "appearance", label: "Appearance", icon: PaletteIcon, keywords: "theme dark light mode app icon colors" },
   { id: "notifications", label: "Notifications", icon: BellIcon, keywords: "alerts banners finished approvals rituals" },
   { id: "vault", label: "Vault", icon: VaultIcon, keywords: "keychain passwords logins api keys cards secrets" },
-  { id: "connectors", label: "Connectors", icon: PlugIcon, keywords: "mcp servers linear notion github sentry jira oauth sign in apps integrations" },
+  { id: "connectors", label: "Connectors", icon: PlugIcon, keywords: "mcp servers linear notion github sentry jira oauth sign in apps integrations convex shadcn mailgun" },
   { id: "permissions", label: "Permissions", icon: ShieldIcon, keywords: "approvals rules commands ask allow" },
   { id: "links", label: "Linked Macs", icon: LinkIcon, keywords: "link pair tailscale tailnet other mac devices" },
   { id: "phone", label: "Phone", icon: PhoneIcon, keywords: "phone iphone android mobile companion pair tailscale" },
   { id: "usage", label: "Usage", icon: BarsIcon, keywords: "tokens plan limits rate" },
   { id: "updates", label: "Updates", icon: DownloadIcon, keywords: "version release download" },
-  { id: "channels", label: "Channels", icon: ChannelIcon, keywords: "gmail slack daily brief telegram bot botfather chat messages away alerts" },
+  { id: "channels", label: "Channels", icon: ChannelIcon, keywords: "gmail slack daily brief telegram bot botfather discord whatsapp chat messages away alerts" },
   { id: "skills", label: "Skills", icon: ScrollIcon, keywords: "skill.md agent skills instructions procedures github import" },
 ];
 
@@ -339,7 +340,9 @@ export default function SettingsPage(props: { section?: SettingsSection; agents:
           <VaultPage agents={props.agents} />
         </Match>
         <Match when={section() === "connectors"}>
-          <ConnectorsPage agents={props.agents} />
+          <Loading fallback={<p role="status">Loading…</p>}>
+            <ConnectorsPage agents={props.agents} onOpenSection={setSection} />
+          </Loading>
         </Match>
         <Match when={section() === "permissions"}>
           <PermissionsPage onOpenVault={() => setSection("vault")} />
@@ -357,10 +360,14 @@ export default function SettingsPage(props: { section?: SettingsSection; agents:
           <UpdatesPage version={appVersion() ?? "0.5.0"} />
         </Match>
         <Match when={section() === "channels"}>
-          <ChannelsPage />
+          <Loading fallback={<p role="status">Loading…</p>}>
+            <ChannelsPage />
+          </Loading>
         </Match>
         <Match when={section() === "skills"}>
-          <SkillsPage agents={props.agents} />
+          <Loading fallback={<p role="status">Loading…</p>}>
+            <SkillsPage agents={props.agents} />
+          </Loading>
         </Match>
       </Switch>
     </div>
