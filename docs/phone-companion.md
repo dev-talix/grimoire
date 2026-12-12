@@ -13,7 +13,7 @@ still chat and answer questions. The phone hides controls the Mac cannot use.
 1. Quit Grimoire, including its menu bar helper. Copy `~/Library/Application Support/dev.talix.grimoire`
    to a private backup before you open the beta. It uses the same data folder and may upgrade it.
    Keep the old app and open the unzipped Mac beta separately. Run just one copy at a time.
-2. On iPhone, use iOS 17 or later and a device included in the development profile. Connect it to
+2. On iPhone, install the internal build in TestFlight on iOS 17 or later. For a development IPA, use a device included in the development profile. Connect it to
    the Mac. In Xcode, open **Window > Devices and Simulators**, select the phone and add the IPA
    under **Installed Apps**. Development builds require Developer Mode on the iPhone.
 3. On Android 8 or later, transfer and open the signed APK. Dictation needs Android 12 or later
@@ -25,17 +25,30 @@ which includes the device provisioning profile.
 
 ## Connect a phone
 
-1. Keep Grimoire running on a Mac signed in to your account. Connect the Mac and phone to the
-   same Tailscale network. In Settings, choose Phone. The Background controls let you start at
-   login and keep the Mac awake. A sleeping or logged-out Mac cannot answer.
-2. Choose **Show a pairing code**. In the native app, scan the QR code or enter the address and
-   eight-character code. In a browser, open the address and type the code. Use a separate code
-   for each pairing. Name the device and tap **Pair**.
-3. To read the daily brief, enable **Share brief** beside that phone on the Mac. This starts off
-   for every phone. Choose **Prepare my day** on the Mac or set an optional read-only schedule.
+1. On your Mac, open **Settings > Phone**. Turn on **Local network** for direct connections at home.
+   Keep the Mac awake and Grimoire running. The Background switches are optional.
+2. For access away from home, sign both devices into the same Tailscale network. Have Tailscale
+   running on the Mac when you show the QR code so the phone learns both routes.
+3. Choose **Show a pairing code**. In Grimoire on your phone, tap **Scan QR code** and scan
+   the Mac screen. Allow local network access if prompted. Name the phone and tap **Pair**.
+   The scanner verifies the Mac using the certificate fingerprint in the QR code.
+4. With both routes paired, leave **Automatic** selected. The phone checks the local network
+   first and tries Tailscale if the Mac is unreachable. Open phone settings to see which route
+   connected, or select **Local network only** or **Tailscale only**.
+5. On the Mac, **Share brief** allows one phone to read Today. **Linked chat** allows that phone
+   to read and send text to agents on linked Macs. Both are off by default. Linked Macs must
+   still be connected to the paired Mac over Tailscale. Files, Stop and approvals for a linked
+   agent stay on its home Mac.
 
-The QR is generated on your Mac. It contains the address and one-time code. The code expires
-after ten minutes or five wrong guesses. There is also a limit of 20 attempts per minute.
+Manual pairing uses the Tailscale address and eight-character code. Browser pairing also uses
+Tailscale. Older phones keep their existing pairing. To add a missing route, unpair and scan a
+fresh QR code with both networks available. Each code expires after ten minutes, five wrong
+guesses or one successful pairing. Grimoire limits pairing to 20 attempts a minute.
+
+If local access fails, check that both devices use the same private IPv4 subnet. Guest Wi-Fi may
+isolate clients. Allow Grimoire in Local Network privacy settings and check the Mac firewall.
+A different device at an old address cannot pass the certificate check. A network error during
+a send can leave the outcome uncertain. Check the chat before sending again.
 
 ## What you can do
 
@@ -57,6 +70,9 @@ after ten minutes or five wrong guesses. There is also a limit of 20 attempts pe
 - **Today** shows waiting decisions, drafts and active turns. A shared brief contains the latest
   snapshot for the Mac’s current day, including selected email and Slack details. The phone can
   read it aloud. It cannot start a refresh, change sources, or retrieve earlier days.
+- **Calls** stay with you. Ask a familiar to include a line such as `Call: +1 212 555 0103` in
+  its reply. Tap **Open Phone** to review the number in the system dialer. You decide whether
+  to place the call. Voice chat never places calls.
 - **Inbox** puts time-sensitive approvals first. Allow once, deny, answer a question or dismiss it.
   Lasting permissions can only be granted on the Mac.
 - **Drafts** lets you edit a message and open it in Mail or copy it to another app. You press
@@ -77,12 +93,17 @@ the native apps. The browser page ships with the desktop build and needs no mobi
 ## Connection and access
 
 The Mac listens on port 47621 only while a pairing code or paired phone exists. It binds to the
-Mac’s Tailscale addresses and checks peers through the signed Tailscale CLI. Traffic uses HTTP
-inside the encrypted tunnel. The native apps check the VPN route and refuse redirects. Keep
-Tailscale connected when using the browser. Do not forward the port to the internet.
+individual private Wi-Fi and Ethernet IPv4 addresses for HTTPS. Only peers on the same subnet
+can use that listener. The Mac keeps the private key in Keychain. Native apps pin the SHA-256
+fingerprint of the leaf certificate from the QR code. Bonjour advertises a service identifier
+based on the first 16 hex characters of the fingerprint. Discovery never supplies trust.
+
+On Tailscale addresses the Mac checks peers through the signed Tailscale CLI. Traffic uses HTTP
+inside the encrypted tunnel. The native apps check the VPN route and refuse redirects.
+The web app is only served on Tailscale. Do not forward this port to the internet.
 
 A pairing gives access to the active chats, file upload for supported agents, stopping turns,
-decisions and drafts on this Mac. Linked Macs and side chats stay out of reach. Remove a phone in
+decisions and drafts on this Mac. Linked chat is optional. Side chats remain private. Remove a phone in
 Settings to revoke access and alerts. You can also unpair while connected. **Forget this Mac**
 when offline only clears the app’s local pairing. Remove the phone on the Mac as well.
 
@@ -96,7 +117,8 @@ All paths are on port 47621. Responses are JSON. Errors are `{ "error": "..." }`
 
 | Method and path | Body | Answer |
 |---|---|---|
-| `GET /` | | The phone app |
+| `GET /` | | The browser app on Tailscale |
+| `GET /api/health` | | `{}` without credentials |
 | `POST /api/pair` | `{ code, name }` | `{ token, deviceId, mac }` |
 | `GET /api/hello` | | `{ mac, device, version, companionVersion }` |
 | `POST /api/unpair` | | `{}` |
@@ -118,7 +140,7 @@ All paths are on port 47621. Responses are JSON. Errors are `{ "error": "..." }`
 `companionVersion` is 2 for Macs that support Today, Stop, file uploads and push registration.
 Treat a missing value as version 1. Also check the familiar’s `acceptsFiles` flag before uploading.
 
-Inbox ids travel in the body, since approval ids come from the CLIs and may hold any character. `kind` is the item's kind, so a question's answer can never reach an approval. For an approval, `answer` is `once` or `deny`. `Familiar` is `{ id, name, provider, model, avatar, acceptsFiles, recent? }`.
+Inbox ids travel in the body, since approval ids come from the CLIs and may hold any character. `kind` is the item's kind, so a question's answer can never reach an approval. For an approval, `answer` is `once` or `deny`. `Familiar` is `{ id, name, provider, model, avatar, acceptsFiles, home?, recent? }`.
 
 A file can accompany empty text. Encode the bytes as standard padded base64 without a data URL
 prefix. Replies and events include only attachment names, kinds and sizes. Only an authenticated
@@ -134,6 +156,7 @@ current `seq`, then pass the last `seq` you saw. Each event has a `kind` and a `
 - `inbox` signals an inbox change.
 - `drafts` signals a change. Refresh the list.
 - `familiars` signals a change. Refresh the list.
+- `linked` asks phones with linked chat enabled to refresh the list and any open linked chat.
 - `chat` carries `{ agentId }`. The familiar switched chats on the Mac, so reload its conversation.
 
 A response with `reset: true` means the phone missed events, so it reloads everything.

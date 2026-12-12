@@ -5,6 +5,12 @@ import java.util.Locale;
 /** Checks for what the page asks of the app. Plain Java, so unit tests run without Android. */
 final class Rules {
     static final int PORT = 47621;
+    static final int MAX_LAN_ORIGINS = 16;
+    static final String NSD_SERVICE_TYPE = "_grimoire._tcp.";
+    static final String MODE_AUTO = "auto";
+    static final String MODE_LAN = "lan";
+    static final String MODE_TAILSCALE = "tailscale";
+    private static final char[] HEX = "0123456789abcdef".toCharArray();
 
     private Rules() {}
 
@@ -45,6 +51,130 @@ final class Rules {
         if (host == null) return false;
         String literal = host.contains(":") ? "[" + host + "]" : host;
         return macOrigin("http://" + literal + ":" + PORT) != null;
+    }
+
+    /** True for RFC1918 private IPv4 octets: 10/8, 172.16/12, or 192.168/16. */
+    static boolean isPrivateIpv4(int[] octets) {
+        if (octets == null || octets.length != 4) return false;
+        if (octets[0] == 10) return true;
+        if (octets[0] == 172 && octets[1] >= 16 && octets[1] <= 31) return true;
+        return octets[0] == 192 && octets[1] == 168;
+    }
+
+    /**
+     * Strict canonical LAN origin: https://<RFC1918_IPv4>:47621 only. No trailing slash, path,
+     * hostnames, IPv6, public IPs, or other ports.
+     */
+    static String lanOrigin(String value) {
+        if (value == null || !value.startsWith("https://")) return null;
+        String rest = value.substring("https://".length());
+        int colon = rest.indexOf(':');
+        if (colon < 0) return null;
+        String port = rest.substring(colon + 1);
+        if (!port.equals(String.valueOf(PORT))) return null;
+        int[] octets = ipv4(rest.substring(0, colon));
+        if (!isPrivateIpv4(octets)) return null;
+        return "https://" + octets[0] + "." + octets[1] + "." + octets[2] + "." + octets[3] + ":" + PORT;
+    }
+
+    /** Canonical LAN origin from a resolved host string and port, restricted to private IPv4. */
+    static String lanOriginFromHostPort(String host, int port) {
+        if (host == null || port != PORT) return null;
+        int[] octets = ipv4(host);
+        if (!isPrivateIpv4(octets)) return null;
+        return "https://" + octets[0] + "." + octets[1] + "." + octets[2] + "." + octets[3] + ":" + PORT;
+    }
+
+    /** Lowercase 64-hex SHA-256 of the Mac's DER leaf certificate. */
+    static boolean certPin(String value) {
+        if (value == null || value.length() != 64) return false;
+        for (int i = 0; i < 64; i++) {
+            char c = value.charAt(i);
+            boolean hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+            if (!hex) return false;
+        }
+        return true;
+    }
+
+    static byte[] decodeHex32(String hex64) {
+        if (!certPin(hex64)) return null;
+        byte[] out = new byte[32];
+        for (int i = 0; i < 32; i++) {
+            int hi = Character.digit(hex64.charAt(i * 2), 16);
+            int lo = Character.digit(hex64.charAt(i * 2 + 1), 16);
+            out[i] = (byte) ((hi << 4) | lo);
+        }
+        return out;
+    }
+
+    static String encodeHex(byte[] bytes) {
+        if (bytes == null) return null;
+        char[] out = new char[bytes.length * 2];
+        for (int i = 0; i < bytes.length; i++) {
+            int v = bytes[i] & 0xff;
+            out[i * 2] = HEX[v >>> 4];
+            out[i * 2 + 1] = HEX[v & 0x0f];
+        }
+        return new String(out);
+    }
+
+    /** Expected Bonjour instance name for a paired Mac: Grimoire-<first 16 hex of pin>. */
+    static String nsdInstanceName(String pin) {
+        return certPin(pin) ? "Grimoire-" + pin.substring(0, 16) : null;
+    }
+
+    static boolean matchesNsdInstance(String serviceName, String pin) {
+        String expected = nsdInstanceName(pin);
+        return expected != null && expected.equals(serviceName);
+    }
+
+    /** Android NsdManager varies leading/trailing dots on reported service types across OS versions. */
+    static boolean isGrimoireServiceType(String serviceType) {
+        if (serviceType == null) return false;
+        String s = serviceType.toLowerCase(Locale.ROOT);
+        while (s.startsWith(".")) s = s.substring(1);
+        while (s.endsWith(".")) s = s.substring(0, s.length() - 1);
+        return "_grimoire._tcp".equals(s);
+    }
+
+    /** Canonical connection mode ("auto", "lan", or "tailscale"), or null. */
+    static String connectionMode(String value) {
+        if (MODE_AUTO.equals(value) || MODE_LAN.equals(value) || MODE_TAILSCALE.equals(value)) return value;
+        return null;
+    }
+
+    /** Literal host string extracted from a canonical Tailscale or LAN origin, without brackets. */
+    static String hostOfOrigin(String origin) {
+        if (origin == null) return null;
+        String rest;
+        if (origin.startsWith("http://")) rest = origin.substring("http://".length());
+        else if (origin.startsWith("https://")) rest = origin.substring("https://".length());
+        else return null;
+        String suffix = ":" + PORT;
+        if (!rest.endsWith(suffix)) return null;
+        String host = rest.substring(0, rest.length() - suffix.length());
+        if (host.startsWith("[") && host.endsWith("]")) host = host.substring(1, host.length() - 1);
+        return host.isEmpty() ? null : host;
+    }
+
+    /** Raw IPv4 (4 bytes) or IPv6 (16 bytes) for a canonical origin, avoiding any DNS lookup. */
+    static byte[] literalAddressBytes(String origin) {
+        String host = hostOfOrigin(origin);
+        if (host == null) return null;
+        int[] v4 = ipv4(host);
+        if (v4 != null) {
+            return new byte[] {(byte) v4[0], (byte) v4[1], (byte) v4[2], (byte) v4[3]};
+        }
+        int[] v6 = ipv6(host);
+        if (v6 != null) {
+            byte[] out = new byte[16];
+            for (int i = 0; i < 8; i++) {
+                out[i * 2] = (byte) ((v6[i] >>> 8) & 0xff);
+                out[i * 2 + 1] = (byte) (v6[i] & 0xff);
+            }
+            return out;
+        }
+        return null;
     }
 
     static int[] ipv4(String s) {

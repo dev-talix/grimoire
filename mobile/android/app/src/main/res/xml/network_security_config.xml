@@ -1,8 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  The Mac speaks plain HTTP inside the tailnet, which WireGuard encrypts. Network security config
-  can't express an address range, so cleartext is allowed here and MacClient refuses every host
-  that isn't a literal Tailscale address on port 47621. The WebView only loads bundled https pages.
+  On the local network, MacClient speaks HTTPS with exact DER leaf certificate pinning and no
+  system CA fallback. Over Tailscale, the Mac speaks HTTP inside the WireGuard tunnel. Network
+  security config can't express a literal address range, so cleartext is allowed here while
+  MacClient restricts cleartext HTTP strictly to literal Tailscale addresses bound to the VPN on
+  port 47621. The WebView only loads bundled https pages.
 -->
 <network-security-config>
     <base-config cleartextTrafficPermitted="true">

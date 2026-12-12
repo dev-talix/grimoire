@@ -52,7 +52,7 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
         guard let url = action.request.url else { return decisionHandler(.cancel) }
         if AppContent.isAppURL(url) { return decisionHandler(.allow) }
         if url.absoluteString == "about:blank", action.targetFrame?.isMainFrame == false { return decisionHandler(.allow) }
-        if action.targetFrame?.isMainFrame != false { openOutside(url) }
+        if action.targetFrame?.isMainFrame != false { openOutside(url, action: action) }
         decisionHandler(.cancel)
     }
 
@@ -70,9 +70,13 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
         webView.load(URLRequest(url: AppContent.start))
     }
 
-    private func openOutside(_ url: URL) {
+    private func openOutside(_ url: URL, action: WKNavigationAction) {
         guard let scheme = url.scheme?.lowercased(), Self.externalSchemes.contains(scheme) else { return }
         if scheme == "http" || scheme == "https", url.host?.isEmpty ?? true { return }
+        if scheme == "tel" {
+            guard action.navigationType == .linkActivated,
+                  url.absoluteString.range(of: #"^tel:\+[1-9][0-9]{6,14}$"#, options: .regularExpression) != nil else { return }
+        }
         UIApplication.shared.open(url)
     }
 
@@ -80,7 +84,7 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
 
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
         // target=_blank and window.open go to the system instead of a new web view.
-        if let url = action.request.url { openOutside(url) }
+        if let url = action.request.url { openOutside(url, action: action) }
         return nil
     }
 

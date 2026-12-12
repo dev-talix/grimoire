@@ -1,4 +1,6 @@
 import { createEffect, createSignal, For, Show } from "solid-js";
+import { RouteChoice } from "./Pair";
+import type { Mode, Routes } from "./pairing";
 import { api, errorText, type PushStatus } from "./api";
 import { device, native, type Registration } from "./native";
 
@@ -11,7 +13,11 @@ const CONNECTION_LABEL: Record<Connection, string> = {
   offline: "Can't reach your Mac. Retrying.",
 };
 
-export function TopBar(props: { mac: string; connection: Connection; onSettings: () => void }) {
+function routeName(routes?: Routes) {
+  return routes?.route === "lan" ? "Local network" : routes?.route === "tailscale" ? "Tailscale" : "";
+}
+
+export function TopBar(props: { mac: string; routes?: Routes; connection: Connection; onSettings: () => void }) {
   return (
     <header class="topbar">
       <div class="topbar-title">
@@ -19,6 +25,7 @@ export function TopBar(props: { mac: string; connection: Connection; onSettings:
         <span class="topbar-mac">
           <span class={`dot ${props.connection}`} role="img" aria-label={CONNECTION_LABEL[props.connection]} />
           {props.connection === "offline" ? "Offline" : props.mac || "Your Mac"}
+          <Show when={props.connection === "online" && routeName(props.routes)}>{(label) => <span> · {label()}</span>}</Show>
         </span>
       </div>
       <button class="icon-button" aria-label="Settings" onClick={props.onSettings}>
@@ -28,7 +35,8 @@ export function TopBar(props: { mac: string; connection: Connection; onSettings:
       </button>
       <Show when={props.connection === "offline"}>
         <p class="offline-line" role="status">
-          {CONNECTION_LABEL.offline} Check that Tailscale is on.
+          {CONNECTION_LABEL.offline} {props.routes?.mode === "lan" ? "Check Wi-Fi and local network access."
+            : props.routes?.mode === "tailscale" || !native ? "Check Tailscale on both devices." : "Check Wi-Fi or turn on Tailscale."}
         </p>
       </Show>
     </header>
@@ -79,6 +87,8 @@ export function Toast(props: { text: string; onOpen: () => void }) {
 }
 
 export function Settings(props: {
+  routes?: Routes;
+  changeMode: (mode: Mode) => Promise<void>;
   supported: boolean | undefined;
   mac: string;
   /** The notification permission, or null when this browser can't show notifications here. */
@@ -108,6 +118,17 @@ export function Settings(props: {
       setSaving(false);
     }
   };
+  const changeMode = async (mode: Mode) => {
+    setSaving(true);
+    setError("");
+    try {
+      await props.changeMode(mode);
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setSaving(false);
+    }
+  };
   const [leaving, setLeaving] = createSignal(false);
   const unpair = async () => {
     setLeaving(true);
@@ -128,6 +149,19 @@ export function Settings(props: {
             Done
           </button>
         </div>
+        <Show when={props.routes}>{(routes) => (
+          <section class="sheet-row">
+            <p class="row-title">{props.offline ? "Trying to reconnect" : routeName(routes()) || "Connecting"}</p>
+            <Show when={routes().hasLan && routes().hasTailscale} fallback={
+              <p class="row-note">{routes().hasLan
+                ? "To add remote access, connect Tailscale on the Mac and pair again using a new QR code."
+                : "To add local access, turn on Local network on your Mac and pair again using the QR code."}</p>
+            }>
+              <RouteChoice mode={routes().mode} disabled={saving() || leaving()} select={(mode) => void changeMode(mode)} />
+              <p class="row-note">Automatic prefers your local network and switches to Tailscale when the Mac is out of reach.</p>
+            </Show>
+          </section>
+        )}</Show>
         <Show when={props.supported === false}>
           <section class="sheet-row">
             <div>

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { Draft, InboxItem } from "../api";
 import type { Message } from "./api";
-import { canSubmit, encodeFile, messageStatus, scaledPhoto, voiceAnswer, voiceProgress, applyChatEvent, backoff, draftAlert, inboxAlert, mergeHistory, pendingDrafts, phoneOptions, replyAlert, sortInbox, titleText } from "./logic";
+import { callNumber, canSubmit, encodeFile, messageStatus, scaledPhoto, voiceAnswer, voiceProgress, applyChatEvent, backoff, draftAlert, inboxAlert, mergeHistory, pendingDrafts, phoneOptions, replyAlert, sortInbox, titleText } from "./logic";
 
 const msg = (id: number, text: string, extra: Partial<Message> = {}): Message => ({
   id,
@@ -200,4 +200,13 @@ test("large photos fit the long edge without stretching or enlarging them", () =
   expect(scaledPhoto(4032, 3024)).toEqual({ width: 2048, height: 1536 });
   expect(scaledPhoto(3024, 4032)).toEqual({ width: 1536, height: 2048 });
   expect(scaledPhoto(900, 700)).toEqual({ width: 900, height: 700 });
+});
+
+test("a labeled international call target opens only a plain number", () => {
+  expect(callNumber("Ask for the owner.\nCall: +1 (212) 555-0103")).toBe("+12125550103");
+  expect(callNumber("Phone: +442071234567")).toBe("+442071234567");
+  for (const input of ["+12125550103", "911", "+01234567", "*72+12125550103", "+12125550103;23", "+12125550103,98", "+12125550103#",
+    "tel:+12125550103", "+12125550103%23", "+12125550103 ext 2", "+1234567890123456"]) {
+    expect(callNumber(input === "+12125550103" ? input : "Call: " + input)).toBeNull();
+  }
 });

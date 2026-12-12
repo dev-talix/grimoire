@@ -32,6 +32,10 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         self.controller = controller
     }
 
+    func sceneWillEnterForeground(_ scene: UIScene) {
+        controller?.bridge.willEnterForeground()
+    }
+
     func sceneDidEnterBackground(_ scene: UIScene) {
         controller?.bridge.enteredBackground()
     }

@@ -1,13 +1,8 @@
-//! The phone companion. Grimoire serves a small web app to the owner's phone over their Tailscale
-//! tailnet: the inbox, drafts, and chat with this Mac's familiars. See docs/phone-companion.md.
-//!
-//! The server listens on port 47621 on the addresses Tailscale reports for this Mac, only while a
-//! phone is paired or a pairing code is live. It drops connections from anything Tailscale doesn't
-//! list as a peer or as this Mac, the same check linked Macs use. Pairing trades a one-time code for
-//! a token; tokens live in the Keychain and every API call carries one. The phone never picks who
-//! acts: chat reaches only familiars that live here, and inbox items and drafts name their familiar.
-//! A message may carry one file. The phone sees its name, kind, and size, never where it's saved.
+//! The phone companion serves native apps over pinned LAN HTTPS or Tailscale. The browser
+//! companion stays on Tailscale. Both routes share pairing codes, Keychain tokens and revocation.
+//! Linked Mac chat and brief access each require a separate grant for this phone.
 
+mod lan;
 pub(crate) mod push;
 
 use crate::approvals::{Decision, Request};
@@ -23,7 +18,9 @@ use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpListener;
+#[cfg(test)]
+use tokio::net::TcpStream;
 use tokio::sync::Semaphore;
 use tokio::task::AbortHandle;
 use tokio::time::Instant;
@@ -43,12 +40,12 @@ const BIND_RETRY: Duration = Duration::from_secs(60);
 const MAX_CONNECTIONS: usize = 32;
 const MAX_PHONES: usize = 10;
 const MAX_TEXT_CHARS: usize = 20_000;
+const LOCAL: &str = "companion_local";
 /// The setting that lists paired phones. Their tokens are in the Keychain.
 const PHONES: &str = "companion_phones";
 /// How stale a phone's last-seen time may get before it's saved again.
 const SEEN_EVERY_MS: i64 = 60_000;
 const CHANGED: &str = "companion_changed";
-const NO_CLI: &str = "Grimoire can't find Tailscale's command-line tool, so the phone companion is off. Make sure the Tailscale app is installed.";
 const CSP: &str = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
 
 /// What a paired phone may do here. The app runs it through the runtime and the approval gate.
@@ -97,11 +94,14 @@ pub struct Phone {
     pub last_seen: Option<i64>,
     #[serde(default)]
     pub share_brief: bool,
+    #[serde(default)]
+    pub linked_chat: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PairingCode {
+    pub lan: Option<lan::Route>,
     pub code: String,
     /// Milliseconds since the epoch.
     pub expires_at: i64,
@@ -113,6 +113,9 @@ pub struct PairingCode {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CompanionStatus {
+    pub lan: Option<lan::Route>,
+    pub local_enabled: bool,
+    pub pairing_live: bool,
     pub listening: bool,
     pub urls: Vec<String>,
     pub error: Option<String>,
@@ -127,6 +130,7 @@ struct Pairing {
 
 #[derive(Default)]
 struct Server {
+    lan: Option<lan::Route>,
     urls: Vec<String>,
     error: Option<String>,
     /// This Mac's own tailnet addresses, which may also open the app.
@@ -151,9 +155,11 @@ pub struct Companion {
     /// Held while the phone list is read, changed, and saved, so two changes can't undo each other.
     phones_lock: Mutex<()>,
     server: Mutex<Server>,
+    local: tokio::sync::Mutex<lan::Local>,
     /// Each address's server and the URL it answers at.
     bound: tokio::sync::Mutex<HashMap<IpAddr, (AbortHandle, String)>>,
     connections: Arc<Semaphore>,
+    lan_connections: Arc<Semaphore>,
 }
 
 fn token_key(phone: &str) -> String {
@@ -220,6 +226,24 @@ fn familiar_value(agent: &crate::db::Agent) -> Value {
     })
 }
 
+fn linked_familiar(agent: &Value) -> Option<Value> {
+    let id = agent["id"].as_str()?;
+    link::parse_remote(id)?;
+    Some(json!({
+        "id": id, "name": agent["name"], "provider": agent["provider"],
+        "model": agent["activeModel"].as_str().or_else(|| agent["model"].as_str()),
+        "avatar": agent["avatar"], "acceptsFiles": false,
+        "home": {"name": agent["home"]["name"], "online": agent["home"]["online"] == true}
+    }))
+}
+
+fn linked_message(value: &Value) -> Value {
+    json!({
+        "id": value["id"], "agentId": value["agentId"], "text": value["text"], "role": value["role"],
+        "status": value["status"], "source": value["source"], "createdAt": value["createdAt"], "updatedAt": value["updatedAt"]
+    })
+}
+
 /// An inbox item as the phone shows it. Always allow is a lasting grant, so it stays on the Mac.
 fn phone_item(mut item: crate::inbox::InboxItem) -> crate::inbox::InboxItem {
     item.options.retain(|o| o.value != "always");
@@ -234,6 +258,10 @@ fn phone_message(mut value: Value) -> Value {
         value["attachments"] = Value::Array(list);
     }
     value
+}
+
+fn health(head: &http::Head) -> bool {
+    head.method == "GET" && head.path == "/api/health"
 }
 
 /// Whether a request may carry a body past `BODY_LIMIT`: a message to a familiar, which may hold a file.
@@ -283,8 +311,10 @@ impl Companion {
             tokens: Mutex::new(HashMap::new()),
             phones_lock: Mutex::new(()),
             server: Mutex::new(Server::default()),
+            local: tokio::sync::Mutex::new(lan::Local::default()),
             bound: tokio::sync::Mutex::new(HashMap::new()),
             connections: Arc::new(Semaphore::new(MAX_CONNECTIONS)),
+            lan_connections: Arc::new(Semaphore::new(16)),
         };
         for phone in companion.phones()? {
             match companion.secrets.get(&token_key(&phone.id)) {
@@ -309,14 +339,22 @@ impl Companion {
     }
 
     fn share_brief(&self, id: &str, enabled: bool) -> Result<(), String> {
+        self.update_phone(id, "today", |phone| phone.share_brief = enabled)
+    }
+
+    fn linked_chat(&self, id: &str) -> bool {
+        self.phones().is_ok_and(|phones| phones.iter().any(|p| p.id == id && p.linked_chat))
+    }
+
+    fn update_phone(&self, id: &str, event: &str, change: impl FnOnce(&mut Phone)) -> Result<(), String> {
         {
             let _guard = self.phones_lock.lock().map_err(|_| "Phone list unavailable.")?;
             let mut phones = self.phones()?;
             let phone = phones.iter_mut().find(|p| p.id == id).ok_or("This phone is no longer paired.")?;
-            phone.share_brief = enabled;
+            change(phone);
             self.save_phones(&phones)?;
         }
-        self.record("today", Value::Null);
+        self.record(event, Value::Null);
         self.actions.changed();
         Ok(())
     }
@@ -396,7 +434,7 @@ impl Companion {
             companion.rebind().await;
         });
         let status = self.status()?;
-        Ok(PairingCode { code, expires_at, urls: status.urls, error: status.error })
+        Ok(PairingCode { code, expires_at, urls: status.urls, lan: status.lan, error: status.error })
     }
 
     fn pairing_live(&self, now: Instant) -> bool {
@@ -463,7 +501,7 @@ impl Companion {
         if let Err(e) = self.secrets.set(&token_key(&id), &token) {
             return (500, error(&format!("Couldn't save the phone's token in the Keychain: {e}")));
         }
-        phones.push(Phone { id: id.clone(), name, created_at: now_ms(), last_seen: Some(now_ms()), share_brief: false });
+        phones.push(Phone { id: id.clone(), name, created_at: now_ms(), last_seen: Some(now_ms()), share_brief: false, linked_chat: false });
         if let Err(e) = self.save_phones(&phones) {
             let _ = self.secrets.delete(&token_key(&id));
             return (500, error(&e));
@@ -484,12 +522,17 @@ impl Companion {
         }
     }
 
-    async fn events(&self, query: &str) -> Value {
+    async fn events(&self, phone: &str, query: &str) -> Value {
         let Some(after) = http::query_param(query, "after").and_then(|v| v.parse::<u64>().ok()) else {
             return json!({ "seq": self.events.head(), "epoch": self.events.epoch, "events": [], "reset": false });
         };
         let wait = http::query_param(query, "wait").and_then(|v| v.parse::<u64>().ok()).map_or(link::LONG_POLL, Duration::from_secs).min(link::LONG_POLL);
-        let batch = self.events.wait(after, wait).await;
+        let mut batch = self.events.wait(after, wait).await;
+        // Evaluate the grant after waiting. A phone can lose access during a long poll.
+        if !self.linked_chat(phone) {
+            batch.events.retain(|event| !event["payload"]["agentId"].as_str().is_some_and(link::is_remote)
+                && event["kind"] != "linked");
+        }
         json!({ "seq": batch.seq, "epoch": self.events.epoch, "events": batch.events, "reset": batch.reset })
     }
 
@@ -497,7 +540,23 @@ impl Companion {
 
     pub fn status(&self) -> Result<CompanionStatus, String> {
         let server = self.server.lock().map_err(|_| "companion state poisoned")?;
-        Ok(CompanionStatus { listening: !server.urls.is_empty(), urls: server.urls.clone(), error: server.error.clone(), phones: self.phones()? })
+        Ok(CompanionStatus {
+            listening: !server.urls.is_empty() || server.lan.is_some(),
+            urls: server.urls.clone(), lan: server.lan.clone(),
+            local_enabled: self.db.setting(LOCAL)?.map_or_else(|| !self.has_phones(), |value| value == "on"), pairing_live: self.pairing_live(Instant::now()),
+            error: server.error.clone(), phones: self.phones()?,
+        })
+    }
+
+    fn local_enabled(&self) -> Result<bool, String> {
+        Ok(self.db.setting(LOCAL)?.as_deref() == Some("on"))
+    }
+
+    async fn set_local(self: &Arc<Self>, enabled: bool) -> Result<(), String> {
+        self.db.set_setting(LOCAL, if enabled { "on" } else { "off" })?;
+        self.rebind().await;
+        self.actions.changed();
+        Ok(())
     }
 
     async fn trusts(&self, ip: IpAddr) -> bool {
@@ -506,13 +565,18 @@ impl Companion {
         own || self.network.trusts(ip).await
     }
 
-    /// Binds the port on this Mac's tailnet addresses while a phone is paired or a code is live, and
-    /// lets go of everything otherwise.
+    /// Keep both listeners open while paired or pairing. Refresh when the Mac changes networks.
     /// Boxed, since serving a phone's unpair comes back here.
     fn rebind(self: &Arc<Self>) -> BoxFuture<'_, ()> {
         Box::pin(async move {
             let mut bound = self.bound.lock().await;
             let wanted = self.has_phones() || self.pairing_live(Instant::now());
+            let local_enabled = wanted && self.local_enabled().unwrap_or(false);
+            let local = self.local.lock().await.refresh(self, local_enabled).await;
+            let (lan, local_error) = match local {
+                Ok(route) => (route, None),
+                Err(e) => (None, Some(e)),
+            };
             let checked = if wanted { self.network.addresses().await } else { Some(Vec::new()) };
             let found = checked.clone().unwrap_or_default();
             bound.retain(|ip, (server, _)| {
@@ -539,12 +603,16 @@ impl Companion {
             // IPv4 first: it's the one people type.
             let mut urls: Vec<String> = bound.values().map(|(_, u)| u.clone()).collect();
             urls.sort_by_key(|u| (u.contains('['), u.clone()));
-            let error = if !wanted {
+            let error = if !wanted || lan.is_some() {
                 None
+            } else if let Some(detail) = local_error {
+                Some(detail)
+            } else if found.is_empty() && !local_enabled {
+                Some("Connect Tailscale on this Mac or turn on Local network to pair over Wi-Fi.".into())
             } else if checked.is_none() {
-                Some(NO_CLI.to_string())
+                Some("No local network is available. Join Wi-Fi or install Tailscale on this Mac.".into())
             } else if found.is_empty() {
-                Some("Tailscale isn't connected on this Mac, so your phone can't reach it. Grimoire checks again every minute.".to_string())
+                Some("Join Wi-Fi or connect Tailscale on this Mac. Grimoire checks again every minute.".to_string())
             } else if !failures.is_empty() {
                 Some(format!("Grimoire couldn't listen on port {} at {}.", self.port, failures.join(", ")))
             } else {
@@ -552,7 +620,8 @@ impl Companion {
             };
             let changed = match self.server.lock() {
                 Ok(mut server) => {
-                    let changed = server.urls != urls || server.error != error;
+                    let changed = server.urls != urls || server.error != error || server.lan != lan;
+                    server.lan = lan;
                     server.urls = urls;
                     server.error = error;
                     server.own = found;
@@ -586,22 +655,26 @@ impl Companion {
             let companion = self.clone();
             tokio::spawn(async move {
                 if companion.trusts(from.ip()).await {
-                    companion.answer(stream).await;
+                    companion.answer(stream, None).await;
                 }
                 drop(permit);
             });
         }
     }
 
-    async fn answer(self: &Arc<Self>, mut stream: TcpStream) {
+    async fn answer<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(self: &Arc<Self>, mut stream: S, local_host: Option<&str>) {
         let deadline = Mutex::new(Instant::now() + READ_TIMEOUT);
         // The page and pairing are open to the tailnet; the rest of the API needs a token before its
         // body is read. Only a paired phone's message may be large, and it gets longer to arrive.
         let gate = |head: &http::Head| {
-            if head.path.starts_with("/api/") && !trusted_host(head.host.as_deref()) {
+            if let Some(host) = local_host {
+                if head.host.as_deref() != Some(host) || !head.path.starts_with("/api/") || !self.local_enabled().unwrap_or(false) {
+                    return Err(("403 Forbidden", "Use the paired Grimoire app on your phone."));
+                }
+            } else if head.path.starts_with("/api/") && !trusted_host(head.host.as_deref()) {
                 return Err(("403 Forbidden", "Open Grimoire at your Mac's Tailscale address."));
             }
-            let open = !head.path.starts_with("/api/") || head.path == "/api/pair";
+            let open = !head.path.starts_with("/api/") || head.path == "/api/pair" || health(head);
             if !open && self.phone_for(head.authorization.as_deref()).is_none() {
                 return Err(("401 Unauthorized", "This phone isn't paired. Pair it again from Grimoire's settings on your Mac."));
             }
@@ -636,7 +709,13 @@ impl Companion {
             }
             Some(Err(None)) | None => return,
         };
+        if local_host.is_some() && !self.local_enabled().unwrap_or(false) {
+            return;
+        }
         let reply = self.route(request).await;
+        if local_host.is_some() && !self.local_enabled().unwrap_or(false) {
+            return;
+        }
         let _ = tokio::time::timeout(WRITE_TIMEOUT, async {
             match reply {
                 Reply::Json(status, value) => {
@@ -666,6 +745,9 @@ impl Companion {
                 _ => Reply::Json(404, error("Not found.")),
             };
         }
+        if health(head) {
+            return Reply::Json(200, json!({}));
+        }
         if head.path == "/api/pair" {
             if head.method != "POST" {
                 return Reply::Json(404, error("Not found."));
@@ -675,8 +757,10 @@ impl Companion {
                 return Reply::Json(400, error("Bad pairing request."));
             }
             let (status, value) = self.pair(&request.body, Instant::now());
-            // A new phone keeps the port open; too many misses end the code and may close it.
-            self.rebind().await;
+            // Only closing an unused listener needs a refresh. Don't wait on the VPN CLI after pairing.
+            if !self.pairing_live(Instant::now()) && !self.has_phones() {
+                self.rebind().await;
+            }
             return Reply::Json(status, value);
         }
         let Some(phone) = self.phone_for(head.authorization.as_deref()) else {
@@ -696,12 +780,17 @@ impl Companion {
             ("GET", ["drafts"]) => crate::drafts::list(&self.db).and_then(to_value),
             ("POST", ["drafts", id, "send"]) => self.send_draft(id, &request.body),
             ("POST", ["drafts", id, "discard"]) => self.known_id(id).and_then(|_| self.actions.close_draft(id, false, None)).and_then(to_value),
-            ("GET", ["familiars"]) => self.familiars(),
+            ("GET", ["familiars"]) => self.familiars(self.linked_chat(&phone)),
+            ("GET" | "POST", ["familiars", id, "messages"]) if id.starts_with("peer:") || id.starts_with("peer%") => {
+                // encodeURIComponent escapes colons. Parse both segments before constructing a peer URL.
+                let id = id.replace("%3A", ":").replace("%3a", ":");
+                self.linked_messages(&phone, &id, &request).await
+            }
             ("GET", ["familiars", id, "messages"]) => self.messages(id, &head.query),
             ("POST", ["familiars", id, "messages"]) => self.send(id, &name, &request.body),
             ("POST", ["familiars", id, "stop"]) => self.stop(id, &request.body).await,
             ("GET", ["events"]) => {
-                let batch = self.events(&head.query).await;
+                let batch = self.events(&phone, &head.query).await;
                 // The phone may have been removed while it waited.
                 if !self.tokens.lock().is_ok_and(|t| t.contains_key(&phone)) {
                     return Reply::Json(401, error("This phone isn't paired. Pair it again from Grimoire's settings on your Mac."));
@@ -790,7 +879,40 @@ impl Companion {
         to_value(self.actions.close_draft(id, true, Some(edits))?)
     }
 
-    fn familiars(&self) -> Result<Value, String> {
+    async fn linked_messages(&self, phone: &str, id: &str, request: &http::Request) -> Result<Value, String> {
+        const DENIED: &str = "This familiar isn't available to this phone. Check linked chat in Phone settings on your Mac.";
+        if link::parse_remote(id).is_none() || !self.linked_chat(phone) {
+            return Err(DENIED.into());
+        }
+        let known = link::remote_familiars().into_iter().find(|agent| agent["id"] == id).ok_or(DENIED)?;
+        if known["home"]["online"] != true {
+            return Err("The linked Mac is offline. Open Grimoire and check Tailscale on that Mac.".into());
+        }
+        let reply = if request.head.method == "GET" {
+            let number = |key| http::query_param(&request.head.query, key).and_then(|v| v.parse::<i64>().ok());
+            let messages = link::messages(id, number("before"), Some(number("limit").unwrap_or(50).clamp(1, 200))).await?;
+            if !self.linked_chat(phone) { return Err(DENIED.into()); }
+            Value::Array(messages.iter().map(linked_message).collect())
+        } else {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Text { text: String }
+            let body = serde_json::from_slice::<Text>(&request.body).map_err(|_| "Only text can be sent to a linked Mac.")?;
+            let text = body.text.trim();
+            if text.is_empty() || text.chars().count() > MAX_TEXT_CHARS {
+                return Err(format!("Send between 1 and {MAX_TEXT_CHARS} characters."));
+            }
+            if !self.linked_chat(phone) { return Err(DENIED.into()); }
+            let sent = link::send(id, text).await?;
+            if !self.linked_chat(phone) {
+                return Err("Sent. Linked chat was turned off, so this phone can no longer see the reply.".into());
+            }
+            linked_message(&sent)
+        };
+        Ok(reply)
+    }
+
+    fn familiars(&self, linked: bool) -> Result<Value, String> {
         let recent: HashMap<_, _> = self.db.last_messages()?.into_iter().map(|m| {
             let preview = json!({
                 "role": m.role, "text": m.text.chars().take(140).collect::<String>(),
@@ -798,14 +920,23 @@ impl Companion {
             });
             (m.agent_id, preview)
         }).collect();
-        let familiars: Vec<Value> = self.db.list_agents()?.iter().map(|agent| {
+        let mut familiars: Vec<Value> = self.db.list_agents()?.iter().map(|agent| {
             let mut item = familiar_value(agent);
             if let Some(preview) = recent.get(&agent.id) {
                 item["recent"] = preview.clone();
             }
             item
         }).collect();
-        let here: Vec<String> = self.actions.busy().into_iter().filter(|id| !link::is_remote(id)).collect();
+        let mut here: Vec<String> = self.actions.busy().into_iter().filter(|id| !link::is_remote(id)).collect();
+        if linked {
+            let busy = link::remote_busy();
+            for agent in link::remote_familiars() {
+                if let Some(item) = linked_familiar(&agent) {
+                    if busy.iter().any(|id| item["id"] == *id) { here.push(item["id"].as_str().unwrap_or_default().into()); }
+                    familiars.push(item);
+                }
+            }
+        }
         Ok(json!({ "familiars": familiars, "busy": here }))
     }
 
@@ -971,7 +1102,8 @@ fn running() -> Result<&'static Arc<Companion>, String> {
 }
 
 /// The window events a phone follows, under the names the phone knows them by.
-const RELAYED: [(&str, &str); 10] = [
+const RELAYED: [(&str, &str); 11] = [
+    ("link_reload", "linked"),
     ("daily_changed", "today"),
     ("message", "message"),
     ("delta", "delta"),
@@ -984,7 +1116,24 @@ const RELAYED: [(&str, &str); 10] = [
     ("chats_changed", "chat"),
 ];
 
-/// What a window event becomes for a phone, or None when it's about a linked Mac's familiar.
+/// Keep only chat fields from a linked Mac. The event batch applies each phone's current grant.
+fn linked_event(kind: &str, payload: &str) -> Option<(&'static str, Value)> {
+    let value: Value = serde_json::from_str(payload).ok()?;
+    if (kind == "familiars" || kind == "linked") && value["peerId"].is_string() {
+        return Some(("linked", Value::Null));
+    }
+    let id = value["agentId"].as_str()?;
+    link::parse_remote(id)?;
+    match kind {
+        "message" => Some(("message", linked_message(&value))),
+        "delta" => Some(("delta", json!({"agentId": id, "messageId": value["messageId"], "chunk": value["chunk"]}))),
+        "status" => Some(("status", json!({"agentId": id, "busy": value["busy"] == true}))),
+        "linked" => Some(("chat", json!({"agentId": id}))),
+        _ => None,
+    }
+}
+
+/// What a local window event becomes for a phone.
 fn relayed(kind: &str, payload: &str) -> Option<Value> {
     let value: Value = serde_json::from_str(payload).unwrap_or(Value::Null);
     match kind {
@@ -1025,8 +1174,10 @@ pub fn install(
     for (event, kind) in RELAYED {
         let companion = companion.clone();
         app.listen_any(event, move |e| {
-            if let Some(payload) = relayed(kind, e.payload()) {
+            if let Some((kind, payload)) = linked_event(kind, e.payload()) {
                 companion.record(kind, payload);
+            } else if kind != "linked" {
+                if let Some(payload) = relayed(kind, e.payload()) { companion.record(kind, payload); }
             }
         });
     }
@@ -1040,13 +1191,25 @@ pub fn companion_status() -> Result<CompanionStatus, String> {
 }
 
 #[tauri::command]
-pub async fn companion_start_pairing() -> Result<PairingCode, String> {
-    running()?.start_pairing().await
+pub async fn companion_start_pairing(local: bool) -> Result<PairingCode, String> {
+    let companion = running()?;
+    companion.db.set_setting(LOCAL, if local { "on" } else { "off" })?;
+    companion.start_pairing().await
+}
+
+#[tauri::command]
+pub async fn companion_set_local(enabled: bool) -> Result<(), String> {
+    running()?.set_local(enabled).await
 }
 
 #[tauri::command]
 pub fn companion_share_brief(phone_id: String, enabled: bool) -> Result<(), String> {
     running()?.share_brief(&phone_id, enabled)
+}
+
+#[tauri::command]
+pub fn companion_linked_chat(phone_id: String, enabled: bool) -> Result<(), String> {
+    running()?.update_phone(&phone_id, "familiars", |phone| phone.linked_chat = enabled)
 }
 
 #[tauri::command]
@@ -1261,6 +1424,61 @@ mod tests {
                 assert_eq!(serde_json::from_str::<Value>(&body).unwrap(), json!({"shared":allowed, "brief":null}));
             }
         }
+    }
+
+    #[tokio::test]
+    async fn nearby_requests_need_the_exact_host_and_never_serve_the_web_app() {
+        let s = setup();
+        let host = "192.168.0.2:47621";
+        let status = |path: &'static str, given: &'static str| {
+            let companion = s.companion.clone();
+            async move {
+                let (mut client, server) = tokio::io::duplex(4096);
+                let task = tokio::spawn(async move { companion.answer(server, Some(host)).await });
+                client.write_all(format!("GET {path} HTTP/1.1\r\nHost: {given}\r\n\r\n").as_bytes()).await.unwrap();
+                let mut answer = String::new();
+                client.read_to_string(&mut answer).await.unwrap();
+                task.await.unwrap();
+                answer[9..12].parse::<u16>().unwrap()
+            }
+        };
+        assert_eq!(status("/api/health", host).await, 403);
+        s.db.set_setting(LOCAL, "on").unwrap();
+        assert_eq!(status("/api/health", host).await, 200);
+        assert_eq!(status("/api/health", "other.local").await, 403);
+        assert_eq!(status("/api/health", "192.168.0.3:47621").await, 403);
+        assert_eq!(status("/api/hello", host).await, 401);
+        assert_eq!(status("/", host).await, 403);
+        s.companion.set_local(false).await.unwrap();
+        assert_eq!(status("/api/health", host).await, 403);
+    }
+
+    #[tokio::test]
+    async fn linked_chat_is_off_per_phone_and_revocation_filters_a_waiting_batch() {
+        let s = setup();
+        let (address, token) = paired(&s).await;
+        let (_, other) = paired(&s).await;
+        let id = s.companion.phones().unwrap()[0].id.clone();
+        assert!(!s.companion.linked_chat(&id));
+        assert_eq!(call(&address, "POST", "/api/linked", Some(&token), Some(json!({"enabled":true}))).await.0, 404);
+        let item = linked_familiar(&json!({"id":"peer:abc:ada","workspace":"secret","sessionId":"private","name":"Ada",
+            "home":{"name":"Studio","peerId":"abc","online":true}})).unwrap();
+        assert_eq!(item["home"], json!({"name":"Studio","online":true}));
+        assert!(item.get("workspace").is_none() && item.get("sessionId").is_none() && item["acceptsFiles"] == false);
+        s.companion.update_phone(&id, "familiars", |p| p.linked_chat = true).unwrap();
+        let seq = s.companion.events.head();
+        let (kind, payload) = linked_event("message", r#"{"agentId":"peer:abc:ada","text":"private reply","secret":"hidden"}"#).unwrap();
+        s.companion.record(kind, payload);
+        let read = |token: String| {
+            let address = address.clone();
+            async move { call(&address, "GET", &format!("/api/events?after={seq}&wait=0"), Some(&token), None).await.1 }
+        };
+        let result = read(token.clone()).await;
+        assert!(result.contains("private reply") && !result.contains("hidden"));
+        assert!(!read(other).await.contains("peer:"));
+        s.companion.update_phone(&id, "familiars", |p| p.linked_chat = false).unwrap();
+        assert!(!read(token.clone()).await.contains("peer:"));
+        assert_eq!(call(&address, "GET", "/api/familiars/peer%3Aabc%3Aada/messages", Some(&token), None).await.0, 400);
     }
 
     #[tokio::test]

@@ -1,12 +1,6 @@
 import UIKit
 import WebKit
 
-struct BridgeError: LocalizedError {
-    let message: String
-    init(_ message: String) { self.message = message }
-    var errorDescription: String? { message }
-}
-
 /// Answers window.webkit.messageHandlers.grimoire.postMessage(JSON.stringify({ id, action, ... }))
 /// with window.grimoireReply(id, resultJSON, errorOrNull).
 @MainActor
@@ -15,7 +9,8 @@ final class Bridge: NSObject, WKScriptMessageHandler {
 
     private weak var webView: WKWebView?
     private weak var presenter: UIViewController?
-    private let store = PairingStore()
+    private let store: PairingStore
+    private let router: ConnectionRouter
     private let dictation = Dictation()
     private let voice = Voice()
     private var scanning = false
@@ -23,6 +18,25 @@ final class Bridge: NSObject, WKScriptMessageHandler {
     private var page = 0
     /// True once the current page has sent a message, so it is ready for grimoireOpen.
     private var pageReady = false
+
+    convenience override init() {
+        self.init(store: PairingStore(), router: ConnectionRouter())
+    }
+
+    init(store: PairingStore, router: ConnectionRouter) {
+        self.store = store
+        self.router = router
+        super.init()
+        router.bind(
+            pairingProvider: { [weak store] in
+                guard let store, let current = store.current else { return nil }
+                return (current, store.generation)
+            },
+            rememberLanOrigin: { [weak store] origin, pin in
+                store?.rememberLanOrigin(origin, matchingPin: pin)
+            }
+        )
+    }
 
     func attach(_ webView: WKWebView, presenter: UIViewController) {
         self.webView = webView
@@ -38,10 +52,15 @@ final class Bridge: NSObject, WKScriptMessageHandler {
         voice.stop()
     }
 
+    func willEnterForeground() {
+        router.didEnterForeground()
+    }
+
     func enteredBackground() {
         UIApplication.shared.isIdleTimerDisabled = false
         dictation.stop(reason: "Dictation stopped because Grimoire went to the background.")
         voice.stop()
+        router.didEnterBackground()
     }
 
     // MARK: Messages
@@ -71,15 +90,17 @@ final class Bridge: NSObject, WKScriptMessageHandler {
         }
     }
 
-    private func perform(_ action: String, _ fields: [String: Any]) async throws -> Any? {
+    func perform(_ action: String, _ fields: [String: Any]) async throws -> Any? {
         switch action {
         case "state":
             return ["paired": store.current != nil, "platform": "ios"]
+        case "connection":
+            return try connection(fields)
         case "request":
             return try await request(fields)
         case "forget":
             store.clear()
-            Transport.cancelAll()
+            router.reset()
             return nil
         case "scan":
             return try await scan()
@@ -151,6 +172,22 @@ final class Bridge: NSObject, WKScriptMessageHandler {
         return Int64(double)
     }
 
+    // MARK: Connection status & mode
+
+    private func connection(_ fields: [String: Any]) throws -> [String: Any] {
+        let rawMode = fields["mode"]
+        let hasMode = !(rawMode == nil || rawMode is NSNull)
+        if hasMode {
+            guard let text = rawMode as? String, let newMode = ConnectionMode(rawValue: text) else {
+                throw BridgeError("mode must be auto, lan, or tailscale.")
+            }
+            let updated = try store.updateMode(newMode)
+            router.modeChanged(to: newMode, for: updated, generation: store.generation)
+            return router.status(for: updated).bridgeDictionary
+        }
+        return router.status(for: store.current).bridgeDictionary
+    }
+
     // MARK: Requests
 
     private func request(_ fields: [String: Any]) async throws -> Any {
@@ -168,50 +205,154 @@ final class Bridge: NSObject, WKScriptMessageHandler {
         let route = path.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? path
         let origin = fields["origin"]
         let hasOrigin = !(origin == nil || origin is NSNull)
+        let lanField = fields["lan"]
+        let hasLan = !(lanField == nil || lanField is NSNull)
+        let modeField = fields["mode"]
+        let hasMode = !(modeField == nil || modeField is NSNull)
 
         if method == "POST", route == "/api/pair" {
-            guard let raw = origin as? String, let mac = MacAddress(origin: raw) else {
+            let tailscale: MacAddress?
+            if !hasOrigin {
+                tailscale = nil
+            } else if let raw = origin as? String {
+                if raw.isEmpty {
+                    tailscale = nil
+                } else if let parsed = MacAddress(origin: raw) {
+                    tailscale = parsed
+                } else {
+                    throw BridgeError("Pair with your Mac's Tailscale address, like http://100.101.102.103:47621.")
+                }
+            } else {
                 throw BridgeError("Pair with your Mac's Tailscale address, like http://100.101.102.103:47621.")
             }
-            return try await pair(mac: mac, path: path, body: body)
+
+            let lan: LanPairing?
+            if !hasLan {
+                lan = nil
+            } else if let dict = lanField as? [String: Any] {
+                lan = try LanPairing.parse(from: dict)
+            } else {
+                throw BridgeError("Invalid local network pairing details.")
+            }
+
+            let mode: ConnectionMode
+            if !hasMode {
+                mode = .auto
+            } else if let rawMode = modeField as? String, let parsed = ConnectionMode(rawValue: rawMode) {
+                mode = parsed
+            } else {
+                throw BridgeError("mode must be auto, lan, or tailscale.")
+            }
+
+            guard tailscale != nil || lan != nil else {
+                throw BridgeError("Pair with your Mac's local network QR code or Tailscale address.")
+            }
+            if mode == .lan, lan == nil {
+                throw BridgeError("LAN-only mode requires local network pairing details.")
+            }
+            if mode == .tailscale, tailscale == nil {
+                throw BridgeError("Tailscale-only mode requires a Tailscale address.")
+            }
+
+            return try await pair(tailscale: tailscale, lan: lan, mode: mode, path: path, body: body)
         }
+
         guard !hasOrigin else { throw BridgeError("origin is only allowed when pairing.") }
-        guard let pairing = store.current, let mac = MacAddress(origin: pairing.host) else {
+        guard !hasLan else { throw BridgeError("lan is only allowed when pairing.") }
+        guard !hasMode else { throw BridgeError("mode is only allowed when pairing.") }
+        guard let pairing = store.current else {
             throw BridgeError("This phone isn't paired.")
         }
-        guard let url = mac.url(path: path) else { throw BridgeError("That isn't a Grimoire API path.") }
 
+        let bodyData = try RequestBodyEncoder.encode(body)
         let generation = store.generation
-        let reply = try await Transport.send(method: method, url: url, body: body, token: pairing.token)
+        let reply = try await router.send(
+            method: method,
+            path: path,
+            bodyData: bodyData,
+            pairing: pairing,
+            generation: generation
+        )
         // Forgotten, unpaired, or paired again while this was in flight: the answer belongs to an old pairing.
         guard generation == store.generation else { throw BridgeError("This phone's pairing changed while the request was in flight.") }
         if reply.status == 401 || (route == "/api/unpair" && (200..<300).contains(reply.status)) {
             store.clear()
-            Transport.cancelAll()
+            router.reset()
         }
-        return ["status": reply.status, "body": reply.body]
+        return ["status": reply.status, "body": reply.parsedJSON()]
     }
 
-    private func pair(mac: MacAddress, path: String, body: [String: Any]?) async throws -> Any {
-        guard let url = mac.url(path: path) else { throw BridgeError("That isn't a Grimoire API path.") }
+    private func pair(
+        tailscale: MacAddress?,
+        lan: LanPairing?,
+        mode: ConnectionMode,
+        path: String,
+        body: [String: Any]?
+    ) async throws -> Any {
+        let bodyData = try RequestBodyEncoder.encode(body)
         let generation = store.generation
-        let reply = try await Transport.send(method: "POST", url: url, body: body, token: nil)
-        guard (200..<300).contains(reply.status) else { return ["status": reply.status, "body": reply.body] }
-        guard var answer = reply.body as? [String: Any],
-              let token = answer["token"] as? String, (16...512).contains(token.utf8.count),
-              token.utf8.allSatisfy({ (33...126).contains($0) }),
-              let deviceId = answer["deviceId"] as? String, let name = answer["mac"] as? String
-        else { throw BridgeError("Your Mac sent an unexpected pairing reply.") }
+        let dispatch: PairDispatchResult
         do {
-            guard generation == store.generation else { throw BridgeError("This phone's pairing changed while pairing was in flight.") }
-            try store.save(Pairing(host: mac.origin, token: token, deviceId: deviceId, mac: name))
+            dispatch = try await router.pair(
+                tailscale: tailscale,
+                lan: lan,
+                mode: mode,
+                path: path,
+                bodyData: bodyData
+            )
         } catch {
-            // A pairing the phone can't keep would still take up a slot on the Mac.
-            if let revoke = mac.url(path: "/api/unpair") {
-                _ = try? await Transport.send(method: "POST", url: revoke, body: nil, token: token)
+            if let pin = lan?.certPin {
+                router.discardUnusedCandidatePin(pin, activePairingPin: store.current?.lan?.certPin)
             }
             throw error
         }
+
+        let reply = dispatch.response
+        let parsedBody = reply.parsedJSON()
+        guard (200..<300).contains(reply.status) else {
+            if let pin = lan?.certPin {
+                router.discardUnusedCandidatePin(pin, activePairingPin: store.current?.lan?.certPin)
+            }
+            return ["status": reply.status, "body": parsedBody]
+        }
+
+        guard var answer = parsedBody as? [String: Any],
+              let token = answer["token"] as? String, (16...512).contains(token.utf8.count),
+              token.utf8.allSatisfy({ (33...126).contains($0) }),
+              let deviceId = answer["deviceId"] as? String, let name = answer["mac"] as? String
+        else {
+            if let pin = lan?.certPin {
+                router.discardUnusedCandidatePin(pin, activePairingPin: store.current?.lan?.certPin)
+            }
+            throw BridgeError("Your Mac sent an unexpected pairing reply.")
+        }
+
+        var persistedLan = lan
+        if case .lan(let workingOrigin, _) = dispatch.target, let existingLan = persistedLan {
+            persistedLan = existingLan.promoting(workingOrigin)
+        }
+        let newPairing = Pairing(
+            host: tailscale?.origin ?? "",
+            token: token,
+            deviceId: deviceId,
+            mac: name,
+            lan: persistedLan,
+            mode: mode
+        )
+
+        do {
+            guard generation == store.generation else { throw BridgeError("This phone's pairing changed while pairing was in flight.") }
+            try store.save(newPairing)
+        } catch {
+            // A pairing the phone can't keep would still take up a slot on the Mac.
+            await router.revokePairing(target: dispatch.target, token: token)
+            if let pin = lan?.certPin {
+                router.discardUnusedCandidatePin(pin, activePairingPin: store.current?.lan?.certPin)
+            }
+            throw error
+        }
+
+        router.recordPairingSucceeded(pairing: newPairing, target: dispatch.target)
         answer["token"] = nil
         return ["status": reply.status, "body": answer]
     }

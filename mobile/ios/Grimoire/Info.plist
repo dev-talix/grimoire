@@ -29,10 +29,14 @@
 	</dict>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_grimoire._tcp</string>
+	</array>
 	<key>NSCameraUsageDescription</key>
 	<string>Grimoire uses the camera to scan the pairing code your Mac shows, and to take photos you attach.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Grimoire connects to the Mac you paired over Tailscale.</string>
+	<string>Grimoire connects to your paired Mac over your local Wi-Fi network or Tailscale, and uses Bonjour to find your Mac when its local IP address changes.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Grimoire listens while you dictate or use voice chat. Voice chat sends completed transcripts to your familiar automatically.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>

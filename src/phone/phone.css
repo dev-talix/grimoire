@@ -930,3 +930,23 @@ textarea:focus {
     padding-inline: 8px;
   }
 }
+
+.field select {
+  min-width: 0;
+  min-height: var(--tap);
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+}
+
+.dial-number {
+  display: flex;
+  align-items: center;
+  min-height: var(--tap);
+  color: var(--accent);
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}

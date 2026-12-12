@@ -108,4 +108,68 @@ public class RulesTest {
         assertEquals(Arrays.asList("ab", "\ud83d\ude00"), Rules.chunks("ab\ud83d\ude00", 3));
         assertTrue(Rules.chunks("   ", 10).isEmpty());
     }
+
+    @Test
+    public void acceptsStrictPrivateIpv4LanOriginsOnly() {
+        assertEquals("https://10.0.0.1:47621", Rules.lanOrigin("https://10.0.0.1:47621"));
+        assertEquals("https://10.255.255.254:47621", Rules.lanOrigin("https://10.255.255.254:47621"));
+        assertEquals("https://172.16.0.1:47621", Rules.lanOrigin("https://172.16.0.1:47621"));
+        assertEquals("https://172.31.255.254:47621", Rules.lanOrigin("https://172.31.255.254:47621"));
+        assertEquals("https://192.168.0.1:47621", Rules.lanOrigin("https://192.168.0.1:47621"));
+        assertEquals("https://192.168.1.42:47621", Rules.lanOrigin("https://192.168.1.42:47621"));
+
+        String[] bad = {
+            null, "", "http://192.168.1.42:47621", "https://192.168.1.42:47621/",
+            "https://192.168.1.42:47621/api", "https://192.168.1.42:47622", "https://192.168.1.42",
+            "https://192.168.01.42:47621", "https://100.64.0.1:47621", "https://127.0.0.1:47621",
+            "https://169.254.1.1:47621", "https://172.15.0.1:47621", "https://172.32.0.1:47621",
+            "https://8.8.8.8:47621", "https://mac.local:47621", "https://[fe80::1]:47621",
+            "https://[fd7a:115c:a1e0::1]:47621", "https://user@192.168.1.42:47621",
+            "https://192.168.1.42:47621?x", "https://192.168.1.42:47621#x",
+            " https://192.168.1.42:47621", "https://192.168.1.42:047621",
+        };
+        for (String value : bad) assertNull(String.valueOf(value), Rules.lanOrigin(value));
+    }
+
+    @Test
+    public void validatesCertPinsNsdInstancesAndModes() {
+        String pin = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        assertTrue(Rules.certPin(pin));
+        assertEquals(32, Rules.decodeHex32(pin).length);
+        assertEquals(pin, Rules.encodeHex(Rules.decodeHex32(pin)));
+        assertFalse(Rules.certPin(pin.toUpperCase(java.util.Locale.ROOT)));
+        assertFalse(Rules.certPin(pin.substring(0, 63)));
+        assertFalse(Rules.certPin(pin + "0"));
+        assertFalse(Rules.certPin("g" + pin.substring(1)));
+        assertFalse(Rules.certPin(null));
+
+        assertEquals("Grimoire-0123456789abcdef", Rules.nsdInstanceName(pin));
+        assertTrue(Rules.matchesNsdInstance("Grimoire-0123456789abcdef", pin));
+        assertFalse(Rules.matchesNsdInstance("Grimoire-0123456789ABCDEF", pin));
+        assertFalse(Rules.matchesNsdInstance("Grimoire-0123456789abcdef-2", pin));
+        assertFalse(Rules.matchesNsdInstance(null, pin));
+
+        assertTrue(Rules.isGrimoireServiceType("_grimoire._tcp."));
+        assertTrue(Rules.isGrimoireServiceType("_grimoire._tcp"));
+        assertTrue(Rules.isGrimoireServiceType("._grimoire._tcp"));
+        assertFalse(Rules.isGrimoireServiceType("_http._tcp."));
+
+        assertEquals("https://192.168.4.5:47621", Rules.lanOriginFromHostPort("192.168.4.5", 47621));
+        assertNull(Rules.lanOriginFromHostPort("192.168.4.5", 8080));
+        assertNull(Rules.lanOriginFromHostPort("100.64.0.1", 47621));
+        assertNull(Rules.lanOriginFromHostPort("8.8.8.8", 47621));
+        assertNull(Rules.lanOriginFromHostPort("fe80::1", 47621));
+
+        assertEquals("auto", Rules.connectionMode("auto"));
+        assertEquals("lan", Rules.connectionMode("lan"));
+        assertEquals("tailscale", Rules.connectionMode("tailscale"));
+        assertNull(Rules.connectionMode("AUTO"));
+        assertNull(Rules.connectionMode("direct"));
+        assertNull(Rules.connectionMode(null));
+
+        assertEquals("192.168.1.5", Rules.hostOfOrigin("https://192.168.1.5:47621"));
+        assertEquals("fd7a:115c:a1e0:0:0:0:0:1", Rules.hostOfOrigin("http://[fd7a:115c:a1e0:0:0:0:0:1]:47621"));
+        assertEquals(4, Rules.literalAddressBytes("https://192.168.1.5:47621").length);
+        assertEquals(16, Rules.literalAddressBytes("http://[fd7a:115c:a1e0:0:0:0:0:1]:47621").length);
+    }
 }

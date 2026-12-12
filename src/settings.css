@@ -362,3 +362,17 @@
   margin: 12px 0;
   image-rendering: pixelated;
 }
+
+.phone-access {
+  flex-wrap: wrap;
+}
+
+.phone-access .list-main {
+  min-width: 130px;
+}
+
+.phone-grant {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
