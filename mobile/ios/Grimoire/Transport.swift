@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import Security
 
 enum TransportFailureKind: Equatable, Sendable {
@@ -337,26 +338,9 @@ private final class PinnedLanDelegate: NSObject, URLSessionDelegate, URLSessionT
 final class LiveTransport: TransportClient, @unchecked Sendable {
     private static let maxReply = 16 * 1024 * 1024
 
-    private let tailscaleSession: URLSession
+    private let tailscale = TailscaleHTTP(maxReply: LiveTransport.maxReply)
     private let lock = NSLock()
     private var lanSessions: [CertPin: PinnedLanSession] = [:]
-
-    init() {
-        let config = URLSessionConfiguration.ephemeral
-        config.httpCookieStorage = nil
-        config.httpCookieAcceptPolicy = .never
-        config.httpShouldSetCookies = false
-        config.urlCache = nil
-        config.urlCredentialStorage = nil
-        config.requestCachePolicy = .reloadIgnoringLocalCacheData
-        // An empty dictionary turns off the system proxy, so requests go straight over Tailscale.
-        config.connectionProxyDictionary = [:]
-        // /api/events holds a request open for up to 25 seconds.
-        config.timeoutIntervalForRequest = 40
-        config.timeoutIntervalForResource = 60
-        config.waitsForConnectivity = false
-        self.tailscaleSession = URLSession(configuration: config, delegate: NoRedirects(), delegateQueue: nil)
-    }
 
     func hasTailscaleTunnelRoute(to address: MacAddress) -> Bool {
         guard let url = address.url(path: "/api/health") else { return false }
@@ -381,34 +365,8 @@ final class LiveTransport: TransportClient, @unchecked Sendable {
                 message: "Connect Tailscale on this iPhone before reaching your Mac."
             )
         }
-        var request = URLRequest(url: url)
-        request.httpMethod = method
-        request.httpShouldHandleCookies = false
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        if let timeout {
-            request.timeoutInterval = timeout
-        }
-        if let token {
-            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        }
-        if let bodyData {
-            request.httpBody = bodyData
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        }
-        let data: Data
-        let response: URLResponse
-        do {
-            (data, response) = try await tailscaleSession.data(for: request)
-        } catch {
-            throw Self.classifyTailscale(error)
-        }
-        guard let http = response as? HTTPURLResponse else {
-            throw TransportError(kind: .invalidReply, route: .tailscale, message: "Your Mac sent an unexpected reply.")
-        }
-        guard data.count <= Self.maxReply else {
-            throw TransportError(kind: .invalidReply, route: .tailscale, message: "Your Mac's reply was too large.")
-        }
-        return HTTPResponse(status: http.statusCode, data: data)
+        // /api/events holds a request open for up to 25 seconds.
+        return try await tailscale.send(method: method, url: url, bodyData: bodyData, token: token, timeout: timeout ?? 40)
     }
 
     func sendLan(
@@ -452,7 +410,7 @@ final class LiveTransport: TransportClient, @unchecked Sendable {
     }
 
     func cancelAll() {
-        tailscaleSession.getAllTasks { tasks in tasks.forEach { $0.cancel() } }
+        tailscale.cancelAll()
         var toInvalidate: [PinnedLanSession] = []
         lock.lock()
         toInvalidate = Array(lanSessions.values)
@@ -482,36 +440,208 @@ final class LiveTransport: TransportClient, @unchecked Sendable {
         return created
     }
 
-    private static func classifyTailscale(_ error: Error) -> TransportError {
-        switch (error as? URLError)?.code {
-        case .cancelled:
-            return TransportError(kind: .cancelled, route: .tailscale, message: "The request was cancelled.")
-        case .timedOut:
-            return TransportError(
-                kind: .timedOut,
-                route: .tailscale,
-                message: "Your Mac didn't answer in time. Check that Tailscale is connected on both devices."
-            )
-        case .cannotConnectToHost, .cannotFindHost, .networkConnectionLost, .notConnectedToInternet:
-            return TransportError(
-                kind: .unreachable,
-                route: .tailscale,
-                message: "Couldn't reach your Mac. Check that Tailscale is connected on both devices and Grimoire is running on the Mac."
-            )
-        default:
-            return TransportError(kind: .unreachable, route: .tailscale, message: error.localizedDescription)
-        }
-    }
 }
 
-private final class NoRedirects: NSObject, URLSessionTaskDelegate {
-    func urlSession(
-        _ session: URLSession,
-        task: URLSessionTask,
-        willPerformHTTPRedirection response: HTTPURLResponse,
-        newRequest request: URLRequest,
-        completionHandler: @escaping (URLRequest?) -> Void
-    ) {
-        completionHandler(nil)
+/// One HTTP/1.1 request per connection over Network.framework, for the Tailscale route.
+/// App Transport Security blocks cleartext URLSession loads to Tailscale's 100.64.0.0/10 addresses;
+/// the WireGuard tunnel encrypts this traffic, and ATS doesn't apply to Network.framework.
+/// The Mac answers with a Content-Length body and closes, so no chunking or keep-alive is needed.
+final class TailscaleHTTP: @unchecked Sendable {
+    private let maxReply: Int
+    private let queue = DispatchQueue(label: "dev.talix.grimoire.tailscale-http")
+    private let lock = NSLock()
+    private var live: [ObjectIdentifier: NWConnection] = [:]
+
+    init(maxReply: Int) {
+        self.maxReply = maxReply
+    }
+
+    func send(method: String, url: URL, bodyData: Data?, token: String?, timeout: TimeInterval) async throws -> HTTPResponse {
+        guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              url.scheme == "http",
+              let host = parts.host?.trimmingCharacters(in: CharacterSet(charactersIn: "[]")),
+              let portNumber = parts.port, let port = NWEndpoint.Port(rawValue: UInt16(portNumber))
+        else {
+            throw BridgeError("That isn't a Grimoire API path.")
+        }
+        let target = parts.percentEncodedPath + (parts.percentEncodedQuery.map { "?" + $0 } ?? "")
+        let authority = host.contains(":") ? "[\(host)]:\(portNumber)" : "\(host):\(portNumber)"
+        var head = "\(method) \(target) HTTP/1.1\r\nHost: \(authority)\r\nAccept: application/json\r\nConnection: close\r\n"
+        if let token {
+            head += "Authorization: Bearer \(token)\r\n"
+        }
+        if let bodyData {
+            head += "Content-Type: application/json\r\nContent-Length: \(bodyData.count)\r\n"
+        } else if method != "GET" {
+            head += "Content-Length: 0\r\n"
+        }
+        var request = Data((head + "\r\n").utf8)
+        if let bodyData { request.append(bodyData) }
+
+        let params = NWParameters.tcp
+        params.preferNoProxies = true
+        let connection = NWConnection(host: NWEndpoint.Host(host), port: port, using: params)
+        let exchange = Exchange(connection: connection, maxReply: maxReply)
+        register(connection)
+        defer { unregister(connection) }
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                exchange.start(request: request, timeout: timeout, queue: queue, continuation: continuation)
+            }
+        } onCancel: {
+            exchange.finish(.failure(Self.error(.cancelled)))
+        }
+    }
+
+    func cancelAll() {
+        lock.lock()
+        let connections = Array(live.values)
+        lock.unlock()
+        connections.forEach { $0.cancel() }
+    }
+
+    private func register(_ connection: NWConnection) {
+        lock.lock()
+        live[ObjectIdentifier(connection)] = connection
+        lock.unlock()
+    }
+
+    private func unregister(_ connection: NWConnection) {
+        lock.lock()
+        live.removeValue(forKey: ObjectIdentifier(connection))
+        lock.unlock()
+    }
+
+    static func error(_ kind: TransportFailureKind) -> TransportError {
+        let message: String
+        switch kind {
+        case .cancelled:
+            message = "The request was cancelled."
+        case .timedOut:
+            message = "Your Mac didn't answer in time. Check that Tailscale is connected on both devices."
+        case .invalidReply, .invalidBody:
+            message = "Your Mac sent an unexpected reply."
+        case .unreachable, .noTailscaleTunnel, .certificatePinMismatch:
+            message = "Couldn't reach your Mac. Check that Tailscale is connected on both devices and Grimoire is running on the Mac."
+        }
+        return TransportError(kind: kind, route: .tailscale, message: message)
+    }
+
+    static func error(_ nwError: NWError) -> TransportError {
+        if case .posix(let code) = nwError {
+            if code == .ECANCELED { return error(.cancelled) }
+            if code == .ETIMEDOUT { return error(.timedOut) }
+        }
+        return error(.unreachable)
+    }
+
+    /// Parses a complete reply. Returns nil until the head and the full Content-Length body arrived.
+    static func parse(_ buffer: Data, closed: Bool) throws -> HTTPResponse? {
+        guard let split = buffer.range(of: Data("\r\n\r\n".utf8)) else {
+            if closed { throw error(.invalidReply) }
+            return nil
+        }
+        let lines = String(decoding: buffer[..<split.lowerBound], as: UTF8.self).components(separatedBy: "\r\n")
+        let status = lines[0].split(separator: " ", maxSplits: 2)
+        guard status.count >= 2, status[0].hasPrefix("HTTP/1."), let code = Int(status[1]), (100...599).contains(code) else {
+            throw error(.invalidReply)
+        }
+        var length: Int?
+        for line in lines.dropFirst() {
+            guard let colon = line.firstIndex(of: ":") else { continue }
+            let name = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
+            let value = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+            if name == "transfer-encoding" { throw error(.invalidReply) }
+            if name == "content-length" {
+                guard let parsed = Int(value), parsed >= 0 else { throw error(.invalidReply) }
+                length = parsed
+            }
+        }
+        let body = buffer[split.upperBound...]
+        if let length {
+            if body.count >= length { return HTTPResponse(status: code, data: Data(body.prefix(length))) }
+            if closed { throw error(.invalidReply) }
+            return nil
+        }
+        return closed ? HTTPResponse(status: code, data: Data(body)) : nil
+    }
+
+    /// One request's connection state. Every path ends in finish, which resumes exactly once.
+    private final class Exchange: @unchecked Sendable {
+        private let connection: NWConnection
+        private let maxReply: Int
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<HTTPResponse, Error>?
+        private var done = false
+        private var buffer = Data()
+
+        init(connection: NWConnection, maxReply: Int) {
+            self.connection = connection
+            self.maxReply = maxReply
+        }
+
+        func start(request: Data, timeout: TimeInterval, queue: DispatchQueue, continuation: CheckedContinuation<HTTPResponse, Error>) {
+            lock.lock()
+            if done {
+                lock.unlock()
+                continuation.resume(throwing: TailscaleHTTP.error(.cancelled))
+                return
+            }
+            self.continuation = continuation
+            lock.unlock()
+            connection.stateUpdateHandler = { [weak self] state in
+                guard let self else { return }
+                switch state {
+                case .ready:
+                    self.connection.send(content: request, completion: .contentProcessed { error in
+                        if let error { self.finish(.failure(TailscaleHTTP.error(error))) } else { self.receive() }
+                    })
+                case .waiting(let error), .failed(let error):
+                    self.finish(.failure(TailscaleHTTP.error(error)))
+                case .cancelled:
+                    self.finish(.failure(TailscaleHTTP.error(.cancelled)))
+                default:
+                    break
+                }
+            }
+            queue.asyncAfter(deadline: .now() + timeout) { [weak self] in
+                self?.finish(.failure(TailscaleHTTP.error(.timedOut)))
+            }
+            connection.start(queue: queue)
+        }
+
+        private func receive() {
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 64 * 1024) { [weak self] data, _, isComplete, error in
+                guard let self else { return }
+                if let data { self.buffer.append(data) }
+                if self.buffer.count > self.maxReply + 64 * 1024 {
+                    return self.finish(.failure(TransportError(kind: .invalidReply, route: .tailscale, message: "Your Mac's reply was too large.")))
+                }
+                do {
+                    if let reply = try TailscaleHTTP.parse(self.buffer, closed: isComplete || error != nil) {
+                        return self.finish(.success(reply))
+                    }
+                } catch {
+                    return self.finish(.failure(error))
+                }
+                if let error { return self.finish(.failure(TailscaleHTTP.error(error))) }
+                self.receive()
+            }
+        }
+
+        func finish(_ result: Result<HTTPResponse, Error>) {
+            lock.lock()
+            guard !done else {
+                lock.unlock()
+                return
+            }
+            done = true
+            let continuation = self.continuation
+            self.continuation = nil
+            lock.unlock()
+            connection.stateUpdateHandler = nil
+            connection.cancel()
+            continuation?.resume(with: result)
+        }
     }
 }

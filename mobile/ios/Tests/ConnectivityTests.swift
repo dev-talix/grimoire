@@ -250,6 +250,64 @@ private final class MockTransport: TransportClient, @unchecked Sendable {
     }
 }
 
+// MARK: - Plain HTTP Loopback Server (one canned reply per connection, then close)
+
+private final class PlainHTTPServer: @unchecked Sendable {
+    private let listener: NWListener
+    private let queue = DispatchQueue(label: "grimoire.test.http-server")
+    private let lock = NSLock()
+    private var pending: [String]
+    private var received: [String] = []
+    private(set) var port: UInt16 = 0
+
+    var requests: [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return received
+    }
+
+    init(replies: [String]) throws {
+        pending = replies
+        listener = try NWListener(using: .tcp, on: .any)
+        let ready = DispatchSemaphore(value: 0)
+        listener.newConnectionHandler = { [weak self] conn in self?.handle(conn) }
+        listener.stateUpdateHandler = { state in
+            if case .ready = state { ready.signal() }
+            if case .failed = state { ready.signal() }
+        }
+        listener.start(queue: queue)
+        ready.wait()
+        guard let assigned = listener.port?.rawValue else { throw TestFailure("Listener had no port") }
+        port = assigned
+    }
+
+    private func handle(_ conn: NWConnection) {
+        conn.start(queue: queue)
+        read(conn, Data())
+    }
+
+    private func read(_ conn: NWConnection, _ soFar: Data) {
+        conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, _, error in
+            guard let self, error == nil else { return conn.cancel() }
+            var buffer = soFar
+            if let data { buffer.append(data) }
+            let text = String(decoding: buffer, as: UTF8.self)
+            guard let split = text.range(of: "\r\n\r\n") else { return self.read(conn, buffer) }
+            let length = text[..<split.lowerBound].components(separatedBy: "\r\n")
+                .first { $0.lowercased().hasPrefix("content-length:") }
+                .flatMap { Int($0.split(separator: ":")[1].trimmingCharacters(in: .whitespaces)) } ?? 0
+            guard text[split.upperBound...].utf8.count >= length else { return self.read(conn, buffer) }
+            self.lock.lock()
+            self.received.append(text)
+            let reply = self.pending.isEmpty ? "HTTP/1.1 500 X\r\nContent-Length: 0\r\n\r\n" : self.pending.removeFirst()
+            self.lock.unlock()
+            conn.send(content: Data(reply.utf8), isComplete: true, completion: .contentProcessed { _ in conn.cancel() })
+        }
+    }
+
+    func stop() { listener.cancel() }
+}
+
 // MARK: - In-Process Local TLS Test Server (Ephemeral Loopback Port)
 
 private final class LocalTLSServer: @unchecked Sendable {
@@ -957,6 +1015,37 @@ struct ConnectivityTestMain {
                     threw = true
                 }
                 try expect(threw, "Invalid lan payload must throw: \(bad)")
+            }
+        }
+
+        await runTest("Tailscale HTTP over Network.framework sends one request and reads a Content-Length reply") {
+            let replies = [
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}",
+                "HTTP/1.1 302 Found\r\nLocation: http://example.com/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+            ]
+            let server = try PlainHTTPServer(replies: replies)
+            defer { server.stop() }
+            let client = TailscaleHTTP(maxReply: 1024)
+            let base = "http://127.0.0.1:\(server.port)"
+
+            let ok = try await client.send(method: "POST", url: URL(string: base + "/api/pair?x=1")!, bodyData: Data("{\"a\":1}".utf8), token: "t0k", timeout: 3)
+            try expectEqual(ok.status, 200)
+            try expectEqual(String(decoding: ok.data, as: UTF8.self), "{\"ok\":true}")
+            let sent = server.requests[0]
+            try expect(sent.hasPrefix("POST /api/pair?x=1 HTTP/1.1\r\nHost: 127.0.0.1:\(server.port)\r\n"), "request line and host: \(sent)")
+            try expect(sent.contains("Authorization: Bearer t0k\r\n") && sent.contains("Content-Length: 7\r\n"), "headers: \(sent)")
+            try expect(sent.hasSuffix("\r\n\r\n{\"a\":1}"), "body: \(sent)")
+
+            let redirect = try await client.send(method: "GET", url: URL(string: base + "/api/hello")!, bodyData: nil, token: nil, timeout: 3)
+            try expectEqual(redirect.status, 302, "Redirects come back as their status")
+            try expectEqual(server.requests.count, 2, "Redirect must not be followed")
+
+            do {
+                _ = try await client.send(method: "GET", url: URL(string: base + "/api/hello")!, bodyData: nil, token: nil, timeout: 3)
+                throw TestFailure("Chunked reply must be rejected")
+            } catch let error as TransportError {
+                try expectEqual(error.kind, .invalidReply)
             }
         }
 
