@@ -71,7 +71,7 @@ pub struct Claude {
 /// A familiar's process restarts, resuming its session, when any of this changes: its settings, or
 /// the skills it has on, which Claude loads at start.
 fn config_key(agent: &Agent) -> String {
-    format!("{:?}|{:?}|{:?}|{}|{:?}|{}", agent.model, agent.effort, agent.access, agent.workspace, agent.host, crate::skills::claude_signature(agent))
+    format!("{:?}|{:?}|{:?}|{}|{:?}|{}|{}", agent.model, agent.effort, agent.access, agent.workspace, agent.host, crate::skills::claude_signature(agent), crate::local_connectors::signature(agent))
 }
 
 fn args(agent: &Agent, lane: Option<&Lane>) -> Vec<String> {
@@ -117,6 +117,13 @@ fn args(agent: &Agent, lane: Option<&Lane>) -> Vec<String> {
                 let relay = json!({ "command": relay.command, "args": relay.args, "env": { (crate::tools::TOKEN_ENV): relay.token }, "timeout": crate::tools::CALL_TIMEOUT_SECS * 1000 });
                 allowed.push_str(&format!(",mcp__{name}"));
                 servers.insert(name, relay);
+            }
+        }
+        // Local servers the person turned on for this familiar, in its main chat only; same trust as a connector.
+        for launch in crate::local_connectors::for_turn(agent, lane.is_none()) {
+            if !servers.contains_key(&launch.key) {
+                allowed.push_str(&format!(",mcp__{}", launch.key));
+                servers.insert(launch.key.clone(), crate::local_connectors::claude_server(&launch));
             }
         }
         let config = json!({ "mcpServers": servers });

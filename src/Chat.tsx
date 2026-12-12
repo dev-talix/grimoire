@@ -10,6 +10,7 @@ import Ledger from "./Ledger";
 import Helpers from "./Helpers";
 import BrowserPanel from "./BrowserPanel";
 import ModelPicker from "./ModelPicker";
+import { ReplyCharts, ReplyOutputs } from "./ReplyOutputs";
 import { HostBadge, Sheet } from "./ui";
 import { homeOffline, isRemote, offlineNotice, remoteDeleteNotice, remoteSideLabel } from "./linked";
 import SideConversation from "./SideConversation";
@@ -125,7 +126,8 @@ function ToolGroup(props: { messages: Message[]; workspace: string }) {
   );
 }
 
-function AssistantRow(props: { message: Message; turn: () => TurnInfo | undefined }) {
+/** `files` is the familiar when its workspace is on this Mac, so the reply can show the files it names. */
+function AssistantRow(props: { message: Message; turn: () => TurnInfo | undefined; files?: Agent }) {
   const m = () => props.message;
   const streaming = () => m().status === "streaming";
   const html = createMemo(() => (streaming() ? "" : renderMarkdown(m().text)));
@@ -140,6 +142,8 @@ function AssistantRow(props: { message: Message; turn: () => TurnInfo | undefine
     <div class="row assistant" data-slot="message" data-role="assistant" data-message-id={m().id}>
       <Show when={!streaming()} fallback={<div class="plain">{m().text.trimEnd()}<span class="caret" aria-hidden="true" /></div>}>
         <div class="md" innerHTML={html()} onClick={openLinks} />
+        <ReplyCharts text={m().text} />
+        <Show when={props.files}>{(agent) => <ReplyOutputs agent={agent()} text={m().text} />}</Show>
       </Show>
       <Show when={meta()}>
         {(info) => (
@@ -227,7 +231,8 @@ const DICTATION_ERRORS: Record<string, string> = {
 };
 
 /** A request from outside the chat, like the palette: start a new chat, or open one at a message. */
-export type ChatIntent = { agentId: string; fresh?: boolean; chatId?: string; messageId?: number };
+/** `draft` goes in the composer for the person to review and send, when the composer is empty. */
+export type ChatIntent = { agentId: string; fresh?: boolean; chatId?: string; messageId?: number; draft?: string };
 
 export default function Chat(props: {
   agent: Agent;
@@ -410,6 +415,13 @@ export default function Chat(props: {
           await showChat(await api.openChat(props.agent.id, intent.chatId));
         }
         if (intent.messageId) await jumpTo(intent.messageId);
+        if (intent.draft) {
+          if (draft() || files.items().length) return setActionError("Finish your current draft before retrying.");
+          setDraft(intent.draft);
+          resize();
+          input.focus();
+          if (intent.messageId) await api.clearJobs(intent.messageId);
+        }
       });
     },
   );
@@ -704,7 +716,7 @@ export default function Chat(props: {
                 <Match when={row.kind === "assistant" && row}>
                   {(r) => {
                     const message = (r() as Extract<Row, { kind: "assistant" }>).message;
-                    return <AssistantRow message={message} turn={() => turns().get(message.id)} />;
+                    return <AssistantRow message={message} turn={() => turns().get(message.id)} files={filesAllowed() && !props.agent.host ? props.agent : undefined} />;
                   }}
                 </Match>
                 <Match when={row.kind === "tools" && row}>

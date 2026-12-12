@@ -1,0 +1,39 @@
+.local-connectors {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.local-connectors > .settings-detail {
+  margin: 0;
+}
+
+.local-server-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0 14px 12px;
+}
+
+.local-command {
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.local-add .list-row {
+  align-items: flex-end;
+  flex-wrap: wrap;
+}
+
+.local-add .field {
+  flex: 1 1 240px;
+}
+
+.local-add .connector-name {
+  flex: 0 1 160px;
+}
+
+.local-add-actions {
+  justify-content: space-between;
+}

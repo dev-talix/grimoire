@@ -23,6 +23,8 @@ pub fn validate(schedule: &Schedule) -> Result<(), String> {
         Schedule::Interval { .. } => Ok(()),
         Schedule::GithubPr { repo } if !crate::triggers::valid_repo(repo) => Err("Name the GitHub repo as owner/name.".into()),
         Schedule::File { path } => crate::triggers::home_path(path).map(|_| ()),
+        Schedule::GmailUnread { label, from } => crate::mailbox::check_label(label).and_then(|()| crate::mailbox::check_sender(from)),
+        Schedule::SlackMention { channel } => crate::mailbox::check_channel(channel),
         Schedule::GithubPr { .. } | Schedule::Webhook { .. } | Schedule::Email => Ok(()),
     }
 }
@@ -33,6 +35,8 @@ pub fn prepare(schedule: Schedule, existing: Option<&Routine>) -> Result<Schedul
     let schedule = match schedule {
         Schedule::GithubPr { repo } => Schedule::GithubPr { repo: repo.trim().to_string() },
         Schedule::File { path } => Schedule::File { path: crate::triggers::home_path(&path)? },
+        Schedule::GmailUnread { label, from } => Schedule::GmailUnread { label: label.trim().to_string(), from: from.trim().to_string() },
+        Schedule::SlackMention { channel } => Schedule::SlackMention { channel: channel.trim().trim_start_matches('#').to_lowercase() },
         Schedule::Webhook { .. } => Schedule::Webhook {
             secret: match existing.map(|r| &r.schedule) {
                 Some(Schedule::Webhook { secret }) if !secret.is_empty() => secret.clone(),
@@ -53,7 +57,7 @@ pub fn next_run<Tz: TimeZone>(schedule: &Schedule, after: DateTime<Tz>) -> Optio
     match schedule {
         Schedule::Interval { minutes } => Some(after + ChronoDuration::minutes(i64::from(*minutes))),
         // Event rituals run when their trigger fires, not by the clock.
-        Schedule::GithubPr { .. } | Schedule::File { .. } | Schedule::Webhook { .. } | Schedule::Email => None,
+        Schedule::GithubPr { .. } | Schedule::File { .. } | Schedule::Webhook { .. } | Schedule::Email | Schedule::GmailUnread { .. } | Schedule::SlackMention { .. } => None,
         Schedule::Daily { time, days } => {
             let time = parse_time(time).ok()?;
             let tz = after.timezone();
@@ -470,6 +474,19 @@ mod tests {
         assert_eq!(save(&db, email).unwrap().schedule, Schedule::Email);
         let pr: Schedule = serde_json::from_str(r#"{"kind":"githubPr","repo":"o/r"}"#).unwrap();
         assert!(pr.is_event() && !Schedule::Interval { minutes: 60 }.is_event());
+
+        let gmail: Schedule = serde_json::from_str(r#"{"kind":"gmailUnread"}"#).unwrap();
+        assert_eq!(gmail, Schedule::GmailUnread { label: String::new(), from: String::new() });
+        let gmail = save(&db, RoutineInput { schedule: Schedule::GmailUnread { label: " Clients ".into(), from: " ana@acme.com ".into() }, ..input(Some("a"), None, "Go") }).unwrap();
+        assert_eq!(gmail.schedule, Schedule::GmailUnread { label: "Clients".into(), from: "ana@acme.com".into() });
+        assert_eq!(gmail.next_run_at, None);
+        let slack = save(&db, RoutineInput { schedule: Schedule::SlackMention { channel: " #Team-Ops ".into() }, ..input(Some("a"), None, "Go") }).unwrap();
+        assert_eq!(slack.schedule, Schedule::SlackMention { channel: "team-ops".into() });
+        assert!(slack.schedule.is_event());
+        let bad = RoutineInput { schedule: Schedule::SlackMention { channel: "team ops".into() }, ..input(Some("a"), None, "Go") };
+        assert!(save(&db, bad).unwrap_err().contains("Slack channel"));
+        let bad = RoutineInput { schedule: Schedule::GmailUnread { label: "x".repeat(101), from: String::new() }, ..input(Some("a"), None, "Go") };
+        assert!(save(&db, bad).unwrap_err().contains("Gmail label"));
     }
 
     #[test]

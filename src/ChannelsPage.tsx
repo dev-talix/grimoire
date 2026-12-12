@@ -1,12 +1,14 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { createSignal, onCleanup, Show } from "solid-js";
+import ChatChannels from "./ChatChannels";
 import { api, errorText, onEvent, onMountAsync, type TelegramCode, type TelegramStatus } from "./api";
 import { countdown } from "./linked";
 import MailboxChannels from "./MailboxChannels";
 import { Page, Toggle } from "./ui";
 
-/** Settings > Channels: a Telegram bot that reaches this Mac's familiars, and Gmail and Slack for the daily brief. */
+/** Settings > Channels: a Telegram bot that reaches this Mac's familiars, Gmail and Slack for the daily brief, and confirmed Discord and WhatsApp sends. */
 export default function ChannelsPage() {
+  const pending = document.createElement("div");
   const [status, setStatus] = createSignal<TelegramStatus | null>(null);
   const [error, setError] = createSignal("");
   const load = async () => {
@@ -81,6 +83,7 @@ export default function ChannelsPage() {
   return (
     <Page title="Channels">
       <div class="settings">
+        {pending}
         <MailboxChannels />
         <h2 class="section-title">Telegram</h2>
         <div class="list">
@@ -193,9 +196,10 @@ export default function ChannelsPage() {
         </Show>
         <p class="hint settings-footnote">
           To make a bot, message @BotFather in Telegram, send /newbot, and paste the token it gives you here. The token stays in your Keychain.
-          Telegram's servers can read everything in bot chats, unlike the phone companion, which stays on your tailnet. Only the account you pair
+          Telegram's servers can read everything in bot chats. Only the account you pair
           is heard. Approvals show up in the chat, but you answer them on this Mac.
         </p>
+        <ChatChannels pending={pending} />
       </div>
     </Page>
   );
