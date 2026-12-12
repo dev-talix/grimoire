@@ -6,6 +6,11 @@ const codex: ModelOption[] = [
   { id: "gpt-6.2-sol", name: "GPT-6.2-Sol", description: "", efforts: ["low"], defaultEffort: "low", isDefault: true },
 ];
 
+test("local model tags stay exact after switching away from the last response", () => {
+  const agent = { provider: "ollama", model: "gemma", activeModel: "gemma:4b" } as Agent;
+  expect(runningModelName(agent)).toBe("gemma");
+});
+
 test("model ids read as product names", () => {
   expect(modelName("claude-opus-5-5")).toBe("Opus 5.5");
   expect(modelName("sonnet")).toBe("Sonnet");

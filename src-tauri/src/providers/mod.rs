@@ -1,5 +1,6 @@
 pub mod claude;
 pub mod codex;
+pub mod local;
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};

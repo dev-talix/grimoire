@@ -50,22 +50,27 @@ struct Job {
 /// that chat, since a stored message never reaches the CLI on its own. For results that come back while
 /// the familiar can't take a turn there.
 pub fn hold(db: &Db, agent_id: &str, chat: Option<&str>, text: &str, source: &str) -> Result<Message, String> {
-    let home = chat.and_then(|chat| db.insert_message_in(chat, agent_id, "user", text, "done", Some(source)).ok().map(|row| (row, chat.to_string())));
-    let (row, chat) = match home {
-        Some((row, chat)) => (row, Some(chat)),
-        None => (db.insert_message_from(agent_id, "user", text, "done", Some(source))?, crate::chats::current(db, agent_id)?),
+    let row = match chat.and_then(|chat| db.insert_message_in(chat, agent_id, "user", text, "done", Some(source)).ok()) {
+        Some(row) => row,
+        None => db.insert_message_from(agent_id, "user", text, "done", Some(source))?,
     };
-    db.with(|c| {
-        c.execute(
-            "INSERT INTO pending_notes (agent_id, chat_id, source, text, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-            rusqlite::params![agent_id, chat, source, text, crate::db::now_ms()],
-        )
-    })?;
+    hold_result(db, row.id)?;
     Ok(row)
 }
 
+fn hold_result(db: &Db, id: i64) -> Result<(), String> {
+    db.with(|c| {
+        c.execute(
+            "INSERT INTO pending_notes (agent_id, chat_id, source, text, created_at)
+             SELECT agent_id, chat_id, source, text, created_at FROM messages WHERE id = ?1",
+            [id],
+        )?;
+        Ok(())
+    })
+}
+
 /// What goes before the familiar's next turn in its current chat: the person's ledger edits, then the
-/// held messages for that chat it hasn't seen. Also returns their ids, to clear once the turn starts.
+/// held messages for that chat it hasn't seen. Keep their ids until the provider accepts the turn.
 fn turn_notes(db: &Db, agent: &Agent) -> (Vec<String>, Vec<i64>) {
     // A resumed chat keeps its old system prompt, so pass on the person's ledger edits here.
     let mut notes: Vec<String> = crate::ledger::turn_note(db, agent).into_iter().collect();
@@ -120,6 +125,7 @@ pub struct Runtime {
     /// Codex app servers on other Macs, one per host and workspace, since each runs in its workspace.
     remote_codex: Mutex<HashMap<(String, String), Arc<Codex>>>,
     claude: Claude,
+    local: Arc<crate::providers::local::Local>,
     agents: Mutex<HashMap<String, AgentState>>,
     /// One turn at a time in each side conversation, by lane key.
     sides: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
@@ -163,6 +169,7 @@ impl Runtime {
             codex: Arc::new(Codex::default()),
             remote_codex: Mutex::new(HashMap::new()),
             claude: Claude::default(),
+            local: Arc::default(),
             agents: Mutex::new(HashMap::new()),
             sides: Mutex::new(HashMap::new()),
         })
@@ -222,6 +229,9 @@ impl Runtime {
         reply: Option<Reply>,
     ) -> Result<Message, String> {
         let agent = self.db.get_agent(agent_id)?.ok_or("That familiar no longer exists.")?;
+        if agent.provider.is_local() && !staged.is_empty() {
+            return Err("Local models accept text only. Remove the attachments and try again.".into());
+        }
         if agent.host.is_some() && !staged.is_empty() {
             return Err("Attachments can't reach a familiar on another Mac yet. Send the message without them.".into());
         }
@@ -253,25 +263,35 @@ impl Runtime {
         Ok(message)
     }
 
-    pub async fn stop(self: &Arc<Self>, agent_id: &str) -> Result<(), String> {
+    fn drain_queue(&self, agent_id: &str, outcome: &TurnOutcome) -> Result<(), String> {
+        let stopped = matches!(outcome, TurnOutcome::Stopped);
         let cancelled: Vec<Job> = {
             let mut agents = self.agents.lock().map_err(|_| "runtime state poisoned")?;
             agents
                 .get_mut(agent_id)
                 .map(|s| {
-                    s.stop_requested = s.busy;
+                    s.stop_requested = stopped && s.busy;
                     s.queue.drain(..).collect()
                 })
                 .unwrap_or_default()
         };
         for job in cancelled {
-            self.update_status(job.message_id, agent_id, "cancelled");
-            crate::telegram::turn_ended(agent_id, job.message_id, &TurnOutcome::Stopped);
+            self.update_status(job.message_id, agent_id, if stopped { "cancelled" } else { "paused" });
+            crate::telegram::turn_ended(agent_id, job.message_id, outcome);
             if let Some(reply) = job.reply {
-                let _ = reply.send(TurnOutcome::Stopped);
+                let _ = reply.send(outcome.clone());
             }
         }
+        Ok(())
+    }
+
+    pub async fn stop(self: &Arc<Self>, agent_id: &str) -> Result<(), String> {
+        self.drain_queue(agent_id, &TurnOutcome::Stopped)?;
         match self.db.get_agent(agent_id)? {
+            Some(agent) if agent.provider.is_local() => {
+                self.local.stop(agent_id);
+                Ok(())
+            }
             Some(agent) if agent.provider == Provider::Codex => self.codex_for(&agent).stop(agent_id).await,
             Some(_) => {
                 self.claude.stop(agent_id).await;
@@ -298,6 +318,7 @@ impl Runtime {
 
     pub async fn list_models(&self, provider: &Provider) -> Result<Vec<crate::providers::ModelOption>, String> {
         match provider {
+            Provider::Ollama | Provider::LmStudio => crate::providers::local::models(provider).await,
             Provider::Claude => Ok(crate::providers::claude::models()),
             Provider::Codex => {
                 let home = std::env::var("HOME").unwrap_or_else(|_| "/".into());
@@ -331,6 +352,7 @@ impl Runtime {
                 codex.forget(&key);
             }
             self.claude.forget(&key);
+            self.local.stop(&key);
         }
         if let Ok(mut agents) = self.agents.lock() {
             agents.remove(agent_id);
@@ -345,6 +367,13 @@ impl Runtime {
             .ok()
             .and_then(|m| m.into_iter().find(|m| m.id == id))
         {
+            let _ = crate::attachments::attach(&self.db, std::slice::from_mut(&mut message));
+            // Keep incoming results for the next turn. Never replay commands or scheduled work.
+            if status == "paused" && message.source.as_deref().is_some_and(|s| {
+                s.starts_with(crate::helpers::SOURCE) || s.starts_with(crate::delegation::REPLY_SOURCE)
+            }) {
+                let _ = hold_result(&self.db, id);
+            }
             message.status = status.to_string();
             let _ = self.db.update_message(id, &message.text, status);
             self.app.message(&message);
@@ -354,7 +383,7 @@ impl Runtime {
     fn spawn_turn(self: &Arc<Self>, agent_id: String, job: Job) {
         let runtime = self.clone();
         tauri::async_runtime::spawn(async move {
-            let outcome = runtime.run_turn(&agent_id, &job.text, job.source.as_deref(), &job.attachments).await;
+            let outcome = runtime.run_turn(&agent_id, job.message_id, &job.text, job.source.as_deref(), &job.attachments).await;
             crate::notify::turn_ended(&runtime.app, &agent_id, job.source.as_deref(), &outcome);
             crate::telegram::turn_ended(&agent_id, job.message_id, &outcome);
             if let Some(reply) = job.reply {
@@ -422,10 +451,13 @@ impl Runtime {
         let _turn = lock.lock().await;
         let sink = SideSink { app: self.app.clone(), chat_id: chat.id.clone() };
         let source = format!("From {asker}");
-        match self.db.insert_message_in(&chat.id, &chat.target_id, "user", message, "done", Some(&source)) {
-            Ok(row) => sink.message(&row),
+        let message_id = match self.db.insert_message_in(&chat.id, &chat.target_id, "user", message, "done", Some(&source)) {
+            Ok(row) => {
+                sink.message(&row);
+                row.id
+            }
             Err(e) => return TurnOutcome::Failed(e),
-        }
+        };
         let agent = match self.db.get_agent(&chat.target_id) {
             Ok(Some(agent)) => agent,
             _ => return TurnOutcome::Failed("That familiar no longer exists.".into()),
@@ -443,6 +475,8 @@ impl Runtime {
         let prompt = crate::side::framed(asker, message);
         let (tx, rx) = mpsc::unbounded_channel();
         let started = match agent.provider {
+            Provider::Ollama | Provider::LmStudio => crate::providers::local::history(&self.db, message_id)
+                .and_then(|history| self.local.start(&agent, &lane.key, history, &prompt, tx)),
             Provider::Codex => self.codex_for(&agent).start_turn_in(&agent, Some(&lane), &prompt, &[], tx).await,
             Provider::Claude => self.claude.start_turn_in(&agent, Some(&lane), &prompt, &[], tx).await,
         };
@@ -494,6 +528,7 @@ impl Runtime {
         }
         let (tx, rx) = mpsc::unbounded_channel();
         let started = match agent.provider {
+            Provider::Ollama | Provider::LmStudio => self.local.start(&agent, &lane.key, vec![], prompt, tx),
             Provider::Codex => self.codex.start_turn_in(&agent, Some(&lane), prompt, &[], tx).await,
             Provider::Claude => self.claude.start_turn_in(&agent, Some(&lane), prompt, &[], tx).await,
         };
@@ -509,6 +544,7 @@ impl Runtime {
     pub async fn start_lane(&self, agent: &Agent, lane: &Lane, prompt: &str, tx: mpsc::UnboundedSender<ProviderEvent>) -> Result<(), String> {
         crate::remote::ready(&self.db, agent, crate::remote::quick_setup, crate::remote::probe).await?;
         match agent.provider {
+            Provider::Ollama | Provider::LmStudio => self.local.start(agent, &lane.key, vec![], prompt, tx),
             Provider::Codex => self.codex_for(agent).start_turn_in(agent, Some(lane), prompt, &[], tx).await,
             Provider::Claude => self.claude.start_turn_in(agent, Some(lane), prompt, &[], tx).await,
         }
@@ -520,6 +556,7 @@ impl Runtime {
         for codex in self.all_codex() {
             let _ = codex.stop(key).await;
         }
+        self.local.stop(key);
         self.claude.stop(key).await;
     }
 
@@ -528,10 +565,11 @@ impl Runtime {
         for codex in self.all_codex() {
             codex.forget(key);
         }
+        self.local.stop(key);
         self.claude.forget(key);
     }
 
-    async fn run_turn(self: &Arc<Self>, agent_id: &str, text: &str, source: Option<&str>, attachments: &[Attachment]) -> TurnOutcome {
+    async fn run_turn(self: &Arc<Self>, agent_id: &str, message_id: i64, text: &str, source: Option<&str>, attachments: &[Attachment]) -> TurnOutcome {
         let agent = match self.db.get_agent(agent_id) {
             Ok(Some(agent)) => agent,
             _ => return TurnOutcome::Failed("That familiar no longer exists.".into()),
@@ -556,23 +594,34 @@ impl Runtime {
         }
         let (tx, rx) = mpsc::unbounded_channel();
         let started = match agent.provider {
+            Provider::Ollama | Provider::LmStudio => crate::providers::local::history(&self.db, message_id)
+                .and_then(|history| self.local.start(&agent, agent_id, history, &input.text, tx)),
             Provider::Codex => self.codex_for(&agent).start_turn(&agent, &input.text, &input.images, tx).await,
             Provider::Claude => self.claude.start_turn(&agent, &input.text, &input.images, tx).await,
         };
-        match started {
+        let outcome = match started {
             Ok(()) => {
-                clear_notes(&self.db, &held);
                 // A stop that came while the turn was starting found nothing to interrupt yet.
                 if self.take_stop(agent_id) {
                     match agent.provider {
+                        Provider::Ollama | Provider::LmStudio => self.local.stop(agent_id),
                         Provider::Codex => drop(self.codex_for(&agent).stop(agent_id).await),
                         Provider::Claude => self.claude.stop(agent_id).await,
                     }
                 }
-                stream_turn(&mut writer, rx).await
+                let outcome = stream_turn(&mut writer, rx).await;
+                writer.clear_delivered_notes(&held, &outcome);
+                outcome
             }
             Err(e) => writer.fail_explained(e).await,
+        };
+        if writer.paused {
+            self.update_status(message_id, agent_id, "paused");
+            let _ = self.drain_queue(agent_id, &outcome);
+        } else if agent.provider.is_local() && matches!(outcome, TurnOutcome::Stopped) {
+            self.update_status(message_id, agent_id, "stopped");
         }
+        outcome
     }
 }
 
@@ -612,6 +661,7 @@ fn lane_session(side: Option<String>, main: Option<String>) -> LaneSession {
 
 pub async fn stream_turn(writer: &mut TurnWriter<'_>, mut rx: mpsc::UnboundedReceiver<ProviderEvent>) -> TurnOutcome {
     let mut ui_due: Option<Instant> = None;
+    let mut rejected = false;
     loop {
         let event = tokio::select! {
             event = rx.recv() => event,
@@ -631,11 +681,13 @@ pub async fn stream_turn(writer: &mut TurnWriter<'_>, mut rx: mpsc::UnboundedRec
             Some(ProviderEvent::Model(model)) => writer.model(&model),
             Some(ProviderEvent::Usage { input, output }) => writer.usage = Some((input, output)),
             Some(ProviderEvent::Limits(info)) => {
+                rejected = info["status"] == "rejected";
                 let snapshot = serde_json::json!({ "info": info, "at": crate::db::now_ms() });
                 let _ = writer.db.set_setting(CLAUDE_LIMITS, &snapshot.to_string());
             }
             Some(ProviderEvent::Done) => return writer.close("done"),
             Some(ProviderEvent::Stopped) => return writer.close("stopped"),
+            Some(ProviderEvent::Failed(reason)) if rejected => return writer.limit_reached(&reason),
             Some(ProviderEvent::Failed(reason)) => return writer.fail_explained(reason).await,
             None => return writer.fail_explained("The familiar stopped without finishing its reply.".into()).await,
         }
@@ -664,6 +716,7 @@ pub struct TurnWriter<'a> {
     last_text: String,
     /// Whether the latest row this turn wrote is a reply, not a tool.
     replied: bool,
+    paused: bool,
     provider: Provider,
     /// "you", "ritual", or "spell".
     pub origin: &'static str,
@@ -693,6 +746,7 @@ impl<'a> TurnWriter<'a> {
             segment: None,
             last_text: String::new(),
             replied: false,
+            paused: false,
             provider: agent.provider.clone(),
             origin: "you",
             usage: None,
@@ -819,11 +873,31 @@ impl<'a> TurnWriter<'a> {
             Some((name, host)) => crate::remote::explain(name, host, reason, self.probe).await,
             None => reason,
         };
+        if self.provider.is_local() {
+            self.paused = true;
+            return self.fail(&reason);
+        }
+        let lower = reason.to_ascii_lowercase().replace(['_', '-'], " ");
+        let limits = ["usage limit", "rate limit", "quota exceeded", "hit your limit", "too many requests", "http 429"];
+        if limits.iter().any(|pattern| lower.contains(pattern)) {
+            return self.limit_reached(&reason);
+        }
         self.fail(&reason)
     }
 
+    fn clear_delivered_notes(&self, held: &[i64], outcome: &TurnOutcome) {
+        if !held.is_empty() && !self.paused && (!self.provider.is_local() || matches!(outcome, TurnOutcome::Done(_))) {
+            clear_notes(self.db, held);
+        }
+    }
+
+    fn limit_reached(&mut self, reason: &str) -> TurnOutcome {
+        self.paused = true;
+        self.fail(&format!("Paused. {reason} Retry after the limit resets. Your provider hasn't changed."))
+    }
+
     fn fail(&mut self, reason: &str) -> TurnOutcome {
-        self.end_segment("done");
+        self.end_segment(if self.paused { "stopped" } else { "done" });
         self.record_usage();
         let reason = reason.trim().to_string();
         if let Ok(message) = self.insert("error", &reason, "done") {
@@ -860,6 +934,54 @@ mod tests {
         assert_eq!(origin_of(Some(&format!("{RITUAL_SOURCE}Morning summary"))), "ritual");
         assert_eq!(origin_of(Some(&format!("{SPELL_SOURCE}Topic brief"))), "spell");
         assert_eq!(origin_of(Some("Something else")), "you");
+    }
+
+    #[tokio::test]
+    async fn a_provider_limit_explains_the_pause_and_keeps_the_provider() {
+        let (db, agent) = setup();
+        let sink = Recorder::default();
+        let mut writer = TurnWriter::new(&db, &sink, &agent);
+        let outcome = writer.fail_explained("Usage limit reached until 2pm".into()).await;
+        assert!(matches!(outcome, TurnOutcome::Failed(reason) if reason.starts_with("Paused. ") && reason.contains("2pm")));
+        assert!(writer.paused);
+        let mut writer = TurnWriter::new(&db, &sink, &agent);
+        writer.fail_explained("Context limit reached".into()).await;
+        assert!(!writer.paused);
+        assert_eq!(db.get_agent(&agent.id).unwrap().unwrap().provider, Provider::Claude);
+    }
+
+    #[tokio::test]
+    async fn only_rejected_limits_pause_a_generic_failure() {
+        let (db, agent) = setup();
+        let sink = Recorder::default();
+        for status in ["allowed", "rejected"] {
+            let (tx, rx) = mpsc::unbounded_channel();
+            tx.send(ProviderEvent::Limits(serde_json::json!({"status":status}))).unwrap();
+            tx.send(ProviderEvent::Failed("Request denied".into())).unwrap();
+            let mut writer = TurnWriter::new(&db, &sink, &agent);
+            stream_turn(&mut writer, rx).await;
+            assert_eq!(writer.paused, status == "rejected");
+        }
+    }
+
+    #[test]
+    fn local_history_excludes_queued_prompts_and_other_chats() {
+        let (db, agent) = setup();
+        db.insert_message(&agent.id, "user", "another chat", "done").unwrap();
+        crate::chats::start(&db, &agent.id).unwrap();
+        db.insert_message(&agent.id, "user", "unavailable", "paused").unwrap();
+        db.insert_message(&agent.id, "assistant", "partial", "stopped").unwrap();
+        db.insert_message(&agent.id, "user", "earlier", "done").unwrap();
+        db.insert_message(&agent.id, "user", "second", "done").unwrap();
+        db.insert_message(&agent.id, "assistant", "first reply", "done").unwrap();
+        let current = db.insert_message(&agent.id, "user", "current", "done").unwrap();
+        db.insert_message(&agent.id, "user", "future", "queued").unwrap();
+        db.insert_message(&agent.id, "assistant", "second reply", "done").unwrap();
+        let history = crate::providers::local::history(&db, current.id).unwrap();
+        assert_eq!(serde_json::Value::Array(history), serde_json::json!([
+            {"role":"user","content":"earlier"}, {"role":"assistant","content":"first reply"},
+            {"role":"user","content":"second"}, {"role":"assistant","content":"second reply"}
+        ]));
     }
 
     #[tokio::test]
@@ -986,8 +1108,8 @@ mod tests {
         assert!(db.list_messages("a", None, 10).unwrap().is_empty(), "the main chat gets no placeholder");
     }
 
-    #[test]
-    fn held_messages_reach_the_next_turn_once() {
+    #[tokio::test]
+    async fn held_messages_survive_a_limit_and_reach_the_next_turn_once() {
         let (db, agent) = setup();
         assert_eq!(turn_notes(&db, &agent), (vec![], vec![]));
         let row = hold(&db, "a", None, "Scribe replied to your message:\n\nDone.", "Reply from Scribe").unwrap();
@@ -997,10 +1119,28 @@ mod tests {
         assert_eq!(notes.len(), 2);
         assert!(notes[0].contains("Reply from Scribe") && notes[0].ends_with("Done."), "{}", notes[0]);
         assert!(notes[1].ends_with("Helper tests finished."), "{}", notes[1]);
-        // A turn that fails to start leaves them for the next one; one that starts clears them.
+        let sink = Recorder::default();
+        let mut blocked = TurnWriter::new(&db, &sink, &agent);
+        let outcome = blocked.fail_explained("Usage limit reached".into()).await;
+        blocked.clear_delivered_notes(&held, &outcome);
         assert_eq!(turn_notes(&db, &agent).0, notes);
-        clear_notes(&db, &held);
+        let mut retry = TurnWriter::new(&db, &sink, &agent);
+        let outcome = retry.close("done");
+        retry.clear_delivered_notes(&held, &outcome);
         assert_eq!(turn_notes(&db, &agent), (vec![], vec![]));
+    }
+
+    #[test]
+    fn paused_deliveries_wait_without_duplicating_the_chat_row() {
+        let (db, agent) = setup();
+        let row = db.insert_message_from(&agent.id, "user", "Result", "paused", Some("Helper tests")).unwrap();
+        hold_result(&db, row.id).unwrap();
+        let (notes, ids) = turn_notes(&db, &agent);
+        assert_eq!(notes.len(), 1);
+        assert!(notes[0].ends_with("Result"));
+        assert_eq!(db.list_messages(&agent.id, None, 10).unwrap().len(), 1);
+        clear_notes(&db, &ids);
+        assert!(turn_notes(&db, &agent).0.is_empty());
     }
 
     #[test]
@@ -1077,6 +1217,7 @@ mod tests {
         match provider {
             Provider::Codex => codex.start_turn(&agent, prompt, &[], tx).await.unwrap(),
             Provider::Claude => claude.start_turn(&agent, prompt, &[], tx).await.unwrap(),
+            _ => unreachable!("live CLI test"),
         }
         stream_turn(&mut TurnWriter::new(&db, &sink, &agent), rx).await;
         claude.forget("live");
@@ -1141,6 +1282,7 @@ mod tests {
         match provider {
             Provider::Codex => codex.start_turn(&agent, prompt, &[image], tx).await.unwrap(),
             Provider::Claude => claude.start_turn(&agent, prompt, &[image], tx).await.unwrap(),
+            _ => unreachable!("live CLI test"),
         }
         let outcome = stream_turn(&mut TurnWriter::new(&db, &Recorder::default(), &agent), rx).await;
         claude.forget("live");

@@ -1477,6 +1477,7 @@ mod tests {
                     match agent.provider {
                         Provider::Codex => codex.start_turn_in(&agent, lane.as_ref(), &prompt, &[], tx).await.unwrap(),
                         Provider::Claude => claude.start_turn_in(&agent, lane.as_ref(), &prompt, &[], tx).await.unwrap(),
+                        _ => unreachable!("live CLI test"),
                     }
                     match &side {
                         Some(chat) => {

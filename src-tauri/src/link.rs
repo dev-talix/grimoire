@@ -1805,6 +1805,9 @@ impl Local for AppLocal {
 
     fn create(&self, input: NewFamiliar) -> BoxFuture<'_, Result<Value, String>> {
         Box::pin(async move {
+            if input.provider.is_local() {
+                return Err("Create local models on the Mac that runs them.".into());
+            }
             let status = crate::new_agent(&self.db, input.into()).await?;
             let _ = tauri::Emitter::emit(&self.app, "agents_changed", ());
             serde_json::to_value(status).map_err(|e| e.to_string())

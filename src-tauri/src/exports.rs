@@ -486,6 +486,7 @@ pub fn plan(db: &Db, themes_dir: &Path, file: GrimoireFile, home: &Path, keep_fu
     for doc in file.familiars {
         let checked = crate::clean_name(&doc.name)
             .and_then(|name| doc.avatar.validate().map(|_| name))
+            .and_then(|name| crate::providers::local::validate(&doc.provider, doc.model.as_deref(), doc.host.as_deref()).map(|_| name))
             .and_then(|name| crate::clean_effort(doc.effort.clone()).map(|effort| (name, effort)))
             .and_then(|pair| doc.budget.as_ref().map_or(Ok(()), Budget::validate).map(|_| pair))
             .and_then(|(name, effort)| crate::remote::clean_host(doc.host.as_deref()).map(|host| (name, effort, host)));

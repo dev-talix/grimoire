@@ -954,6 +954,7 @@ mod tests {
         match provider {
             Provider::Codex => codex.start_turn(&agent, prompt, &[], tx).await.unwrap(),
             Provider::Claude => claude.start_turn(&agent, prompt, &[], tx).await.unwrap(),
+            _ => unreachable!("live CLI test"),
         }
         let mut reply = String::new();
         let collect = async {

@@ -142,6 +142,7 @@
 }
 
 .settings-nav {
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 1px;
@@ -275,4 +276,46 @@
 .quick-shortcut.recording {
   color: var(--accent);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+.model-settings .settings-row {
+  align-items: flex-start;
+}
+
+.model-settings .model-state {
+  color: var(--muted);
+}
+
+.model-settings .settings-detail {
+  overflow-wrap: anywhere;
+}
+
+.model-heading,
+.model-billing,
+.model-default {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.model-billing {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+}
+
+.model-settings .usage-meter {
+  margin-top: 10px;
+}
+
+.model-default select {
+  font: inherit;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 6px 10px;
 }

@@ -614,6 +614,10 @@ pub fn map_notification(method: &str, params: &Value, route: &mut Route) -> (Vec
             let turn = &params["turn"];
             let event = match turn["status"].as_str() {
                 Some("interrupted") => ProviderEvent::Stopped,
+                Some("failed") if turn["error"]["codexErrorInfo"] == "usageLimitExceeded" => {
+                    let detail = turn["error"]["message"].as_str().unwrap_or_default();
+                    ProviderEvent::Failed(format!("Usage limit reached. {detail}").trim().into())
+                }
                 Some("failed") => ProviderEvent::Failed(
                     turn["error"]["message"].as_str().unwrap_or("codex could not finish the turn.").to_string(),
                 ),
@@ -733,6 +737,8 @@ mod tests {
     fn maps_turn_end_states() {
         let failed = run(&[("turn/completed", json!({"turn":{"status":"failed","error":{"message":"quota"}}}))]);
         assert_eq!(failed.0, vec![ProviderEvent::Failed("quota".into())]);
+        let limited = run(&[("turn/completed", json!({"turn":{"status":"failed","error":{"codexErrorInfo":"usageLimitExceeded","message":"Try at 2pm."}}}))]);
+        assert_eq!(limited.0, vec![ProviderEvent::Failed("Usage limit reached. Try at 2pm.".into())]);
         let stopped = run(&[("turn/completed", json!({"turn":{"status":"interrupted","error":null}}))]);
         assert_eq!(stopped.0, vec![ProviderEvent::Stopped]);
     }

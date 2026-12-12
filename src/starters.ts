@@ -1,4 +1,4 @@
-import type { Provider, ProviderStatus } from "./api";
+import type { CliProvider as Provider, ProviderStatus } from "./api";
 import type { Avatar } from "./avatar";
 import type { TemplateDraft } from "./templates";
 

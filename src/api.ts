@@ -12,7 +12,10 @@ import type * as Skills from "./skills";
 import type { Ledger } from "./ledgers";
 import type { CheckInRun, CheckInSettings, CheckInStatus } from "./checkins";
 
-export type Provider = "codex" | "claude";
+export type CliProvider = "codex" | "claude";
+export type Provider = CliProvider | "ollama" | "lmstudio";
+
+export const isLocal = (provider: Provider): provider is "ollama" | "lmstudio" => provider === "ollama" || provider === "lmstudio";
 export type Access = "workspace" | "full";
 
 /** Background mode, for an always-on Mac. */
@@ -28,7 +31,7 @@ export interface BackgroundSettings {
 
 export type BackgroundSwitch = "runInBackground" | "startAtLogin" | "keepAwake";
 
-export const PROVIDER_NAMES: Record<Provider, string> = { codex: "Codex", claude: "Claude" };
+export const PROVIDER_NAMES: Record<Provider, string> = { codex: "Codex", claude: "Claude", ollama: "Ollama", lmstudio: "LM Studio" };
 
 export interface Agent {
   id: string;
@@ -185,7 +188,7 @@ export interface Message {
   /** "side" links to a side conversation with another familiar; its source holds that chat's id. */
   role: "user" | "assistant" | "tool" | "error" | "side";
   text: string;
-  status: "done" | "streaming" | "queued" | "cancelled" | "stopped" | "interrupted";
+  status: "done" | "streaming" | "queued" | "paused" | "cancelled" | "stopped" | "interrupted";
   source: string | null;
   createdAt: number;
   updatedAt: number | null;
@@ -485,6 +488,7 @@ export interface ProviderStatus {
   version: string | null;
   signedIn: boolean | null;
   method: string | null;
+  plan?: string | null;
   detail: string | null;
 }
 
@@ -792,8 +796,8 @@ export const api = {
   restartApp: () => invoke<void>("restart_app"),
   onboardingNeeded: () => invoke<boolean>("onboarding_needed"),
   finishOnboarding: () => invoke<void>("finish_onboarding"),
-  installProvider: (provider: Provider) => invoke<void>("install_provider", { provider }),
-  openSignIn: (provider: Provider) => invoke<void>("open_sign_in", { provider }),
+  installProvider: (provider: CliProvider) => invoke<void>("install_provider", { provider }),
+  openSignIn: (provider: CliProvider) => invoke<void>("open_sign_in", { provider }),
   savePermissions: (permissions: Permissions) => invoke<Permissions>("save_permissions", { permissions }),
   getDelegation: () => invoke<Delegation>("get_delegation"),
   saveDelegation: (settings: Delegation) => invoke<Delegation>("save_delegation", { settings }),

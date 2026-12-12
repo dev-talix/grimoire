@@ -1,7 +1,7 @@
 import { createEffect, createMemo, createSignal, flush, For, Match, onCleanup, onSettled, Show, Switch } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import BotAvatar, { type Mood } from "./BotAvatar";
-import { api, changesFor, errorText, onEvent, onMountAsync, PROVIDER_NAMES, type Agent, type Attachment, type ChatInfo, type Message } from "./api";
+import { api, changesFor, errorText, isLocal, onEvent, onMountAsync, PROVIDER_NAMES, type Agent, type Attachment, type ChatInfo, type Message } from "./api";
 import ChatsMenu, { chatTitle } from "./ChatsMenu";
 import { RuleButton } from "./MemoryEditor";
 import { AttachButton, createComposerFiles, DropOverlay, MessageAttachments, PendingFiles } from "./ChatAttachments";
@@ -154,7 +154,7 @@ function AssistantRow(props: { message: Message; turn: () => TurnInfo | undefine
   );
 }
 
-function UserRow(props: { message: Message; onOpen: (attachment: Attachment) => void; rules: boolean }) {
+function UserRow(props: { message: Message; retry: () => void; onOpen: (attachment: Attachment) => void; rules: boolean }) {
   const m = () => props.message;
   return (
     <div class="row user" data-slot="message" data-role="user" data-message-id={m().id}>
@@ -168,6 +168,12 @@ function UserRow(props: { message: Message; onOpen: (attachment: Attachment) => 
         <div class="user-bubble">{m().text}</div>
       </Show>
       <div class="meta end">
+        <Show when={m().status === "paused"}>
+          <span class="status">Paused</span>
+          <Show when={!m().source && !m().attachments?.length && m().text.trim()}>
+            <button type="button" class="ghost small" onClick={props.retry}>Edit and retry</button>
+          </Show>
+        </Show>
         <Show when={m().status === "queued" || m().status === "cancelled"}>
           <span class="status">{m().status === "queued" ? "Queued, runs next" : "Cancelled"}</span>
         </Show>
@@ -242,6 +248,8 @@ export default function Chat(props: {
   const [listening, setListening] = createSignal(false);
   // A familiar on a linked Mac: chat and stop work here; its settings, chats, memory, and files stay on that Mac.
   const remote = () => isRemote(props.agent);
+  const local = () => isLocal(props.agent.provider);
+  const filesAllowed = () => !remote() && !local();
   const offline = () => homeOffline(props.agent);
   // The familiar the confirm sheet is for, held so switching familiars can't retarget the delete.
   const [confirmingDelete, setConfirmingDelete] = createSignal<Agent | null>(null);
@@ -266,7 +274,7 @@ export default function Chat(props: {
       setDeleting(false);
     }
   };
-  const files = createComposerFiles(setActionError, () => !remote());
+  const files = createComposerFiles(setActionError, filesAllowed);
   let recognition: SpeechRecognitionLike | undefined;
   let list!: HTMLDivElement;
   let input!: HTMLTextAreaElement;
@@ -470,13 +478,13 @@ export default function Chat(props: {
     setListening(true);
   };
 
-  const canSend = () => !offline() && (!!draft().trim() || (!remote() && files.items().length > 0));
+  const canSend = () => !offline() && (!!draft().trim() || (filesAllowed() && files.items().length > 0));
 
   const send = () => {
     stopDictation();
     const text = draft().trim();
     if (!canSend()) return;
-    const attached = remote() ? [] : files.take();
+    const attached = filesAllowed() ? files.take() : [];
     // Staging takes a moment; the message still goes to the familiar it was written to.
     const agentId = props.agent.id;
     setDraft("");
@@ -522,7 +530,7 @@ export default function Chat(props: {
           <Show when={props.agent.home}>
             {(home) => <HostBadge agent={props.agent} host={`on ${home().name}`} />}
           </Show>
-          <Show when={!props.compact && !remote()}>
+          <Show when={!props.compact && filesAllowed()}>
             <span class="crumb-sep" aria-hidden="true">
               /
             </span>
@@ -571,10 +579,10 @@ export default function Chat(props: {
           </Show>
         </div>
         <div class="bar-actions">
-          <Show when={!remote()}>
+          <Show when={filesAllowed()}>
             <Helpers agent={props.agent} />
           </Show>
-          <Show when={!remote() && !props.agent.host}>
+          <Show when={filesAllowed() && !props.agent.host}>
             <BrowserPanel agent={props.agent} />
           </Show>
           <Show when={props.compact}>
@@ -647,7 +655,7 @@ export default function Chat(props: {
           </Sheet>
         )}
       </Show>
-      <Show when={!remote()}>
+      <Show when={filesAllowed()}>
         <Ledger agentId={props.agent.id} name={props.agent.name} />
       </Show>
 
@@ -674,7 +682,23 @@ export default function Chat(props: {
             {(row) => (
               <Switch>
                 <Match when={row.kind === "user" && row}>
-                  {(r) => <UserRow message={(r() as Extract<Row, { kind: "user" }>).message} onOpen={(a) => run(() => api.openAttachment(a.id))} rules={!remote()} />}
+                  {(r) => {
+                    const message = () => (r() as Extract<Row, { kind: "user" }>).message;
+                    return (
+                      <UserRow
+                        message={message()}
+                        rules={!remote()}
+                        onOpen={(a) => run(() => api.openAttachment(a.id))}
+                        retry={() => {
+                          if (draft() || files.items().length) return setActionError("Finish your current draft before retrying.");
+                          setActionError("");
+                          setDraft(message().text);
+                          resize();
+                          input.focus();
+                        }}
+                      />
+                    );
+                  }}
                 </Match>
                 <Match when={row.kind === "assistant" && row}>
                   {(r) => {
@@ -724,7 +748,7 @@ export default function Chat(props: {
           </p>
         </Show>
         <div class="composer-card">
-          <Show when={!remote()}>
+          <Show when={filesAllowed()}>
             <PendingFiles items={files.items()} onRemove={files.remove} />
           </Show>
           <textarea
@@ -764,30 +788,32 @@ export default function Chat(props: {
               onClick={() => setPicking(!picking())}
             >
               <span class="chip-provider">{PROVIDER_NAMES[props.agent.provider]}</span>
-              <span>{modelLabel()}</span>
+              <span class="chip-model">{modelLabel()}</span>
               <Show when={props.agent.effort}>{(effort) => <span class="chip-effort">{effortName(effort())}</span>}</Show>
             </button>
             <Show when={picking()}>
               <ModelPicker agent={props.agent} onPick={pickModel} onClose={() => setPicking(false)} />
             </Show>
-            <span class="chip-sep" aria-hidden="true" />
-            <button
-              class={["chip access-chip", { warn: props.agent.access === "full" }]}
-              title={
-                props.agent.home
-                  ? `Change access on ${props.agent.home.name}`
-                  : props.agent.access === "full"
-                    ? "Full access. Click for workspace only."
-                    : "Workspace only. Click for full access."
-              }
-              disabled={props.busy || remote()}
-              onClick={toggleAccess}
-            >
-              {props.agent.access === "full" ? <LockOpenIcon /> : <LockIcon />}
-              <span>{props.agent.access === "full" ? "Full access" : "Workspace only"}</span>
-            </button>
+            <Show when={!local()}>
+              <span class="chip-sep" aria-hidden="true" />
+              <button
+                class={["chip access-chip", { warn: props.agent.access === "full" }]}
+                title={
+                  props.agent.home
+                    ? `Change access on ${props.agent.home.name}`
+                    : props.agent.access === "full"
+                      ? "Full access. Click for workspace only."
+                      : "Workspace only. Click for full access."
+                }
+                disabled={props.busy || remote()}
+                onClick={toggleAccess}
+              >
+                {props.agent.access === "full" ? <LockOpenIcon /> : <LockIcon />}
+                <span>{props.agent.access === "full" ? "Full access" : "Workspace only"}</span>
+              </button>
+            </Show>
             <span class="spacer" />
-            <Show when={!remote()}>
+            <Show when={filesAllowed()}>
               <AttachButton onFiles={files.add} />
             </Show>
             <Show when={SpeechRecognition}>

@@ -1,5 +1,5 @@
 import { For, onSettled, Show } from "solid-js";
-import { createFetch, PROVIDER_NAMES, type Agent, type ModelOption } from "./api";
+import { createFetch, isLocal, PROVIDER_NAMES, type Agent, type ModelOption } from "./api";
 import { CheckIcon } from "./icons";
 import { effortName, modelCatalog, modelName } from "./models";
 
@@ -8,6 +8,7 @@ export default function ModelPicker(props: {
   onPick: (model: string, effort: string) => void;
   onClose: () => void;
 }) {
+  const local = () => isLocal(props.agent.provider);
   const catalog = createFetch(() => props.agent.provider, modelCatalog);
   let panel!: HTMLDivElement;
 
@@ -75,32 +76,35 @@ export default function ModelPicker(props: {
     <div class="picker" ref={panel} role="menu" aria-label={`${PROVIDER_NAMES[props.agent.provider]} model`}>
       <div class="picker-section">{PROVIDER_NAMES[props.agent.provider]} model</div>
       <div class="picker-list">
-        <Row id="" name="Default" note={defaultNote()} />
+        <Show when={!local()}><Row id="" name="Default" note={defaultNote()} /></Show>
         <Show when={catalog() !== undefined} fallback={<div class="picker-status">Loading models…</div>}>
-          <Show when={catalog() !== null} fallback={<div class="picker-status">Could not load the model list. Default still works.</div>}>
+          <Show when={catalog() !== null} fallback={<div class="picker-status">{local() ? `Start ${PROVIDER_NAMES[props.agent.provider]} and reopen this menu.` : "Could not load the model list. Default still works."}</div>}>
+            <Show when={local() && !models().length}><div class="picker-status">Download a chat model and reopen this menu.</div></Show>
             <For each={models()}>{(model) => <Row id={model.id} name={model.name} note={model.description} />}</For>
           </Show>
         </Show>
       </div>
-      <div class="picker-section">Effort</div>
-      <div class="effort-row" role="radiogroup" aria-label="Effort">
-        <button type="button" role="radio" aria-checked={!effort() ? "true" : "false"} class={{ on: !effort() }} onClick={() => props.onPick(selected(), "")}>
-          Default
-        </button>
-        <For each={efforts()}>
-          {(level) => (
-            <button
-              type="button"
-              role="radio"
-              aria-checked={effort() === level ? "true" : "false"}
-              class={{ on: effort() === level }}
-              onClick={() => props.onPick(selected(), level)}
-            >
-              {effortName(level)}
-            </button>
-          )}
-        </For>
-      </div>
+      <Show when={!local()}>
+        <div class="picker-section">Effort</div>
+        <div class="effort-row" role="radiogroup" aria-label="Effort">
+          <button type="button" role="radio" aria-checked={!effort() ? "true" : "false"} class={{ on: !effort() }} onClick={() => props.onPick(selected(), "")}>
+            Default
+          </button>
+          <For each={efforts()}>
+            {(level) => (
+              <button
+                type="button"
+                role="radio"
+                aria-checked={effort() === level ? "true" : "false"}
+                class={{ on: effort() === level }}
+                onClick={() => props.onPick(selected(), level)}
+              >
+                {effortName(level)}
+              </button>
+            )}
+          </For>
+        </div>
+      </Show>
     </div>
   );
 }

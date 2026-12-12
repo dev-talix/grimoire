@@ -9,13 +9,21 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub enum Provider {
     Codex,
     Claude,
+    Ollama,
+    LmStudio,
 }
 
 impl Provider {
+    pub fn is_local(&self) -> bool {
+        matches!(self, Self::Ollama | Self::LmStudio)
+    }
+
     fn as_str(&self) -> &'static str {
         match self {
             Provider::Codex => "codex",
             Provider::Claude => "claude",
+            Provider::Ollama => "ollama",
+            Provider::LmStudio => "lmstudio",
         }
     }
 
@@ -23,6 +31,8 @@ impl Provider {
         match value {
             "codex" => Ok(Provider::Codex),
             "claude" => Ok(Provider::Claude),
+            "ollama" => Ok(Provider::Ollama),
+            "lmstudio" => Ok(Provider::LmStudio),
             other => Err(rusqlite::Error::InvalidColumnType(
                 0,
                 format!("unknown provider {other}"),
@@ -984,6 +994,15 @@ mod tests {
             coven_id: None,
             host: None,
             created_at: now_ms(),
+        }
+    }
+
+    #[test]
+    fn local_providers_use_the_same_name_in_backups_and_storage() {
+        for provider in [Provider::Ollama, Provider::LmStudio] {
+            let name = provider.as_str();
+            assert_eq!(serde_json::to_value(&provider).unwrap(), name);
+            assert_eq!(Provider::parse(name).unwrap(), provider);
         }
     }
 
