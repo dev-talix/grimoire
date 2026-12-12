@@ -205,7 +205,7 @@ export async function handle(method: string, rawUrl: string, auth: string | unde
   const token = auth?.replace(/^Bearer /, "");
   if (!token || !tokens.has(token)) return fail(401, "Not paired.");
 
-  if (method === "GET" && path === "/api/hello") return ok({ mac: "Studio Mac", device: "Phone", version: "0.4.0" });
+  if (method === "GET" && path === "/api/hello") return ok({ mac: "Studio Mac", device: "Phone", version: "0.5.0", companionVersion: 2 });
   if (method === "POST" && path === "/api/unpair") {
     tokens.delete(token);
     return ok({});

@@ -33,11 +33,13 @@ final class Bridge: NSObject, WKScriptMessageHandler {
     func pageChanged() {
         page += 1
         pageReady = false
+        UIApplication.shared.isIdleTimerDisabled = false
         dictation.stop(reason: "Dictation stopped because the page reloaded.")
         voice.stop()
     }
 
     func enteredBackground() {
+        UIApplication.shared.isIdleTimerDisabled = false
         dictation.stop(reason: "Dictation stopped because Grimoire went to the background.")
         voice.stop()
     }
@@ -81,6 +83,11 @@ final class Bridge: NSObject, WKScriptMessageHandler {
             return nil
         case "scan":
             return try await scan()
+        case "awake":
+            guard let on = fields["on"] as? Bool else { throw BridgeError("awake needs a boolean.") }
+            let scene = presenter?.view.window?.windowScene
+            UIApplication.shared.isIdleTimerDisabled = on && (scene?.activationState == .foregroundActive || scene?.activationState == .foregroundInactive)
+            return nil
         case "listen":
             voice.stop()
             guard presenter?.view.window?.windowScene?.activationState == .foregroundActive else {
@@ -94,6 +101,9 @@ final class Bridge: NSObject, WKScriptMessageHandler {
             dictation.cancel()
             return nil
         case "speak":
+            guard presenter?.view.window?.windowScene?.activationState == .foregroundActive else {
+                throw BridgeError("Return to Grimoire to hear the reply.")
+            }
             guard let text = fields["text"] as? String, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw BridgeError("speak needs some text.")
             }

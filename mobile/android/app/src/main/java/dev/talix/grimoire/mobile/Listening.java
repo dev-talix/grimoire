@@ -107,8 +107,9 @@ final class Listening implements RecognitionListener {
             case SpeechRecognizer.ERROR_AUDIO:
                 return "Couldn't record audio. Another app may be using the microphone.";
             case 12: // ERROR_LANGUAGE_NOT_SUPPORTED, API 31
-            case 13: // ERROR_LANGUAGE_UNAVAILABLE, API 31
                 return "Speech recognition doesn't support your phone's language yet.";
+            case 13: // ERROR_LANGUAGE_UNAVAILABLE, API 31
+                return "Download offline speech for your language in Android settings, then try again.";
             default:
                 return "Speech recognition failed (error " + code + ").";
         }

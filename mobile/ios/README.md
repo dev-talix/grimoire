@@ -57,11 +57,12 @@ argument serialization, never string building.
 | `request` | `method` (GET or POST), `path` (`/api/...`), `body?` (object), `origin?` | `{ status, body }` |
 | `forget` | | `null` |
 | `scan` | | The QR code's raw text |
-| `listen` | `continuous?` | One final transcript. Voice chat finishes after two seconds without a transcript change. |
+| `listen` | `continuous?` | One final transcript. Voice chat waits up to 12 seconds for speech, then finishes each utterance after a two-second pause. |
 | `finish` | | `null`. Ends the recording so `listen` resolves |
 | `cancel` | | `null`. Discards the recording, and `listen` fails |
 | `speak` | `text` | `null` when the speech ends or `silence` stops it |
 | `silence` | | `null` |
+| `awake` | `on` (boolean) | `null`. Keeps the screen awake for voice, until released or the app leaves the foreground. |
 | `push` | | `{ platform: "ios", token }` |
 
 When a notification is tapped, the app calls `window.grimoireOpen(tab)` once the page has sent a

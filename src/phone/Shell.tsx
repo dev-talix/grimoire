@@ -1,4 +1,4 @@
-import { createSignal, For, Show } from "solid-js";
+import { createEffect, createSignal, For, Show } from "solid-js";
 import { api, errorText, type PushStatus } from "./api";
 import { device, native, type Registration } from "./native";
 
@@ -79,6 +79,7 @@ export function Toast(props: { text: string; onOpen: () => void }) {
 }
 
 export function Settings(props: {
+  supported: boolean | undefined;
   mac: string;
   /** The notification permission, or null when this browser can't show notifications here. */
   notify: NotificationPermission | null;
@@ -90,7 +91,12 @@ export function Settings(props: {
   const [error, setError] = createSignal("");
   const [status, setStatus] = createSignal<PushStatus | null>(null);
   const [saving, setSaving] = createSignal(false);
-  if (native && !props.offline) void api.pushStatus().then(setStatus, (e) => setError(errorText(e)));
+  createEffect(() => native && props.supported && !props.offline, (available) => {
+    if (!available) { setStatus(null); return; }
+    let current = true;
+    void api.pushStatus().then((s) => { if (current) setStatus(s); }, (e) => { if (current) setError(errorText(e)); });
+    return () => { current = false; };
+  });
   const setAlerts = async (on: boolean) => {
     setSaving(true);
     setError("");
@@ -122,6 +128,14 @@ export function Settings(props: {
             Done
           </button>
         </div>
+        <Show when={props.supported === false}>
+          <section class="sheet-row">
+            <div>
+              <p class="row-title">Update Grimoire on your Mac</p>
+              <p class="row-note">Use the matching Mac beta for attachments, Stop, daily briefs and alerts.</p>
+            </div>
+          </section>
+        </Show>
         <Show when={status()}>{(push) => (
           <section class="sheet-row">
             <div>

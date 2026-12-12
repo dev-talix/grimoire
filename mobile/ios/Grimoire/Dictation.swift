@@ -113,6 +113,14 @@ final class Dictation {
         }
         task = recognizer.recognitionTask(with: request, resultHandler: Self.results(for: self, session: session))
         state = .listening
+        if continuous {
+            let current = session
+            pause = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(12))
+                guard !Task.isCancelled, let self, self.session == current, self.state == .listening, self.transcript.isEmpty else { return }
+                self.complete(.failure(BridgeError("Grimoire didn't hear anything. Voice chat ended.")))
+            }
+        }
     }
 
     private func update(session: Int, text: String?, isFinal: Bool, error: Error?) {

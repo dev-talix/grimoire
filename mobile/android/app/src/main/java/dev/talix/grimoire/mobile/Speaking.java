@@ -29,11 +29,11 @@ final class Speaking extends UtteranceProgressListener implements TextToSpeech.O
         tts = new TextToSpeech(context.getApplicationContext(), this);
     }
 
+    boolean failed() {
+        return broken != null;
+    }
+
     void speak(String text, Reply reply) {
-        if (broken != null) {
-            reply.fail(broken);
-            return;
-        }
         silence();
         current = reply;
         if (ready) start(text);
@@ -89,7 +89,8 @@ final class Speaking extends UtteranceProgressListener implements TextToSpeech.O
             lastUtterance = job + i;
             if (tts.speak(parts.get(i), TextToSpeech.QUEUE_ADD, null, lastUtterance) != TextToSpeech.SUCCESS) {
                 tts.stop();
-                finish("Couldn't start speaking.");
+                broken = "Couldn't start speaking.";
+                finish(broken);
                 return;
             }
         }
@@ -120,7 +121,8 @@ final class Speaking extends UtteranceProgressListener implements TextToSpeech.O
         main.post(() -> {
             if (!closed && lastUtterance != null && utteranceId.startsWith(lastUtterance.substring(0, lastUtterance.lastIndexOf('-') + 1))) {
                 tts.stop();
-                finish("Speaking failed.");
+                broken = "Speaking failed.";
+                finish(broken);
             }
         });
     }

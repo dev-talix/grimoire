@@ -2,7 +2,7 @@ import { createEffect, createSignal, For, onCleanup, onSettled, Show } from "sol
 import { sources, type Brief } from "../daily";
 import { api, errorText, type Familiar, type Today } from "./api";
 import { FamiliarFace } from "./Face";
-import { device, native } from "./native";
+import { device, keepScreenAwake, native } from "./native";
 import type { Tab } from "./Shell";
 
 function reading(brief: Brief) {
@@ -14,6 +14,7 @@ function reading(brief: Brief) {
 }
 
 export default function TodayPage(props: {
+  supported: boolean | undefined;
   revision: number;
   inbox: number;
   drafts: number;
@@ -24,6 +25,7 @@ export default function TodayPage(props: {
   const [snapshot, setSnapshot] = createSignal<Today | null>(null);
   const [error, setError] = createSignal("");
   const [speaking, setSpeaking] = createSignal(false);
+  keepScreenAwake(speaking);
   let request = 0;
   let playback = 0;
   const silence = () => {
@@ -46,6 +48,12 @@ export default function TodayPage(props: {
   };
   const refresh = async () => {
     const id = ++request;
+    if (!props.supported) {
+      silence();
+      setSnapshot(null);
+      setError("");
+      return;
+    }
     setError("");
     try {
       const result = await api.today();
@@ -59,7 +67,7 @@ export default function TodayPage(props: {
       setError(errorText(e));
     }
   };
-  createEffect(() => props.revision, () => void refresh());
+  createEffect(() => [props.revision, props.supported], () => void refresh());
   onSettled(() => {
     const resume = () => document.hidden ? silence() : void refresh();
     document.addEventListener("visibilitychange", resume);
@@ -105,7 +113,10 @@ export default function TodayPage(props: {
         <p role="alert" class="error-box">{error()}</p>
         <button class="ghost" onClick={() => void refresh()}>Try again</button>
       </Show>
-      <Show when={!snapshot() && !error()}><p class="hint" role="status">Checking your Mac…</p></Show>
+      <Show when={props.supported === false}>
+        <p class="card-detail">Open the Grimoire beta on your Mac to share a brief. You can still chat and review decisions here.</p>
+      </Show>
+      <Show when={props.supported !== false && !snapshot() && !error()}><p class="hint" role="status">Checking your Mac…</p></Show>
       <Show when={snapshot()}>{(result) => (
         <Show when={result().shared} fallback={<p class="card-detail">On your Mac, go to Settings, then Phone. Turn on Share brief for this phone.</p>}>
           <Show when={result().brief?.sections.length ? result().brief : null} fallback={

@@ -69,6 +69,7 @@ page that has since reloaded are dropped.
 | `cancel` | | `null`. Discards the recording and rejects `listen`. |
 | `speak` | `text` | `null` when speech finishes or is silenced |
 | `silence` | | `null` |
+| `awake` | `on` (boolean) | `null`. Keeps the screen awake for voice, until released or the app leaves the foreground. |
 | `push` | | `{ platform: "android", token }` |
 
 When a notification is tapped, the app calls `window.grimoireOpen("inbox" | "drafts" | "chat")`

@@ -18,7 +18,7 @@ android {
         minSdk = 26
         targetSdk = 36
         versionCode = 1
-        versionName = "0.1.0"
+        versionName = "0.5.0"
     }
 
     buildTypes {
@@ -36,6 +36,10 @@ android {
 }
 
 dependencies {
+    constraints {
+        // Play services pulls Fragment 1.1, which predates the activity result API.
+        implementation("androidx.fragment:fragment:1.8.9")
+    }
     implementation("androidx.activity:activity:1.12.4")
     implementation("androidx.core:core:1.18.0")
     implementation("androidx.webkit:webkit:1.18.0")
@@ -96,7 +100,7 @@ abstract class BundleIcon : DefaultTask() {
         fs.sync {
             from(icon)
             into(output.dir("mipmap-nodpi"))
-            rename { "ic_launcher.png" }
+            rename { "ic_launcher_art.png" }
         }
     }
 }

@@ -4,6 +4,25 @@ Talk to your familiars from an iPhone or Android phone. Your Mac runs each turn 
 provider, model, tools and permissions you chose on the desktop. You can also use the browser
 companion for text chat, attachments, decisions, drafts and Today.
 
+## Personal beta
+
+Use the Mac app from the same build as the phone. The version number alone cannot tell you
+which phone features a Mac supports. On an older Mac that already supports pairing, you can
+still chat and answer questions. The phone hides controls the Mac cannot use.
+
+1. Quit Grimoire, including its menu bar helper. Copy `~/Library/Application Support/dev.talix.grimoire`
+   to a private backup before you open the beta. It uses the same data folder and may upgrade it.
+   Keep the old app and open the unzipped Mac beta separately. Run just one copy at a time.
+2. On iPhone, use iOS 17 or later and a device included in the development profile. Connect it to
+   the Mac. In Xcode, open **Window > Devices and Simulators**, select the phone and add the IPA
+   under **Installed Apps**. Development builds require Developer Mode on the iPhone.
+3. On Android 8 or later, transfer and open the signed APK. Dictation needs Android 12 or later
+   and an on-device language model. When changing signing keys, unpair before removing a previous
+   build. Install the new one and pair again.
+
+The personal builds use in-app alerts only. Keep the packages private, especially the IPA,
+which includes the device provisioning profile.
+
 ## Connect a phone
 
 1. Keep Grimoire running on a Mac signed in to your account. Connect the Mac and phone to the
@@ -26,12 +45,15 @@ after ten minutes or five wrong guesses. There is also a limit of 20 attempts pe
 - **Files** are available for Claude and Codex running on this Mac. Attach one file up to 4 MiB.
   For larger supported photos up to 32 MiB, the phone tries to make a smaller JPEG and labels it
   before you send. The original stays on your phone. The Mac stores the attachment with the chat.
-- **Dictate** puts the transcript into the composer for review. **Voice chat** asks you to confirm
-  before sending each completed utterance automatically. Pause or tap **Done** to finish speaking.
-  The phone reads the response aloud and listens again. Interrupt playback to speak, or end voice
-  chat to stop listening. Leaving the chat ends voice mode. Use **Stop** separately to cancel work
-  already running on the Mac. Voice uses on-device speech support. The transcript goes to the
-  familiar’s selected provider just like a typed message.
+- **Dictate** puts the transcript into the composer for review. **Voice chat** asks once before
+  starting. It sends each utterance when you pause or tap **Done**, reads the reply aloud and
+  listens again. Interrupt playback to speak, or end voice chat to stop listening. Transcription
+  runs on the phone. The transcript goes to the familiar’s provider like a typed message.
+- The screen stays awake while you dictate, use voice chat or listen. Locking the phone or
+  leaving the app ends voice mode. Dictation stops after a minute for review. On iPhone, voice
+  chat ends after 12 seconds without speech at the start of a recording. Two minutes without
+  new output ends voice chat, but the reply still appears in the chat. Use **Stop** separately
+  to cancel work on the Mac.
 - **Today** shows waiting decisions, drafts and active turns. A shared brief contains the latest
   snapshot for the Mac’s current day, including selected email and Slack details. The phone can
   read it aloud. It cannot start a refresh, change sources, or retrieve earlier days.
@@ -76,7 +98,7 @@ All paths are on port 47621. Responses are JSON. Errors are `{ "error": "..." }`
 |---|---|---|
 | `GET /` | | The phone app |
 | `POST /api/pair` | `{ code, name }` | `{ token, deviceId, mac }` |
-| `GET /api/hello` | | `{ mac, device, version }` |
+| `GET /api/hello` | | `{ mac, device, version, companionVersion }` |
 | `POST /api/unpair` | | `{}` |
 | `GET /api/today` | | `{ shared, brief }` |
 | `GET /api/push` | | `{ available, enabled }` |
@@ -92,6 +114,9 @@ All paths are on port 47621. Responses are JSON. Errors are `{ "error": "..." }`
 | `POST /api/familiars/:id/messages` | `{ text, attachment?: { name, data } }` | `Message` |
 | `POST /api/familiars/:id/stop` | `{}` | `{}` |
 | `GET /api/events?after=&wait=` | | `{ seq, epoch, events, reset }` |
+
+`companionVersion` is 2 for Macs that support Today, Stop, file uploads and push registration.
+Treat a missing value as version 1. Also check the familiar’s `acceptsFiles` flag before uploading.
 
 Inbox ids travel in the body, since approval ids come from the CLIs and may hold any character. `kind` is the item's kind, so a question's answer can never reach an approval. For an approval, `answer` is `once` or `deny`. `Familiar` is `{ id, name, provider, model, avatar, acceptsFiles, recent? }`.
 

@@ -685,7 +685,7 @@ impl Companion {
         let name = self.mark_seen(&phone).unwrap_or_else(|| "your phone".into());
         let parts: Vec<&str> = head.path["/api/".len()..].split('/').collect();
         let result = match (head.method.as_str(), parts.as_slice()) {
-            ("GET", ["hello"]) => Ok(json!({ "mac": self.mac, "device": name, "version": env!("CARGO_PKG_VERSION") })),
+            ("GET", ["hello"]) => Ok(json!({ "mac": self.mac, "device": name, "version": env!("CARGO_PKG_VERSION"), "companionVersion": 2 })),
             ("POST", ["unpair"]) => self.remove(&phone).await.map(|_| json!({})),
             ("GET", ["push"]) => self.push_settings(&phone, None),
             ("POST", ["push"]) => self.push_settings(&phone, Some(&request.body)),
@@ -1288,7 +1288,9 @@ mod tests {
 
         let (status, body) = call(&address, "GET", "/api/hello", Some(&token), None).await;
         assert_eq!(status, 200);
-        assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["device"], "Pocket");
+        let hello = serde_json::from_str::<Value>(&body).unwrap();
+        assert_eq!(hello["device"], "Pocket");
+        assert_eq!(hello["companionVersion"], 2);
 
         // The code is used up.
         let again = call(&address, "POST", "/api/pair", None, Some(json!({ "code": "ABCD2345", "name": "Other" }))).await;

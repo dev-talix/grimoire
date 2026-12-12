@@ -1,6 +1,8 @@
+import { createEffect, createMemo } from "solid-js";
+
 type Bridge = { postMessage: (message: string) => void };
 type NativeTab = "inbox" | "drafts" | "chat";
-type Action = "state" | "request" | "scan" | "listen" | "finish" | "cancel" | "speak" | "silence" | "push" | "forget";
+type Action = "state" | "request" | "scan" | "listen" | "finish" | "cancel" | "speak" | "silence" | "awake" | "push" | "forget";
 export type Registration = { platform: "ios" | "android"; token: string };
 
 declare global {
@@ -29,6 +31,15 @@ if (native) {
     if (navigate) navigate(tab);
     else waiting = tab;
   };
+}
+
+export function keepScreenAwake(active: () => boolean) {
+  if (!native) return;
+  createEffect(createMemo(active), (on) => {
+    if (!on) return;
+    void device("awake", { on: true }).catch(() => {});
+    return () => { void device("awake", { on: false }).catch(() => {}); };
+  });
 }
 
 export function onNotification(open: (tab: NativeTab) => void) {

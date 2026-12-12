@@ -93,7 +93,7 @@ export const api = {
   today: () => call<Today>("GET", "/api/today"),
   pushStatus: () => call<PushStatus>("GET", "/api/push"),
   push: (registration: Registration | null) => call<PushStatus>("POST", "/api/push", { registration }),
-  hello: () => call<{ mac: string; device: string; version: string }>("GET", "/api/hello"),
+  hello: () => call<{ mac: string; device: string; version: string; companionVersion?: number }>("GET", "/api/hello"),
   unpair: () => call<object>("POST", "/api/unpair"),
   inbox: () => call<InboxItem[]>("GET", "/api/inbox"),
   // Ids go in the body: approval ids come from the CLIs and may hold any character.

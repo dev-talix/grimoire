@@ -125,6 +125,13 @@ export function canSubmit(phase: AudioPhase, handsFree: boolean, transcript: boo
   return handsFree && !hasFile && (phase === "listening" || phase === "finishing" || phase === "idle");
 }
 
+// A long reply can keep streaming. Identical history refreshes must not extend the wait.
+export function voiceProgress(messages: Message[], prompt: number | null) {
+  if (prompt === null) return null;
+  const last = messages.at(-1);
+  return last && last.id > prompt ? `${prompt}:${last.id}:${last.text.length}` : String(prompt);
+}
+
 // Never read another speaker's reply into an open microphone session.
 export function voiceAnswer(messages: Message[], prompt: number, busy: boolean): string | null | undefined {
   const request = messages.find((m) => m.id === prompt);

@@ -96,6 +96,12 @@ public class RulesTest {
     }
 
     @Test
+    public void distinguishesMissingSpeechDataFromUnsupportedLanguages() {
+        assertTrue(Listening.describe(13).contains("Download offline speech"));
+        assertFalse(Listening.describe(12).contains("Download"));
+    }
+
+    @Test
     public void splitsLongTextForSpeech() {
         assertEquals(Arrays.asList("one two", "three"), Rules.chunks("one two three", 8));
         assertEquals(Arrays.asList("abcd", "efgh"), Rules.chunks("abcdefgh", 4));

@@ -3,4 +3,5 @@
     <!-- The phone page's theme-color values in phone.html. -->
     <color name="paper">#f7f5fa</color>
     <color name="night">#1b1922</color>
+    <color name="launcher_background">#efe5cb</color>
 </resources>

@@ -34,7 +34,7 @@
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Grimoire connects to the Mac you paired over Tailscale.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Grimoire uses the microphone while you dictate a message to a familiar.</string>
+	<string>Grimoire listens while you dictate or use voice chat. Voice chat sends completed transcripts to your familiar automatically.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>Grimoire turns your dictation into text on this iPhone. Audio never leaves the device.</string>
 	<key>UIApplicationSceneManifest</key>

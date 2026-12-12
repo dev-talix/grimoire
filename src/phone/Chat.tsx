@@ -1,7 +1,7 @@
-import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { api, errorText, type Familiar, type Message } from "./api";
-import { device, native } from "./native";
-import { type AudioPhase, canSubmit, encodeFile, messageStatus, smallerPhoto, timeAgo, uploadLimit, voiceAnswer } from "./logic";
+import { device, keepScreenAwake, native } from "./native";
+import { type AudioPhase, canSubmit, encodeFile, messageStatus, smallerPhoto, timeAgo, uploadLimit, voiceAnswer, voiceProgress } from "./logic";
 import { FamiliarFace } from "./Face";
 
 export function ChatList(props: { familiars: Familiar[]; busy: string[]; onOpen: (id: string) => void }) {
@@ -42,7 +42,7 @@ export function ChatList(props: { familiars: Familiar[]; busy: string[]; onOpen:
 
 const VISIBLE_ROLES = new Set<Message["role"]>(["user", "assistant", "error"]);
 
-export function Conversation(props: { familiar: Familiar; active: boolean; historyError: string; retry: () => void; messages: Message[]; busy: boolean; onBack: () => void; onSent: (m: Message) => void }) {
+export function Conversation(props: { familiar: Familiar; canStop: boolean; active: boolean; historyError: string; retry: () => void; messages: Message[]; busy: boolean; onBack: () => void; onSent: (m: Message) => void }) {
   const [text, setText] = createSignal("");
   const [sending, setSending] = createSignal(false);
   const [error, setError] = createSignal("");
@@ -82,6 +82,17 @@ export function Conversation(props: { familiar: Familiar; active: boolean; histo
     setAwaiting(null);
     setExplain(false);
   };
+
+  keepScreenAwake(() => handsFree() || audio() !== "idle");
+  const progress = createMemo(() => voiceProgress(props.messages, awaiting()));
+  createEffect(progress, (value) => {
+    if (value === null) return;
+    const timer = setTimeout(() => {
+      quiet();
+      setError("Voice chat ended after two minutes without an update. The reply will still appear here.");
+    }, 120_000);
+    return () => clearTimeout(timer);
+  });
 
   const hide = () => { if (document.hidden && (handsFree() || audio() !== "idle")) quiet(); };
   document.addEventListener("visibilitychange", hide);
@@ -148,9 +159,9 @@ export function Conversation(props: { familiar: Familiar; active: boolean; histo
   };
 
   const listen = async (continuous: boolean) => {
-    quiet();
-    if (!props.active || document.hidden || sending() || (continuous && (props.busy || file() || text().trim()))) return;
-    const id = version;
+    if (!props.active || document.hidden || sending() || (continuous && (props.busy || file() || text().trim()))) return quiet();
+    const id = ++version;
+    setExplain(false);
     setHandsFree(continuous);
     setError("");
     setAudio("listening");
@@ -173,6 +184,17 @@ export function Conversation(props: { familiar: Familiar; active: boolean; histo
     try { await device("finish"); }
     catch (e) { if (id === version) failed(e); }
   };
+
+  createEffect(() => audio() === "listening" && !handsFree(), (dictating) => {
+    if (!dictating) return;
+    const timer = setTimeout(() => void finish(), 60_000);
+    return () => clearTimeout(timer);
+  });
+  createEffect(() => audio() === "finishing", (finishing) => {
+    if (!finishing) return;
+    const timer = setTimeout(() => failed(new Error("Dictation timed out. Nothing was sent.")), 8_000);
+    return () => clearTimeout(timer);
+  });
 
   const speak = async (words: string) => {
     const id = ++version;
@@ -220,7 +242,7 @@ export function Conversation(props: { familiar: Familiar; active: boolean; histo
           <h1>{props.familiar.name}</h1>
           <p>{props.busy ? "Working…" : props.familiar.model || props.familiar.provider}</p>
         </div>
-        <Show when={props.busy}>
+        <Show when={props.busy && props.canStop}>
           <button class="ghost danger" disabled={!props.active} onClick={() => setStopPrompt(true)}>Stop</button>
         </Show>
         <Show when={native && !props.busy && !handsFree() && audio() === "idle"}>

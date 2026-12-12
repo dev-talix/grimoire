@@ -28,6 +28,7 @@ import java.util.Map;
  * for each message; tapping it opens the tab named in the message's "tab" data field.
  */
 public final class PushService extends FirebaseMessagingService {
+    static volatile boolean inForeground;
     static final String CHANNEL = "alerts";
     static final String EXTRA_TAB = "tab";
 
@@ -73,6 +74,7 @@ public final class PushService extends FirebaseMessagingService {
 
     @Override
     public void onMessageReceived(RemoteMessage message) {
+        if (inForeground) return;
         Map<String, String> data = message.getData();
         RemoteMessage.Notification shown = message.getNotification();
         String title = shown != null && shown.getTitle() != null ? shown.getTitle() : data.get("title");

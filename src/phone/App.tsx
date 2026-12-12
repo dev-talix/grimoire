@@ -37,6 +37,8 @@ const canNotify = () => "Notification" in window && window.isSecureContext;
 
 function Home(props: { onUnpaired: () => void }) {
   const [mac, setMac] = createSignal("");
+  // Older Macs have the same app version but only serve the original web companion routes.
+  const [mobile, setMobile] = createSignal<boolean>();
   const [connection, setConnection] = createSignal<Connection>("connecting");
   const [tab, setTab] = createSignal<Tab>(native ? "chat" : "inbox");
   const [revision, setRevision] = createSignal(0);
@@ -112,7 +114,10 @@ function Home(props: { onUnpaired: () => void }) {
   };
   const loadAll = () =>
     Promise.all([
-      api.hello().then((h) => setMac(h.mac)),
+      api.hello().then((h) => {
+        setMac(h.mac);
+        setMobile((h.companionVersion ?? 1) >= 2);
+      }),
       loadFamiliars(),
       loadInbox(),
       loadDrafts(),
@@ -270,7 +275,7 @@ function Home(props: { onUnpaired: () => void }) {
       </Show>
       <main class="phone-main">
         <Show when={tab() === "today"}>
-          <TodayPage revision={revision()} inbox={inbox().length} drafts={pendingDrafts(drafts()).length}
+          <TodayPage supported={mobile()} revision={revision()} inbox={inbox().length} drafts={pendingDrafts(drafts()).length}
             running={familiars().filter((f) => busy().includes(f.id))} onChat={openChat} onTab={setTab} />
         </Show>
         <Show when={tab() === "inbox"}>
@@ -284,6 +289,7 @@ function Home(props: { onUnpaired: () => void }) {
             {(_key) => (
               <Conversation
                 familiar={open()!}
+                canStop={mobile() === true}
                 active={connection() === "online" && !settings()}
                 historyError={historyError()}
                 retry={() => void loadMessages().catch(() => {})}
@@ -307,6 +313,7 @@ function Home(props: { onUnpaired: () => void }) {
       />
       <Show when={settings()}>
         <Settings
+          supported={mobile()}
           mac={mac()}
           notify={!native && canNotify() ? notify() : null}
           onTurnOnAlerts={() => void turnOnAlerts()}

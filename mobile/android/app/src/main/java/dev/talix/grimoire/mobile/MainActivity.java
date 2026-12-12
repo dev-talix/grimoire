@@ -187,6 +187,9 @@ public final class MainActivity extends ComponentActivity {
             @Override
             public void onPageStarted(WebView v, String url, Bitmap favicon) {
                 page++;
+                v.setKeepScreenOn(false);
+                listening.cancel(getString(R.string.listen_cancelled));
+                speaking.silence();
                 ready = false;
                 opening = false;
             }
@@ -320,6 +323,14 @@ public final class MainActivity extends ComponentActivity {
             case "scan":
                 scanning.scan(reply);
                 break;
+            case "awake":
+                if (!(message.opt("on") instanceof Boolean)) {
+                    reply.fail("awake needs a boolean.");
+                    break;
+                }
+                web.setKeepScreenOn(message.optBoolean("on") && getLifecycle().getCurrentState().isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED));
+                reply.ok("null");
+                break;
             case "listen":
                 if (isFinishing() || !getLifecycle().getCurrentState().isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) {
                     reply.fail(getString(R.string.listen_background));
@@ -340,8 +351,19 @@ public final class MainActivity extends ComponentActivity {
                 break;
             case "speak": {
                 String said = text(message, "text");
-                if (said == null) reply.fail("speak needs text.");
-                else speaking.speak(said, reply);
+                if (said == null) {
+                    reply.fail("speak needs text.");
+                    break;
+                }
+                if (!getLifecycle().getCurrentState().isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) {
+                    reply.fail("Return to Grimoire to hear the reply.");
+                    break;
+                }
+                if (speaking.failed()) {
+                    speaking.shutdown();
+                    speaking = new Speaking(this);
+                }
+                speaking.speak(said, reply);
                 break;
             }
             case "silence":
@@ -450,19 +472,20 @@ public final class MainActivity extends ComponentActivity {
     // ----- Lifecycle -----
 
     @Override
-    protected void onResume() {
-        super.onResume();
+    protected void onStart() {
+        super.onStart();
+        PushService.inForeground = true;
         if (web != null) web.onResume();
     }
 
     @Override
-    protected void onPause() {
-        if (web != null) web.onPause();
-        super.onPause();
-    }
-
-    @Override
     protected void onStop() {
+        PushService.inForeground = false;
+        // A microphone permission prompt pauses the activity while the page is still visible.
+        if (web != null) {
+            web.setKeepScreenOn(false);
+            web.onPause();
+        }
         listening.cancel(getString(R.string.listen_background));
         speaking.silence();
         super.onStop();

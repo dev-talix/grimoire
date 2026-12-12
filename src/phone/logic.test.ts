@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { Draft, InboxItem } from "../api";
 import type { Message } from "./api";
-import { canSubmit, encodeFile, messageStatus, scaledPhoto, voiceAnswer, applyChatEvent, backoff, draftAlert, inboxAlert, mergeHistory, pendingDrafts, phoneOptions, replyAlert, sortInbox, titleText } from "./logic";
+import { canSubmit, encodeFile, messageStatus, scaledPhoto, voiceAnswer, voiceProgress, applyChatEvent, backoff, draftAlert, inboxAlert, mergeHistory, pendingDrafts, phoneOptions, replyAlert, sortInbox, titleText } from "./logic";
 
 const msg = (id: number, text: string, extra: Partial<Message> = {}): Message => ({
   id,
@@ -160,6 +160,16 @@ test("only hands-free mode can submit a final transcript before the audio state 
   expect(canSubmit("listening", true, true, true)).toBe(false);
   expect(canSubmit("waiting", true, true, false)).toBe(false);
   expect(canSubmit("idle", false, false, true)).toBe(true);
+});
+
+test("only new output resets the voice chat wait", () => {
+  const part = msg(9, "The", { status: "streaming" });
+  const progress = voiceProgress([part], 8);
+  expect(voiceProgress([part], null)).toBeNull();
+  expect(voiceProgress([{ ...part }], 8)).toBe(progress);
+  expect(voiceProgress([{ ...part, text: "The answer" }], 8)).not.toBe(progress);
+  expect(voiceProgress([part, msg(10, "The")], 8)).not.toBe(progress);
+  expect(voiceProgress([part], 11)).toBe(voiceProgress([], 11));
 });
 
 test("voice waits for the final reply and stops when another prompt intervenes", () => {
