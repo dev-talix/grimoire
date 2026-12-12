@@ -355,14 +355,6 @@
   margin-bottom: 12px;
 }
 
-.pairing-qr {
-  display: block;
-  width: min(190px, 100%);
-  height: auto;
-  margin: 12px 0;
-  image-rendering: pixelated;
-}
-
 .phone-access {
   flex-wrap: wrap;
 }
@@ -375,4 +367,12 @@
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+.pairing-qr {
+  display: block;
+  width: min(190px, 100%);
+  height: auto;
+  margin: 12px 0;
+  image-rendering: pixelated;
 }
