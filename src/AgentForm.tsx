@@ -2,7 +2,7 @@ import { createEffect, createSignal, For, onCleanup, onSettled, Show } from "sol
 import AvatarStudio from "./AvatarStudio";
 import { Segmented, Toggle } from "./ui";
 import { inkFor, randomAvatar, type Avatar } from "./avatar";
-import { api, createFetch, errorText, isLocal, onEvent, onMountAsync, PROVIDER_NAMES, shortPath, type Access, type Agent, type CliProvider, type Coven, type HostCheck, type MacApp, type Peer, type Provider } from "./api";
+import { api, createFetch, errorText, isLocal, isTextOnly, onEvent, onMountAsync, PROVIDER_NAMES, shortPath, type Access, type Agent, type CliProvider, type Coven, type HostCheck, type MacApp, type Peer, type Provider } from "./api";
 import { runsOnOptions } from "./linked";
 import { effortName, modelCatalog, modelName, preferredProvider, PROVIDERS } from "./models";
 import { BudgetField } from "./BudgetControls";
@@ -31,7 +31,7 @@ function checkSummary(result: HostCheck | string, provider: Provider): string {
   if (typeof result === "string") return result;
   if (!result.reachable) return result.error ?? "Could not connect.";
   const where = (path: string | null) => path ?? "not found";
-  const missing = isLocal(provider) || result[provider] ? "" : ` Install ${PROVIDER_NAMES[provider]} on that Mac before you summon this familiar.`;
+  const missing = isTextOnly(provider) || result[provider] ? "" : ` Install ${PROVIDER_NAMES[provider]} on that Mac before you summon this familiar.`;
   return `Connected. Codex: ${where(result.codex)}. Claude: ${where(result.claude)}.${missing}`;
 }
 
@@ -50,7 +50,9 @@ export default function AgentForm(props: {
   const [model, setModel] = createSignal(props.agent?.model ?? "");
   const [effort, setEffort] = createSignal(props.agent?.effort ?? "");
   const [coven, setCoven] = createSignal(props.agent?.covenId ?? "");
-  const local = () => isLocal(provider());
+  // Text-only chat on this Mac: local models and GitHub Copilot.
+  const local = () => isTextOnly(provider());
+  const copilot = () => provider() === "copilot";
   const [refresh, setRefresh] = createSignal(0);
   const catalog = createFetch(() => [provider(), refresh()] as const, ([id]) => modelCatalog(id));
   const models = () => catalog() ?? [];
@@ -63,7 +65,7 @@ export default function AgentForm(props: {
   };
   const chooseProvider = (next: Provider) => {
     if (provider() === next) return;
-    if (isLocal(next)) {
+    if (isTextOnly(next)) {
       setRunsOn("here");
       setAccess("workspace");
     }
@@ -183,7 +185,7 @@ export default function AgentForm(props: {
     e.preventDefault();
     setError("");
     if (local() && !model()) {
-      setError("Choose a downloaded model first.");
+      setError(copilot() ? "Choose a GitHub Copilot model first." : "Choose a downloaded model first.");
       return;
     }
     const tokens = parseTokens(budget());
@@ -333,7 +335,7 @@ export default function AgentForm(props: {
             <label class="field">
               <span>Provider</span>
               <select value={provider()} onChange={(e) => chooseProvider(e.currentTarget.value as Provider)}>
-                <For each={PROVIDERS}>{(id) => <option value={id}>{PROVIDER_NAMES[id]}{isLocal(id) ? " (local)" : ""}</option>}</For>
+                <For each={PROVIDERS}>{(id) => <option value={id}>{PROVIDER_NAMES[id]}{isLocal(id) ? " (local)" : id === "copilot" ? " (chat only)" : ""}</option>}</For>
               </select>
             </label>
           </Show>
@@ -344,7 +346,7 @@ export default function AgentForm(props: {
               setModel(e.currentTarget.value);
               if (!efforts().includes(effort())) setEffort("");
             }}>
-              <option value="" disabled={local()}>{local() ? (catalog() === undefined ? "Checking models…" : "Choose a downloaded model") : defaultLabel()}</option>
+              <option value="" disabled={local()}>{local() ? (catalog() === undefined ? "Checking models…" : copilot() ? "Choose a model" : "Choose a downloaded model") : defaultLabel()}</option>
               <For each={models()}>{(option) => <option value={option.id}>{option.name}</option>}</For>
               <Show when={model() && !models().some((m) => m.id === model())}>
                 <option value={model()}>{local() ? model() : modelName(model())}</option>
@@ -364,7 +366,12 @@ export default function AgentForm(props: {
             <div class="field wide">
               <div class="model-heading">
                 <p class="hint" role="status">
-                  {catalog() === null ? `Start ${PROVIDER_NAMES[provider()]} on this Mac, then refresh.`
+                  {copilot()
+                    ? catalog() === null ? "Sign in to GitHub Copilot in Models & plans, then refresh."
+                      : catalog()?.length === 0 ? "OpenCode lists no GitHub Copilot models."
+                      : model() && catalog() && !models().some((m) => m.id === model()) ? "OpenCode no longer lists this model. Choose another."
+                      : "Text and memory only. GitHub may bill additional usage if you enabled it. No files, apps or tools."
+                    : catalog() === null ? `Start ${PROVIDER_NAMES[provider()]} on this Mac, then refresh.`
                     : catalog()?.length === 0 ? "Download a chat model, then refresh."
                     : model() && catalog() && !models().some((m) => m.id === model()) ? "The saved model is unavailable. Load it or choose another."
                     : "Text and memory only. Local models can't use files, apps or tools."}

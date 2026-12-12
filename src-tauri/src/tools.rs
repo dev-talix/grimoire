@@ -219,7 +219,7 @@ pub struct ServerCommand {
 
 /// Whether `agent` gets the Grimoire tools: the socket is up and the familiar runs on this Mac.
 pub fn available_for(agent: &Agent) -> bool {
-    !agent.provider.is_local() && agent.host.is_none() && LAUNCH.get().is_some()
+    !agent.provider.text_only() && agent.host.is_none() && LAUNCH.get().is_some()
 }
 
 /// The command a CLI runs to give `agent_id` the Grimoire tools, once the socket is up.

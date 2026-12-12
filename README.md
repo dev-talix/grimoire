@@ -23,9 +23,10 @@
 - **Spells** chain familiars: research, then write, then review. Each step gets the last reply.
   Steps can run together, and a check can send work back, like an editor returning a draft. Click a
   spell in the sidebar to cast it, and open any past cast to see each step.
-- **The inbox** gathers every familiar's open questions and approvals in one list. A familiar asks
-  with a few short options and the one it recommends, then keeps working; your tap goes back to it
-  as a new message.
+- **Today** shows active and paused chats, the Inbox count, upcoming rituals and model availability.
+  Choose **Prepare my day** for a [read-only brief](#daily-brief).
+- **Inbox** brings together questions, approvals and drafts. Filter by type, answer a question,
+  review a permission request or edit a draft. You decide what to send.
 - **Rooms** put you and 2 to 8 familiars in one thread. Mention a familiar as `@Name` to ask it, or
   write without a mention and whoever replied last answers. One familiar replies at a time. A familiar
   hands off by mentioning another in its reply, and the room shows the handoff. After 6 replies in a
@@ -60,8 +61,8 @@
   uses that document's URL as its client id. That document isn't published yet, so a server that only
   takes the document, like Dovetail, says so instead of signing in. Turn each connector on per
   familiar in its settings. Sign-ins stay in your Keychain, and Grimoire adds them to each request
-  itself, so familiars never see them. Servers that only work with your own OAuth app, like Gmail and
-  Slack, aren't supported. GitHub and Render take a token you make yourself instead. Connectors run
+  itself, so familiars never see them. Gmail and Slack have separate read-only connections for
+  the daily brief in **Settings > Channels**. GitHub and Render take a token you make yourself. Connectors run
   through this Mac, so remote familiars don't get them yet. Importing a template that names apps like
   Linear or Jira suggests the matching connectors. To check that every catalog server still offers
   sign-in, run `cargo test catalog_servers_offer_sign_in -- --ignored --nocapture` in `src-tauri`.
@@ -72,7 +73,7 @@
 - **Drafts, not sends.** A familiar never sends email, Slack messages, or posts. It drafts them with
   `draft_message`, and the draft shows up as a card in the corner, with a notification when approval
   notifications are on. Edit it, open it in Mail or copy it, then mark it sent or discard it; the
-  familiar hears which, with your edits. "Drafts" in the corner lists recent ones.
+  familiar hears which, with your edits. "Drafts" in the sidebar lists recent ones.
 - **The dock** pins your familiars to the edge of the screen, so you can chat without opening
   the main window. Pick which familiars it shows in Settings, General; new ones show up until you
   turn them off.
@@ -155,6 +156,14 @@ limits each tool reports, and pick a default provider for new familiars on this 
 through Terminal, then click **Refresh**. Claude reports limits after a turn. The default
 doesn't change existing familiars or the billing method. Claude's **API key** setting still
 uses your environment and can incur separate charges. See [Claude billing](#how-it-works).
+
+For **GitHub Copilot**, install [OpenCode](https://opencode.ai), choose **Sign in** in Models & plans,
+select GitHub Copilot in Terminal and finish signing in with GitHub. Refresh and choose a named model.
+Grimoire checks the GitHub sign-in and the tool permissions before sending text. If it can't verify
+either one, the chat pauses. The model receives your text, recent chat history and the familiar's
+memory. It can't use attachments, workspace tools or remote hosts. Grimoire doesn't have a Copilot
+usage meter. Check [GitHub's usage limits](https://docs.github.com/en/copilot/concepts/billing-and-usage/individuals/usage-limits)
+before enabling paid usage beyond your allowance.
 
 For local chat, download a chat model in Ollama or LM Studio and start its local server.
 You can skip first-run setup. Summon a familiar, select the provider, then choose a downloaded
@@ -346,9 +355,35 @@ new spell, or start a new chat with the familiar you're in. From two letters on,
 text of every message you sent and every reply, and shows the familiar, the chat, and the matching
 words. Picking a message opens its chat and scrolls to it. Arrow keys move, Enter opens, Esc closes.
 
+## Daily brief
+
+In **Home > Today**, choose **Prepare my day**. Only Grimoire is selected at first. Choose your
+sources and click **Save & prepare**. Each source can return up to eight items. A failed check
+shows a reason. **Retry unfinished** checks only incomplete sources from today, keeping completed
+results. If you remove an unfinished source, choose **New brief** to use your new selection.
+
+- **Grimoire** counts open decisions and drafts and lists today's remaining rituals.
+- **Calendar**, **Reminders** and **Apple Mail** use this Mac's permissions. They show remaining
+  events, overdue or due-today reminders and inbox headers from the last 24 hours. Open Mail before
+  checking it. These settings don't grant app access to familiars.
+- **Gmail** and **Slack** have setup guides under **Settings > Channels**. Gmail needs a Google
+  Desktop OAuth client with the Gmail API enabled. It uses `gmail.metadata` for subjects and
+  senders of unread inbox messages. Slack needs a user token with `search:read` to find recent
+  mentions. Use **Preview** to test a connection. Credentials live in Keychain. Disconnect removes
+  them locally. Revoke the connection at the service to end access there.
+- **GitHub**, **Linear** and **ClickUp** use the signed-in catalog entries in **Settings > Connectors**.
+  They look for pull requests awaiting your review, assigned issues and open assigned tasks.
+  A custom server with the same name can't supply a brief.
+
+The brief runs fixed read-only queries. It doesn't call a model or send messages. **Sources & schedule**
+lets you turn on one check per local day while Grimoire is running. If you open Grimoire after the
+scheduled time, it checks that day only. Choosing a time that already passed starts tomorrow.
+**History** keeps the 14 latest briefs in the local database, including saved titles and snippets.
+Disconnecting a source leaves earlier briefs intact. Open a brief and choose **Delete** to remove it.
+
 ## Covens and the circle
 
-Home seats your familiars around a summoning circle. A curved line joins two familiars for each spell
+**Home > Circle** seats your familiars around a summoning circle. A curved line joins two familiars for each spell
 that hands work between them (hover it for the name), a gold arc on the outer ring marks a familiar
 with rituals, and a working familiar glows with a line from the center.
 
@@ -465,6 +500,11 @@ reply is added at the end when a step doesn't use it.
   the prompt as sent, and the reply. Each spell lists its last 5 casts. Click one to see every step,
   live while it runs, and "Cast again" with the same starting text. A cast cut short by quitting
   Grimoire shows as stopped.
+- **Resume** continues a stopped or failed cast from its saved steps. Completed steps keep their
+  replies, including steps that ran in parallel. If a step started without saving a result, check
+  what it did before agreeing to run it again. Resume is unavailable for casts without a saved
+  step list, changed steps, missing familiars, inconsistent history or exhausted loop limits.
+  **Cast again** runs the entire spell from the beginning.
 
 On the Spells page, steps that run together share an outline and a loop mark shows each check. On
 Home, those steps link to the steps before and after them, and a check that sends work to a familiar
@@ -474,6 +514,8 @@ A ritual runs every few hours, daily at a time, or on chosen weekdays. It either
 message or casts a spell, with optional starting text. A ritual that casts a spell skips a run while
 that spell is still going, and deleting the spell deletes its rituals. One timer sleeps until the
 next run, and a run missed while Grimoire was closed fires once at the next launch.
+The Mail trigger records a starting point without firing. Later checks collect up to 20 new inbox
+messages at a time, oldest first. A larger burst continues on the next check.
 
 `create_spell` takes the same options: `parallel: true` on a step, and
 `check: { when: "contains" | "lacks", phrase, goToStep }` with steps counted from 1.

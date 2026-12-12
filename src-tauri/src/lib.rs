@@ -9,6 +9,7 @@ mod briefing;
 mod browser;
 mod budgets;
 mod covens;
+mod daily;
 mod db;
 mod delegation;
 mod dock;
@@ -21,6 +22,7 @@ mod inbox;
 mod ledger;
 mod link;
 mod mac_apps;
+mod mailbox;
 mod marketplace;
 mod mcp;
 mod memory;
@@ -244,8 +246,8 @@ async fn create_agent(app: AppHandle, state: State<'_, AppState>, input: NewAgen
         if input.host.as_deref().is_some_and(|h| !h.trim().is_empty()) {
             return Err("A familiar on a linked Mac runs on that Mac, so it can't have an SSH host too.".into());
         }
-        if input.provider.is_local() {
-            return Err("Choose This Mac for local models.".into());
+        if input.provider.text_only() {
+            return Err("Choose This Mac for local models and GitHub Copilot.".into());
         }
         input.avatar.validate()?;
         let familiar = link::NewFamiliar {
@@ -486,8 +488,8 @@ async fn save_settings(app: AppHandle, state: State<'_, AppState>, quick: State<
 
 #[tauri::command]
 async fn provider_status() -> Vec<status::ProviderStatus> {
-    let (codex, claude) = tokio::join!(status::check("codex"), status::check("claude"));
-    vec![codex, claude]
+    let (codex, claude, copilot) = tokio::join!(status::check("codex"), status::check("claude"), status::check_copilot());
+    vec![codex, claude, copilot]
 }
 
 #[tauri::command]
@@ -567,6 +569,16 @@ fn recent_workflow_runs(state: State<AppState>) -> Result<Vec<workflow_runs::Run
 #[tauri::command]
 fn get_workflow_run(state: State<AppState>, id: String) -> Result<workflow_runs::RunDetail, String> {
     workflow_runs::detail(&state.db, &id)?.ok_or_else(|| "That cast is gone.".into())
+}
+
+#[tauri::command]
+fn workflow_resume_plan(state: State<AppState>, id: String) -> Result<workflows::ResumePlan, String> {
+    state.workflows.resume_plan(&id)
+}
+
+#[tauri::command]
+fn resume_workflow_run(state: State<AppState>, id: String, acknowledged: Vec<usize>) -> Result<(), String> {
+    state.workflows.resume(&id, &acknowledged)
 }
 
 #[tauri::command]
@@ -851,6 +863,7 @@ pub fn run() {
             app.manage(quick);
             app.manage(rooms::Rooms::new(db.clone(), runtime.clone(), rooms::emitter(app.handle().clone())));
             app.manage(AppState { db, runtime, scheduler, workflows, dock: dock::Dock::default(), themes_dir, approvals, secrets });
+            daily::install(app.handle());
             // The main window starts hidden, so a background launch never shows it. Showing it also
             // brings back a saved dock, which a background launch leaves off the screen until then.
             if !windowless {
@@ -902,6 +915,11 @@ pub fn run() {
             save_settings,
             provider_status,
             last_messages,
+            daily::daily_briefs,
+            daily::configure_brief,
+            daily::prepare_day,
+            daily::delete_brief,
+            daily::open_daily_app,
             list_routines,
             save_routine,
             delete_routine,
@@ -914,6 +932,8 @@ pub fn run() {
             stop_workflow,
             recent_workflow_runs,
             get_workflow_run,
+            workflow_resume_plan,
+            resume_workflow_run,
             list_themes,
             save_theme,
             delete_theme,
@@ -1008,6 +1028,11 @@ pub fn run() {
             telegram::telegram_set_enabled,
             telegram::telegram_start_pairing,
             telegram::telegram_unpair,
+            mailbox::mailbox_status,
+            mailbox::mailbox_connect_gmail,
+            mailbox::mailbox_connect_slack,
+            mailbox::mailbox_disconnect,
+            mailbox::mailbox_preview,
             checkins::get_checkins,
             checkins::save_checkins,
             checkins::list_checkins,

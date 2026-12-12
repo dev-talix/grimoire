@@ -330,35 +330,49 @@ fn short_home(path: &str) -> String {
 
 // ---------- Mail ----------
 
-/// Reads the newest message in Mail's inbox without opening Mail.
-const MAIL_SCRIPT: &str = r#"if application "Mail" is not running then return "not running"
-tell application "Mail"
-  if (count of messages of inbox) is 0 then return "0"
-  set m to message 1 of inbox
-  return ((id of m) as text) & tab & (sender of m) & tab & (subject of m)
-end tell"#;
+/// Take the oldest unseen ids first so later batches can't skip a burst of mail.
+const MAIL_SCRIPT: &str = r#"
+function run(argv) {
+  var mail = Application('Mail');
+  if (!mail.running()) return 'not running';
+  var seen = JSON.parse(argv[0]);
+  var inbox = mail.inbox.messages;
+  if (seen === null) {
+    var newest = inbox.id().reduce(function (a, b) { return Math.max(a, b); }, 0);
+    return JSON.stringify([[newest, '', '']]);
+  }
+  var ids = inbox.whose({ id: { '>': seen } }).id();
+  ids.sort(function (a, b) { return a - b; });
+  return JSON.stringify(ids.slice(0, 20).map(function (id) {
+    var m = inbox.byId(id);
+    return [id, m.sender() || '', m.subject() || ''];
+  }));
+}
+"#;
 
-/// The cursor is the newest message id; Mail's ids only grow, so a deleted message doesn't look new.
 fn mail_diff(prev: Option<&str>, out: &str) -> Result<(String, Option<String>), String> {
-    let out = out.trim();
-    if out == "not running" {
+    if out.trim() == "not running" {
         return Err("Open the Mail app to watch for new email.".into());
     }
-    let mut parts = out.splitn(3, '\t');
-    let id: i64 = parts.next().and_then(|id| id.trim().parse().ok()).ok_or("Mail sent something Grimoire couldn't read.")?;
-    let (sender, subject) = (parts.next().unwrap_or("").trim(), parts.next().unwrap_or("").trim());
-    let seen: Option<i64> = prev.and_then(|p| p.parse().ok());
-    let cursor = seen.map_or(id, |s| s.max(id)).to_string();
-    let change = match seen {
-        Some(seen) if id > seen => Some(format!("New email from {sender}: '{subject}'")),
-        _ => None,
-    };
-    Ok((cursor, change))
+    let mut rows: Vec<(u64, String, String)> = serde_json::from_str(out).map_err(|_| "Mail sent something Grimoire couldn't read.")?;
+    let mut cursor = prev.map(str::parse::<u64>).transpose().map_err(|_| "Couldn't read the saved Mail position.")?.unwrap_or(0);
+    rows.sort_by_key(|m| m.0);
+    let mut changes = Vec::new();
+    for (id, sender, subject) in rows {
+        if id <= cursor {
+            continue;
+        }
+        cursor = id;
+        if prev.is_some() {
+            changes.push(format!("New email from {}: '{}'", sender.trim(), subject.trim()));
+        }
+    }
+    Ok((cursor.to_string(), (!changes.is_empty()).then(|| changes.join("\n"))))
 }
 
 async fn check_mail(prev: Option<String>) -> Result<(String, Option<String>), String> {
     let mut cmd = tokio::process::Command::new("/usr/bin/osascript");
-    cmd.args(["-e", MAIL_SCRIPT]).stdin(std::process::Stdio::null()).kill_on_drop(true);
+    cmd.args(["-l", "JavaScript", "-e", MAIL_SCRIPT, prev.as_deref().unwrap_or("null")]).stdin(std::process::Stdio::null()).kill_on_drop(true);
     let out = output(cmd, "osascript", Duration::from_secs(30)).await.map_err(|e| {
         if e.contains("-1743") || e.contains("Not authorized") {
             "Allow Grimoire to control Mail in System Settings, Privacy & Security, Automation.".into()
@@ -715,15 +729,44 @@ mod tests {
         assert!(cooling_down(load(&db, "r").unwrap().as_ref(), 1_010));
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
-    fn mail_fires_on_a_newer_id_only() {
-        assert_eq!(mail_diff(None, "50\tAda <a@x>\tHi\n").unwrap(), ("50".into(), None));
-        assert_eq!(mail_diff(Some("50"), "50\tAda\tHi").unwrap(), ("50".into(), None));
-        assert_eq!(mail_diff(Some("50"), "51\tAda <a@x>\tLunch?").unwrap(), ("51".into(), Some("New email from Ada <a@x>: 'Lunch?'".into())));
-        // Deleting the newest message shows an older one; that's not new mail.
-        assert_eq!(mail_diff(Some("51"), "49\tB\tOld").unwrap(), ("51".into(), None));
-        assert_eq!(mail_diff(Some("51"), "0").unwrap(), ("51".into(), None));
-        assert!(mail_diff(Some("1"), "not running").unwrap_err().contains("Open the Mail app"));
+    fn mail_watcher_leaves_the_rest_of_a_burst_for_the_next_check() {
+        let fake = r#"
+var ids = Array.from({ length: 23 }, function (_, i) { return 23 - i; });
+var inbox = {
+  id: function () { return ids; },
+  whose: function (query) { return { id: function () { return ids.filter(function (n) { return n > query.id['>']; }); } }; },
+  byId: function (id) { return { sender: function () { return 'Ada'; }, subject: function () { return 'Item ' + id; } }; }
+};
+var fake = { running: function () { return true; }, inbox: { messages: inbox } };
+"#;
+        let script = format!("{fake}\n{}", MAIL_SCRIPT.replace("Application('Mail')", "fake"));
+        let poll = |prev: Option<&str>| {
+            let out = std::process::Command::new("/usr/bin/osascript")
+                .args(["-l", "JavaScript", "-e", &script, prev.unwrap_or("null")])
+                .output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            mail_diff(prev, &String::from_utf8(out.stdout).unwrap()).unwrap()
+        };
+        assert_eq!(poll(None), ("23".into(), None));
+        let (cursor, first) = poll(Some("0"));
+        assert_eq!((cursor.as_str(), first.unwrap().lines().count()), ("20", 20));
+        let (cursor, rest) = poll(Some(&cursor));
+        assert_eq!((cursor.as_str(), rest.unwrap().lines().count()), ("23", 3));
+    }
+
+    #[test]
+    fn mail_reports_every_arrival_and_does_not_replay_old_or_deleted_mail() {
+        assert_eq!(mail_diff(None, r#"[[50,"",""]]"#).unwrap(), ("50".into(), None));
+        let batch = r#"[[53,"C","Three"],[51,"A","One"],[52,"B","Two"],[52,"B","Two"],[49,"A","Old"]]"#;
+        let (cursor, update) = mail_diff(Some("50"), batch).unwrap();
+        assert_eq!(cursor, "53");
+        assert_eq!(update.unwrap(), "New email from A: 'One'\nNew email from B: 'Two'\nNew email from C: 'Three'");
+        assert_eq!(mail_diff(Some(&cursor), batch).unwrap(), ("53".into(), None));
+        assert_eq!(mail_diff(Some(&cursor), "[]").unwrap(), ("53".into(), None));
+        assert!(mail_diff(Some(&cursor), "not running").unwrap_err().contains("Open the Mail app"));
+        assert!(mail_diff(Some(&cursor), "[[54]]").is_err());
     }
 
     #[test]

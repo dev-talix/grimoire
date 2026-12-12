@@ -229,8 +229,8 @@ impl Runtime {
         reply: Option<Reply>,
     ) -> Result<Message, String> {
         let agent = self.db.get_agent(agent_id)?.ok_or("That familiar no longer exists.")?;
-        if agent.provider.is_local() && !staged.is_empty() {
-            return Err("Local models accept text only. Remove the attachments and try again.".into());
+        if agent.provider.text_only() && !staged.is_empty() {
+            return Err("This familiar accepts text only. Remove the attachments and try again.".into());
         }
         if agent.host.is_some() && !staged.is_empty() {
             return Err("Attachments can't reach a familiar on another Mac yet. Send the message without them.".into());
@@ -288,7 +288,7 @@ impl Runtime {
     pub async fn stop(self: &Arc<Self>, agent_id: &str) -> Result<(), String> {
         self.drain_queue(agent_id, &TurnOutcome::Stopped)?;
         match self.db.get_agent(agent_id)? {
-            Some(agent) if agent.provider.is_local() => {
+            Some(agent) if agent.provider.text_only() => {
                 self.local.stop(agent_id);
                 Ok(())
             }
@@ -319,6 +319,7 @@ impl Runtime {
     pub async fn list_models(&self, provider: &Provider) -> Result<Vec<crate::providers::ModelOption>, String> {
         match provider {
             Provider::Ollama | Provider::LmStudio => crate::providers::local::models(provider).await,
+            Provider::Copilot => crate::providers::copilot::models().await,
             Provider::Claude => Ok(crate::providers::claude::models()),
             Provider::Codex => {
                 let home = std::env::var("HOME").unwrap_or_else(|_| "/".into());
@@ -475,7 +476,7 @@ impl Runtime {
         let prompt = crate::side::framed(asker, message);
         let (tx, rx) = mpsc::unbounded_channel();
         let started = match agent.provider {
-            Provider::Ollama | Provider::LmStudio => crate::providers::local::history(&self.db, message_id)
+            Provider::Ollama | Provider::LmStudio | Provider::Copilot => crate::providers::local::history(&self.db, message_id)
                 .and_then(|history| self.local.start(&agent, &lane.key, history, &prompt, tx)),
             Provider::Codex => self.codex_for(&agent).start_turn_in(&agent, Some(&lane), &prompt, &[], tx).await,
             Provider::Claude => self.claude.start_turn_in(&agent, Some(&lane), &prompt, &[], tx).await,
@@ -528,7 +529,7 @@ impl Runtime {
         }
         let (tx, rx) = mpsc::unbounded_channel();
         let started = match agent.provider {
-            Provider::Ollama | Provider::LmStudio => self.local.start(&agent, &lane.key, vec![], prompt, tx),
+            Provider::Ollama | Provider::LmStudio | Provider::Copilot => self.local.start(&agent, &lane.key, vec![], prompt, tx),
             Provider::Codex => self.codex.start_turn_in(&agent, Some(&lane), prompt, &[], tx).await,
             Provider::Claude => self.claude.start_turn_in(&agent, Some(&lane), prompt, &[], tx).await,
         };
@@ -544,7 +545,7 @@ impl Runtime {
     pub async fn start_lane(&self, agent: &Agent, lane: &Lane, prompt: &str, tx: mpsc::UnboundedSender<ProviderEvent>) -> Result<(), String> {
         crate::remote::ready(&self.db, agent, crate::remote::quick_setup, crate::remote::probe).await?;
         match agent.provider {
-            Provider::Ollama | Provider::LmStudio => self.local.start(agent, &lane.key, vec![], prompt, tx),
+            Provider::Ollama | Provider::LmStudio | Provider::Copilot => self.local.start(agent, &lane.key, vec![], prompt, tx),
             Provider::Codex => self.codex_for(agent).start_turn_in(agent, Some(lane), prompt, &[], tx).await,
             Provider::Claude => self.claude.start_turn_in(agent, Some(lane), prompt, &[], tx).await,
         }
@@ -594,7 +595,7 @@ impl Runtime {
         }
         let (tx, rx) = mpsc::unbounded_channel();
         let started = match agent.provider {
-            Provider::Ollama | Provider::LmStudio => crate::providers::local::history(&self.db, message_id)
+            Provider::Ollama | Provider::LmStudio | Provider::Copilot => crate::providers::local::history(&self.db, message_id)
                 .and_then(|history| self.local.start(&agent, agent_id, history, &input.text, tx)),
             Provider::Codex => self.codex_for(&agent).start_turn(&agent, &input.text, &input.images, tx).await,
             Provider::Claude => self.claude.start_turn(&agent, &input.text, &input.images, tx).await,
@@ -604,7 +605,7 @@ impl Runtime {
                 // A stop that came while the turn was starting found nothing to interrupt yet.
                 if self.take_stop(agent_id) {
                     match agent.provider {
-                        Provider::Ollama | Provider::LmStudio => self.local.stop(agent_id),
+                        Provider::Ollama | Provider::LmStudio | Provider::Copilot => self.local.stop(agent_id),
                         Provider::Codex => drop(self.codex_for(&agent).stop(agent_id).await),
                         Provider::Claude => self.claude.stop(agent_id).await,
                     }
@@ -618,7 +619,7 @@ impl Runtime {
         if writer.paused {
             self.update_status(message_id, agent_id, "paused");
             let _ = self.drain_queue(agent_id, &outcome);
-        } else if agent.provider.is_local() && matches!(outcome, TurnOutcome::Stopped) {
+        } else if agent.provider.text_only() && matches!(outcome, TurnOutcome::Stopped) {
             self.update_status(message_id, agent_id, "stopped");
         }
         outcome
@@ -873,7 +874,7 @@ impl<'a> TurnWriter<'a> {
             Some((name, host)) => crate::remote::explain(name, host, reason, self.probe).await,
             None => reason,
         };
-        if self.provider.is_local() {
+        if self.provider.text_only() {
             self.paused = true;
             return self.fail(&reason);
         }
@@ -886,7 +887,7 @@ impl<'a> TurnWriter<'a> {
     }
 
     fn clear_delivered_notes(&self, held: &[i64], outcome: &TurnOutcome) {
-        if !held.is_empty() && !self.paused && (!self.provider.is_local() || matches!(outcome, TurnOutcome::Done(_))) {
+        if !held.is_empty() && !self.paused && (!self.provider.text_only() || matches!(outcome, TurnOutcome::Done(_))) {
             clear_notes(self.db, held);
         }
     }

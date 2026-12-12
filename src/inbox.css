@@ -14,41 +14,147 @@
 .inbox {
   display: flex;
   flex-direction: column;
+  gap: 16px;
+}
+
+.inbox-filters {
+  display: flex;
+  align-self: flex-start;
+  max-width: 100%;
+  gap: 2px;
+  padding: 2px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface);
+}
+
+.inbox-filter {
+  flex: none;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 7px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.inbox-filter:hover {
+  color: var(--text);
+}
+
+.inbox-filter[aria-selected="true"] {
+  background: color-mix(in srgb, var(--accent) 13%, transparent);
+  color: var(--text);
+  font-weight: 500;
+}
+
+.inbox-filter:focus-visible {
+  outline-offset: -2px;
+}
+
+.inbox-filter-count {
+  min-width: 1ch;
+  color: var(--faint);
+  font-size: 12px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+
+.inbox-panel {
+  display: flex;
+  flex-direction: column;
   gap: 22px;
+}
+
+.inbox-load-error {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.inbox-load-error span {
+  flex: 1;
+  min-width: 0;
+}
+
+.inbox-load-error button {
+  flex: none;
+  color: var(--text);
+}
+
+.inbox-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 16px 14px;
+}
+
+.inbox-skeleton + .inbox-skeleton {
+  border-top: 1px solid var(--line);
+}
+
+.inbox-skeleton span {
+  height: 10px;
+  width: 58%;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+  animation: inbox-pulse 1.4s ease-in-out infinite;
+}
+
+.inbox-skeleton span + span {
+  width: 34%;
+  opacity: 0.6;
+}
+
+@keyframes inbox-pulse {
+  50% {
+    opacity: 0.45;
+  }
 }
 
 .inbox-group {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
 }
 
 .inbox-familiar {
   align-self: flex-start;
-  gap: 8px;
+  gap: 7px;
   margin-left: -6px;
   padding: 3px 8px 3px 6px;
+  font-size: 13px;
   font-weight: 600;
+  color: var(--muted);
 }
 
 .inbox-familiar:hover:not(:disabled) {
   background: color-mix(in srgb, var(--text) 7%, transparent);
+  color: var(--text);
 }
 
 .inbox-item {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 14px;
+  padding: 12px 14px;
 }
 
 .inbox-item + .inbox-item {
   border-top: 1px solid var(--line);
 }
 
+/* Rows take focus from the arrow keys, so show it inside the list's rounded edge. */
+.inbox-item:focus-visible {
+  outline-offset: -2px;
+  border-radius: 11px;
+}
+
 .inbox-title {
   font-weight: 500;
   line-height: 1.35;
+  overflow-wrap: anywhere;
 }
 
 .inbox-detail {
@@ -56,6 +162,7 @@
   font-size: 13px;
   color: var(--muted);
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
   user-select: text;
 }
 
@@ -75,6 +182,15 @@
   margin-top: 4px;
   font-size: 12px;
   color: var(--faint);
+}
+
+.inbox-kind {
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.is-approval .inbox-kind {
+  color: var(--warning);
 }
 
 .inbox-options {

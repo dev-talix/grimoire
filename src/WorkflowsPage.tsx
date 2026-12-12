@@ -164,19 +164,24 @@ export default function WorkflowsPage(props: {
     }
   };
 
-  const run = async (workflow: Workflow, input: string) => {
+  const begin = async <T,>(workflow: Workflow, call: () => Promise<T>) => {
     const previous = runs[workflow.id] && { ...runs[workflow.id]! };
     // Mark it running before the call. The first progress event can arrive before invoke resolves.
     setRun(workflow.id, freshRun(workflow));
     try {
-      const runId = await api.runWorkflow(workflow.id, input);
-      setStarting(null);
+      const result = await call();
       void loadHistory();
-      return runId;
+      return result;
     } catch (e) {
       setRun(workflow.id, previous);
       throw e;
     }
+  };
+
+  const run = async (workflow: Workflow, input: string) => {
+    const runId = await begin(workflow, () => api.runWorkflow(workflow.id, input));
+    setStarting(null);
+    return runId;
   };
 
   const saved = (workflow: Workflow) => {
@@ -351,6 +356,7 @@ export default function WorkflowsPage(props: {
                 setViewing({ runId, workflowId: spell.id });
                 return runId;
               }}
+              onResume={(acknowledged) => begin(viewedSpell()!, () => api.resumeWorkflowRun(viewed().runId, acknowledged))}
               onClose={() => setViewing(null)}
             />
           </Sheet>

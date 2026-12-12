@@ -319,3 +319,38 @@
   border-radius: 8px;
   padding: 6px 10px;
 }
+
+.mailbox-intro {
+  margin-bottom: 12px;
+}
+
+.mailbox-list .link-form {
+  flex-wrap: wrap;
+}
+
+.mailbox-list .link-form .field {
+  flex: 1 1 180px;
+}
+
+.mailbox-guides {
+  margin-top: 10px;
+  padding: 0 14px;
+  font-size: 13px;
+}
+
+.mailbox-guides summary {
+  cursor: pointer;
+  color: var(--accent);
+  padding: 5px 0;
+}
+
+.mailbox-guides ol {
+  margin: 6px 0 12px;
+  padding-left: 18px;
+  line-height: 1.6;
+  user-select: text;
+}
+
+.mailbox-guides details[open] {
+  margin-bottom: 12px;
+}

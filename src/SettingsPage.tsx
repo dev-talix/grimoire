@@ -281,7 +281,7 @@ export type SettingsSection = "general" | "models" | "appearance" | "notificatio
 /** The sections, with words the ⌘K palette also finds them by. */
 export const SETTINGS_SECTIONS: { id: SettingsSection; label: string; icon: () => JSX.Element; keywords: string }[] = [
   { id: "general", label: "General", icon: GearIcon, keywords: "dock about menu bar quick ask shortcut hotkey background login awake sleep" },
-  { id: "models", label: "Models & plans", icon: KeyIcon, keywords: "accounts providers subscriptions sign in codex chatgpt claude billing api key local ollama lm studio" },
+  { id: "models", label: "Models & plans", icon: KeyIcon, keywords: "accounts providers subscriptions sign in codex chatgpt claude github copilot opencode billing api key local ollama lm studio" },
   { id: "appearance", label: "Appearance", icon: PaletteIcon, keywords: "theme dark light mode app icon colors" },
   { id: "notifications", label: "Notifications", icon: BellIcon, keywords: "alerts banners finished approvals rituals" },
   { id: "vault", label: "Vault", icon: VaultIcon, keywords: "keychain passwords logins api keys cards secrets" },
@@ -291,7 +291,7 @@ export const SETTINGS_SECTIONS: { id: SettingsSection; label: string; icon: () =
   { id: "phone", label: "Phone", icon: PhoneIcon, keywords: "phone iphone android mobile companion pair tailscale" },
   { id: "usage", label: "Usage", icon: BarsIcon, keywords: "tokens plan limits rate" },
   { id: "updates", label: "Updates", icon: DownloadIcon, keywords: "version release download" },
-  { id: "channels", label: "Channels", icon: ChannelIcon, keywords: "telegram bot botfather chat messages away alerts" },
+  { id: "channels", label: "Channels", icon: ChannelIcon, keywords: "gmail slack daily brief telegram bot botfather chat messages away alerts" },
   { id: "skills", label: "Skills", icon: ScrollIcon, keywords: "skill.md agent skills instructions procedures github import" },
 ];
 

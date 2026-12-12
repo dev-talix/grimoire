@@ -20,7 +20,8 @@ export default function QuickAsk() {
   const [busy, setBusy] = createStore<Record<string, boolean>>({});
   const [view, setView] = createSignal<"ask" | "inbox">("ask");
   const chat = createChatStore(selected);
-  const waiting = createInbox().items;
+  const inbox = createInbox();
+  const waiting = inbox.count;
   const current = () => agents().find((a) => a.id === selected());
 
   const focusComposer = () => {
@@ -110,19 +111,19 @@ export default function QuickAsk() {
         <button
           class={["ghost small quick-inbox-tab", { active: view() === "inbox" }]}
           aria-pressed={view() === "inbox" ? "true" : "false"}
-          aria-label={waiting().length ? `Inbox, ${waiting().length} waiting` : "Inbox"}
+          aria-label={waiting() ? `Inbox, ${waiting()} waiting` : "Inbox"}
           onClick={() => setView((v) => (v === "inbox" ? "ask" : "inbox"))}
         >
           Inbox
-          <Show when={waiting().length}>
-            <span class="inbox-badge">{waiting().length}</span>
+          <Show when={waiting()}>
+            <span class="inbox-badge">{waiting()}</span>
           </Show>
         </button>
       </header>
 
       <Show when={view() === "inbox"}>
         <div class="quick-inbox">
-          <InboxList agents={all()} onOpenAgent={choose} />
+          <InboxList inbox={inbox} agents={all()} onOpenAgent={choose} />
         </div>
       </Show>
       {/* Hidden rather than unmounted behind the inbox, so the chat keeps following chat switches. */}

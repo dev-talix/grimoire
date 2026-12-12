@@ -1,6 +1,6 @@
-import { api, isLocal, type Agent, type ModelOption, type Provider } from "./api";
+import { api, isTextOnly, type Agent, type ModelOption, type Provider } from "./api";
 
-export const PROVIDERS = ["codex", "claude", "ollama", "lmstudio"] as const;
+export const PROVIDERS = ["codex", "claude", "copilot", "ollama", "lmstudio"] as const;
 export const DEFAULT_PROVIDER_KEY = "grimoire-new-provider";
 
 export function preferredProvider(): Provider {
@@ -15,7 +15,7 @@ export function preferredProvider(): Provider {
 const catalogs = new Map<Provider, Promise<ModelOption[]>>();
 
 export function modelCatalog(provider: Provider): Promise<ModelOption[]> {
-  if (isLocal(provider)) return api.listModels(provider);
+  if (isTextOnly(provider)) return api.listModels(provider);
   let catalog = catalogs.get(provider);
   if (!catalog) {
     catalog = api.listModels(provider);
@@ -47,7 +47,7 @@ export function modelName(id: string, catalog: ModelOption[] = []): string {
 }
 
 export function runningModelName(agent: Agent, catalog: ModelOption[] = []): string {
-  if (isLocal(agent.provider) && agent.model) return agent.model;
+  if (isTextOnly(agent.provider) && agent.model) return agent.model;
   if (agent.model) {
     const resolved = agent.activeModel?.includes(agent.model) ? agent.activeModel : agent.model;
     return modelName(resolved, catalog);

@@ -1,7 +1,19 @@
 import { createSignal, For, onSettled, Show } from "solid-js";
 import BotAvatar from "./BotAvatar";
-import { api, errorText, onEvent, onMountAsync, relativeTime, type Agent, type RunState, type Workflow, type WorkflowProgress, type WorkflowRunDetail } from "./api";
-import { duration, isLong } from "./spells";
+import {
+  api,
+  errorText,
+  onEvent,
+  onMountAsync,
+  relativeTime,
+  type Agent,
+  type ResumePlan,
+  type RunState,
+  type Workflow,
+  type WorkflowProgress,
+  type WorkflowRunDetail,
+} from "./api";
+import { duration, isLong, progressLabel } from "./spells";
 
 export const STATE_LABELS: Record<RunState, string> = { running: "Casting", done: "Finished", failed: "Failed", stopped: "Stopped" };
 
@@ -32,18 +44,37 @@ export default function SpellRun(props: {
   /** Whether this spell is being cast right now, by this run or another. */
   busy: boolean;
   onCastAgain: (input: string) => Promise<string>;
+  /** Resumes this cast where it stopped. `acknowledged` lists the cut-off steps the person agreed to run again. */
+  onResume: (acknowledged: number[]) => Promise<void>;
   onClose: () => void;
 }) {
   const [run, setRun] = createSignal<WorkflowRunDetail | null>(null);
   const [error, setError] = createSignal("");
   const [casting, setCasting] = createSignal(false);
+  const [plan, setPlan] = createSignal<ResumePlan | null>(null);
+  const [cantResume, setCantResume] = createSignal("");
+  const [acknowledged, setAcknowledged] = createSignal(false);
   const [now, setNow] = createSignal(Date.now());
   const agent = (id: string) => props.agents.find((a) => a.id === id);
 
   const load = async (id = props.runId) => {
     try {
       const detail = await api.getWorkflowRun(id);
-      if (id === props.runId) setRun(detail);
+      if (id !== props.runId) return;
+      setRun(detail);
+      let next: ResumePlan | null = null;
+      let reason = "";
+      if (detail.state === "stopped" || detail.state === "failed") {
+        try {
+          next = await api.workflowResumePlan(id);
+        } catch (e) {
+          reason = errorText(e);
+        }
+      }
+      if (id !== props.runId) return;
+      setPlan(next);
+      setCantResume(reason);
+      setAcknowledged(false);
     } catch (e) {
       setError(errorText(e));
     }
@@ -77,6 +108,24 @@ export default function SpellRun(props: {
       setCasting(false);
     }
   };
+
+  const resume = async () => {
+    const current = plan();
+    if (!current) return;
+    setError("");
+    setCasting(true);
+    try {
+      await props.onResume(current.uncertain);
+      await load();
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setCasting(false);
+    }
+  };
+
+  const total = () => props.workflow?.steps.length ?? 0;
+  const lower = (text: string) => text.charAt(0).toLowerCase() + text.slice(1);
 
   return (
     <div class="run-sheet">
@@ -143,6 +192,29 @@ export default function SpellRun(props: {
                 }}
               </For>
             </ol>
+            <Show when={plan()}>
+              {(p) => (
+                <div class="run-resume">
+                  <p>
+                    {p().steps.length
+                      ? `Resume starts at ${lower(progressLabel(p().steps.map((i) => i + 1), total()))}. Steps that finished keep their replies and don't run again.`
+                      : "Every step finished before the cast ended. Resume marks it finished."}
+                  </p>
+                  <Show when={p().uncertain.length}>
+                    <label class="run-resume-ack">
+                      <input type="checkbox" checked={acknowledged()} onChange={(e) => setAcknowledged(e.currentTarget.checked)} />
+                      <span>
+                        {progressLabel(p().uncertain.map((i) => i + 1), total())} started without saving a reply. I’ve checked for any changes and agree to run{" "}
+                        {p().uncertain.length > 1 ? "these steps" : "this step"} again.
+                      </span>
+                    </label>
+                  </Show>
+                </div>
+              )}
+            </Show>
+            <Show when={cantResume()}>
+              <p class="hint">{cantResume()}</p>
+            </Show>
           </>
         )}
       </Show>
@@ -160,13 +232,26 @@ export default function SpellRun(props: {
         </button>
         <button
           type="button"
-          class="primary"
+          class={plan() ? "ghost" : "primary"}
           disabled={!run() || !props.workflow || props.busy || casting()}
           title={props.busy ? "This spell is being cast" : undefined}
           onClick={() => void castAgain()}
         >
           Cast again
         </button>
+        <Show when={plan()}>
+          {(p) => (
+            <button
+              type="button"
+              class="primary"
+              disabled={props.busy || casting() || (p().uncertain.length > 0 && !acknowledged())}
+              title={props.busy ? "This spell is being cast" : undefined}
+              onClick={() => void resume()}
+            >
+              Resume
+            </button>
+          )}
+        </Show>
       </div>
     </div>
   );

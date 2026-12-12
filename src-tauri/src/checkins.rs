@@ -208,7 +208,7 @@ pub fn get(db: &Db, agent_id: &str) -> Result<Status, String> {
 /// Saves a familiar's settings and works out its next check-in. Saving never runs one.
 pub fn save(db: &Db, agent_id: &str, settings: Settings, now: i64) -> Result<Status, String> {
     let agent = db.get_agent(agent_id)?.ok_or("That familiar no longer exists.")?;
-    if (settings.enabled || settings.review_chats) && agent.provider.is_local() {
+    if (settings.enabled || settings.review_chats) && agent.provider.text_only() {
         return Err("Check-ins and chat reviews require a provider with tools.".into());
     }
     let settings = settings.checked()?;

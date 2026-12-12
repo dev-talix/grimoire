@@ -447,3 +447,33 @@
   font-size: 12.5px;
   color: var(--muted);
 }
+
+.run-resume {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  font-size: 13px;
+}
+
+.run-resume p {
+  margin: 0;
+}
+
+.run-resume-ack {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.run-resume-ack input {
+  height: auto;
+  margin: 2px 0 0;
+  accent-color: var(--accent);
+}

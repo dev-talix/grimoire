@@ -1,7 +1,7 @@
 //! The history of spell casts: one row per cast and one per step it ran, with the prompt actually sent and
 //! the reply. In code a spell is a workflow and a ritual is a routine.
 
-use crate::db::{now_ms, Db};
+use crate::db::{now_ms, Db, Workflow, WorkflowStep};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 
@@ -102,15 +102,35 @@ pub struct RunDetail {
 /// How many recent casts each spell keeps on the Spells page.
 pub const RECENT_PER_SPELL: i64 = 5;
 
-pub fn start(db: &Db, workflow_id: &str, input: &str, ritual: Option<&str>) -> Result<String, String> {
+pub fn start(db: &Db, workflow: &Workflow, input: &str, ritual: Option<&str>) -> Result<String, String> {
     let id = uuid::Uuid::new_v4().to_string();
+    let steps = serde_json::to_string(&workflow.steps).map_err(|e| e.to_string())?;
     db.with(|c| {
         c.execute(
-            "INSERT INTO workflow_runs (id, workflow_id, input, ritual, state, started_at) VALUES (?1, ?2, ?3, ?4, 'running', ?5)",
-            params![id, workflow_id, input, ritual, now_ms()],
+            "INSERT INTO workflow_runs (id, workflow_id, input, ritual, state, started_at, steps) VALUES (?1, ?2, ?3, ?4, 'running', ?5, ?6)",
+            params![id, workflow.id, input, ritual, now_ms(), steps],
         )
     })?;
     Ok(id)
+}
+
+/// The steps the spell had when this cast started, or None for a cast saved before casts kept them.
+pub fn cast_steps(db: &Db, run_id: &str) -> Result<Option<Vec<WorkflowStep>>, String> {
+    let json: Option<String> = db.with(|c| {
+        c.query_row("SELECT steps FROM workflow_runs WHERE id = ?1", params![run_id], |r| r.get(0)).optional().map(Option::flatten)
+    })?;
+    json.map(|j| serde_json::from_str(&j).map_err(|e| e.to_string())).transpose()
+}
+
+/// Marks a stopped or failed cast as running again. False when it isn't stopped or failed anymore.
+pub fn reopen(db: &Db, run_id: &str) -> Result<bool, String> {
+    db.with(|c| {
+        c.execute(
+            "UPDATE workflow_runs SET state = 'running', error = NULL, ended_at = NULL WHERE id = ?1 AND state IN ('stopped', 'failed')",
+            params![run_id],
+        )
+        .map(|changed| changed == 1)
+    })
 }
 
 pub fn finish(db: &Db, run_id: &str, state: &str, error: Option<&str>) -> Result<(), String> {
@@ -230,15 +250,16 @@ mod tests {
     use super::*;
     use crate::db::{Workflow, WorkflowStep};
 
-    fn spell(db: &Db, id: &str) {
-        db.save_workflow(&Workflow {
+    fn spell(db: &Db, id: &str) -> Workflow {
+        let workflow = Workflow {
             id: id.into(),
             name: id.into(),
             steps: vec![WorkflowStep { agent_id: "a".into(), prompt: "go".into(), ..Default::default() }],
             created_at: 0,
             created_by: None,
-        })
-        .unwrap();
+        };
+        db.save_workflow(&workflow).unwrap();
+        workflow
     }
 
     #[test]
@@ -284,8 +305,9 @@ mod tests {
         assert_eq!((routine.prompt.as_str(), routine.last_run_at, routine.next_run_at), ("Check the build", Some(5), Some(9)));
         let spell = &db.list_workflows().unwrap()[0];
         assert_eq!(spell.steps, vec![WorkflowStep { agent_id: "a".into(), prompt: "Research {{input}}".into(), ..Default::default() }]);
-        let run = start(&db, "w", "", None).unwrap();
+        let run = start(&db, spell, "", None).unwrap();
         assert_eq!(recent(&db, 5).unwrap()[0].id, run);
+        assert_eq!(cast_steps(&db, &run).unwrap(), Some(spell.steps.clone()));
         // Deleting the familiar still deletes its rituals.
         db.delete_agent("a").unwrap();
         assert!(db.list_routines().unwrap().is_empty());
@@ -295,13 +317,13 @@ mod tests {
     #[test]
     fn keeps_recent_casts_per_spell_and_closes_unfinished_ones() {
         let db = Db::open_in_memory().unwrap();
-        spell(&db, "w1");
-        spell(&db, "w2");
+        let w1 = spell(&db, "w1");
+        let w2 = spell(&db, "w2");
         for i in 0..7 {
-            let id = start(&db, "w1", &format!("cast {i}"), None).unwrap();
+            let id = start(&db, &w1, &format!("cast {i}"), None).unwrap();
             finish(&db, &id, "done", None).unwrap();
         }
-        let live = start(&db, "w2", "news", Some("Morning brief")).unwrap();
+        let live = start(&db, &w2, "news", Some("Morning brief")).unwrap();
         let step = start_step(&db, &live, 0, "a", "Research news").unwrap();
 
         let recent = recent(&db, 5).unwrap();
@@ -315,6 +337,15 @@ mod tests {
         assert!(after.run.error.unwrap().contains("closed"));
         assert_eq!(after.steps[0].id, step);
         assert_eq!(after.steps[0].state, "stopped");
+
+        // Only a stopped or failed cast reopens, and only once.
+        assert!(reopen(&db, &live).unwrap());
+        assert!(!reopen(&db, &live).unwrap());
+        let reopened = detail(&db, &live).unwrap().unwrap().run;
+        assert_eq!((reopened.state.as_str(), reopened.error, reopened.ended_at), ("running", None, None));
+        // A cast saved before casts kept their steps has none.
+        db.with(|c| c.execute("UPDATE workflow_runs SET steps = NULL WHERE id = ?1", params![live])).unwrap();
+        assert_eq!(cast_steps(&db, &live).unwrap(), None);
 
         db.delete_workflow("w2").unwrap();
         assert_eq!(detail(&db, &live).unwrap(), None);

@@ -1,12 +1,16 @@
 import { listen } from "@tauri-apps/api/event";
 import { createMemo, createSignal, createStore, For, onCleanup, Show } from "solid-js";
 import BotAvatar, { type Mood } from "./BotAvatar";
-import { api, describeSchedule, onEvent, onMountAsync, PROVIDER_NAMES, relativeTime, type Agent, type Message, type Coven, type Routine, type Workflow } from "./api";
+import { api, createFetch, isLocal, describeSchedule, onEvent, onMountAsync, PROVIDER_NAMES, relativeTime, type Agent, type Message, type Coven, type Routine, type Workflow } from "./api";
+import DailyBrief from "./DailyBrief";
+import { accountState, accountSummary } from "./ModelsPage";
+import { PROVIDERS } from "./models";
+import type { SettingsSection } from "./SettingsPage";
 import CovenEditor from "./CovenEditor";
 import { RitualPauseNotice } from "./BudgetControls";
 import HomeCircle from "./HomeCircle";
-import { PlusIcon } from "./icons";
-import { EmptyState, HostBadge, Page, Sheet } from "./ui";
+import { ChevronIcon, PlusIcon, RefreshIcon } from "./icons";
+import { EmptyState, HostBadge, Page, Segmented, Sheet } from "./ui";
 import { ritualAgents, ritualWho } from "./spells";
 import { isRemote } from "./linked";
 
@@ -50,7 +54,11 @@ export default function HomePage(props: {
   onNewAgent: () => void;
   onOpenRoutines: () => void;
   onOpenSpells: () => void;
+  waiting: number;
+  onInbox: () => void;
+  onSettings: (page: SettingsSection) => void;
 }) {
+  const [view, setView] = createSignal<"today" | "circle">("today");
   const [last, setLast] = createStore<Record<string, Message>>({});
   const [routines, setRoutines] = createSignal<Routine[]>([]);
   const [now, setNow] = createSignal(Date.now());
@@ -67,7 +75,7 @@ export default function HomePage(props: {
     void loadRoutines();
     const stops = await Promise.all([
       listen<Message>("message", ({ payload }) => {
-        if ((payload.role === "user" || payload.role === "assistant") && payload.status !== "streaming") {
+        if ((payload.role === "user" || payload.role === "assistant") && payload.status !== "streaming" && !(payload.role === "assistant" && payload.status === "stopped")) {
           setLast((last) => {
             last[payload.agentId] = payload;
           });
@@ -97,7 +105,12 @@ export default function HomePage(props: {
     ...props.covens.flatMap((c) => members(c.id)),
     ...props.agents.filter((a) => !a.covenId || !props.covens.some((c) => c.id === a.covenId)),
   ]);
-  const shown = () => (coven() ? members(coven()!.id) : everyone());
+  const shown = () => (view() === "circle" && coven() ? members(coven()!.id) : everyone());
+  const paused = (agent: Agent) => !props.busy[agent.id] && last[agent.id]?.status === "paused";
+  const activity = createMemo(() => [...shown()].sort((a, b) =>
+    Number(!!props.busy[b.id]) - Number(!!props.busy[a.id]) || Number(paused(b)) - Number(paused(a)) ||
+    (last[b.id]?.createdAt ?? 0) - (last[a.id]?.createdAt ?? 0),
+  ));
   const shownIds = () => new Set(shown().map((a) => a.id));
   const upcoming = createMemo(() =>
     routines()
@@ -110,90 +123,107 @@ export default function HomePage(props: {
     <Page
       title="Home"
       actions={
-        <button class="ghost small" onClick={props.onNewAgent}>
-          <PlusIcon /> Summon a familiar
-        </button>
+        <>
+          <Segmented label="Home view" options={[{ value: "today", label: "Today" }, { value: "circle", label: "Circle" }]} value={view()} onChange={setView} />
+          <button class="ghost small" onClick={props.onNewAgent}>
+            <PlusIcon /> Summon a familiar
+          </button>
+        </>
       }
     >
-      <Show
-        when={props.agents.length}
-        fallback={
-          <EmptyState
-            title="Summon your first familiar"
-            body="Each familiar gets its own workspace folder and runs on Codex or Claude."
-            action={
-              <button class="primary" onClick={props.onNewAgent}>
-                Summon a familiar
-              </button>
-            }
-          />
-        }
-      >
-        <div class="home">
+      <div class="home">
+        <Show when={view() === "today"}>
+          <DailyBrief now={now()} onSettings={props.onSettings} onInbox={props.onInbox} onRoutines={props.onOpenRoutines} />
+        </Show>
+        <Show
+          when={props.agents.length}
+          fallback={
+            <EmptyState
+              title="Summon your first familiar"
+              body="Choose a model and give your familiar its own workspace folder."
+              action={
+                <button class="primary" onClick={props.onNewAgent}>
+                  Summon a familiar
+                </button>
+              }
+            />
+          }
+        >
           <RitualPauseNotice />
-          <div class="coven-chips" role="tablist" aria-label="Covens">
-            <button role="tab" aria-selected={!coven() ? "true" : "false"} class={["coven-chip", { on: !coven() }]} onClick={() => choose(null)}>
-              All <span class="coven-chip-count">{props.agents.length}</span>
-            </button>
-            <For each={props.covens}>
-              {(c) => (
-                <button role="tab" aria-selected={coven()?.id === c.id ? "true" : "false"} class={["coven-chip", { on: coven()?.id === c.id }]} onClick={() => choose(c.id)}>
-                  {c.name} <span class="coven-chip-count">{members(c.id).length}</span>
-                </button>
-              )}
-            </For>
-            <button class="coven-chip add" aria-label="New coven" title="New coven" onClick={() => setEditing("new")}>
-              <PlusIcon />
-            </button>
-          </div>
+          <Show when={view() === "circle"}>
+            <div class="coven-chips" role="tablist" aria-label="Covens">
+              <button role="tab" aria-selected={!coven() ? "true" : "false"} class={["coven-chip", { on: !coven() }]} onClick={() => choose(null)}>
+                All <span class="coven-chip-count">{props.agents.length}</span>
+              </button>
+              <For each={props.covens}>
+                {(c) => (
+                  <button role="tab" aria-selected={coven()?.id === c.id ? "true" : "false"} class={["coven-chip", { on: coven()?.id === c.id }]} onClick={() => choose(c.id)}>
+                    {c.name} <span class="coven-chip-count">{members(c.id).length}</span>
+                  </button>
+                )}
+              </For>
+              <button class="coven-chip add" aria-label="New coven" title="New coven" onClick={() => setEditing("new")}>
+                <PlusIcon />
+              </button>
+            </div>
 
-          <HomeCircle
-            agents={shown()}
-            spells={props.spells}
-            routines={routines()}
-            busy={props.busy}
-            mood={props.mood}
-            now={now()}
-            covens={coven() ? undefined : props.covens}
-            title={coven()?.name}
-            centerAction={
-              <Show when={coven() && shown().length === 0}>
-                <button class="ghost small" onClick={() => setEditing(coven())}>
-                  Add familiars
-                </button>
-              </Show>
-            }
-            onOpenAgent={props.onOpenAgent}
-            onOpenSpells={props.onOpenSpells}
-          />
-          <Show when={coven()}>
-            {(c) => (
-              <div class="coven-edit">
-                <button class="ghost small" onClick={() => setEditing(c())}>
-                  Edit {c().name}
-                </button>
-              </div>
-            )}
+            <HomeCircle
+              agents={shown()}
+              spells={props.spells}
+              routines={routines()}
+              busy={props.busy}
+              mood={props.mood}
+              now={now()}
+              covens={coven() ? undefined : props.covens}
+              title={coven()?.name}
+              centerAction={
+                <Show when={coven() && shown().length === 0}>
+                  <button class="ghost small" onClick={() => setEditing(coven())}>
+                    Add familiars
+                  </button>
+                </Show>
+              }
+              onOpenAgent={props.onOpenAgent}
+              onOpenSpells={props.onOpenSpells}
+            />
+            <Show when={coven()}>
+              {(c) => (
+                <div class="coven-edit">
+                  <button class="ghost small" onClick={() => setEditing(c())}>
+                    Edit {c().name}
+                  </button>
+                </div>
+              )}
+            </Show>
+            <p class="home-circle-legend">
+              <span>
+                <i class="legend-line" aria-hidden="true" /> Spells link familiars
+              </span>
+              <span>
+                <i class="legend-arc" aria-hidden="true" /> Gold marks a ritual
+              </span>
+            </p>
           </Show>
-          <p class="home-circle-legend">
-            <span>
-              <i class="legend-line" aria-hidden="true" /> Spells link familiars
-            </span>
-            <span>
-              <i class="legend-arc" aria-hidden="true" /> Gold marks a ritual
-            </span>
-          </p>
 
           <div class="home-columns">
             <section>
-              <h2 class="section-title">Latest replies</h2>
+              <h2 class="section-title">Activity</h2>
+              <Show when={view() === "today" && props.waiting > 0}>
+                <button class="home-waiting" onClick={props.onInbox}>
+                  <span class="inbox-badge">{props.waiting}</span>
+                  <span>Waiting in Inbox</span>
+                  <ChevronIcon />
+                </button>
+              </Show>
               <div class="list">
-                <For each={shown()} fallback={<p class="list-row list-sub">No familiars in this coven yet.</p>}>
+                <For each={activity()} fallback={<p class="list-row list-sub">No familiars in this coven yet.</p>}>
                   {(agent) => (
                     <button class="list-row home-agent" style={{ "--agent": agent.avatar.color }} onClick={() => props.onOpenAgent(agent.id)}>
                       <BotAvatar avatar={agent.avatar} size={32} mood={props.mood(agent.id)} />
                       <span class="list-main">
-                        <span class="list-title">{agent.name}</span>
+                        <span class="list-title">{agent.name}
+                          <Show when={paused(agent)}><span class="home-paused">Paused</span></Show>
+                        </span>
                         <span class="list-sub">{props.busy[agent.id] ? "Working" : preview(last[agent.id])}</span>
                       </span>
                       <span class="home-meta">
@@ -242,10 +272,13 @@ export default function HomePage(props: {
                   </For>
                 </Show>
               </div>
+              <Show when={view() === "today"}>
+                <ProviderOverview open={() => props.onSettings("models")} />
+              </Show>
             </section>
           </div>
-        </div>
-      </Show>
+        </Show>
+      </div>
       <Show when={editing()}>
         {(target) => (
           <Sheet label={target() === "new" ? "New coven" : "Edit coven"} wide onClose={() => setEditing(null)}>
@@ -267,5 +300,37 @@ export default function HomePage(props: {
         )}
       </Show>
     </Page>
+  );
+}
+
+function ProviderOverview(props: { open: () => void }) {
+  const [refresh, setRefresh] = createSignal(0);
+  const accounts = createFetch(refresh, () => api.providerStatus());
+  return (
+    <>
+      <div class="home-provider-head">
+        <h2 class="section-title">Models & plans</h2>
+        <button class="icon-button" aria-label="Refresh model status" onClick={() => setRefresh((n) => n + 1)}><RefreshIcon /></button>
+      </div>
+      <button title="Open Models & plans" class="list home-providers" onClick={props.open}>
+        <For each={PROVIDERS}>{(id) => {
+          const account = () => accounts()?.find((s) => s.provider === id);
+          const local = isLocal(id) ? createFetch(refresh, () => api.listModels(id)) : null;
+          const label = () => local
+            ? local() === undefined ? "Checking…" : local() === null ? "Offline" : local()?.length ? "Ready" : "No models"
+            : accounts() === null ? "Unavailable" : accountSummary(account());
+          const state = () => local
+            ? local() === undefined ? "loading" : local()?.length ? "ok" : "off"
+            : accounts() === null ? "off" : accountState(account());
+          return (
+            <span class="home-provider">
+              <i class="status-dot" data-state={state()} aria-hidden="true" />
+              <span>{PROVIDER_NAMES[id]}</span>
+              <span class="list-sub">{label()}</span>
+            </span>
+          );
+        }}</For>
+      </button>
+    </>
   );
 }

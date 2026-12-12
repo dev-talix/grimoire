@@ -1,7 +1,7 @@
 import { createEffect, createMemo, createSignal, flush, For, Match, onCleanup, onSettled, Show, Switch } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import BotAvatar, { type Mood } from "./BotAvatar";
-import { api, changesFor, errorText, isLocal, onEvent, onMountAsync, PROVIDER_NAMES, type Agent, type Attachment, type ChatInfo, type Message } from "./api";
+import { api, changesFor, errorText, isTextOnly, onEvent, onMountAsync, PROVIDER_NAMES, type Agent, type Attachment, type ChatInfo, type Message } from "./api";
 import ChatsMenu, { chatTitle } from "./ChatsMenu";
 import { RuleButton } from "./MemoryEditor";
 import { AttachButton, createComposerFiles, DropOverlay, MessageAttachments, PendingFiles } from "./ChatAttachments";
@@ -248,7 +248,7 @@ export default function Chat(props: {
   const [listening, setListening] = createSignal(false);
   // A familiar on a linked Mac: chat and stop work here; its settings, chats, memory, and files stay on that Mac.
   const remote = () => isRemote(props.agent);
-  const local = () => isLocal(props.agent.provider);
+  const local = () => isTextOnly(props.agent.provider);
   const filesAllowed = () => !remote() && !local();
   const offline = () => homeOffline(props.agent);
   // The familiar the confirm sheet is for, held so switching familiars can't retarget the delete.

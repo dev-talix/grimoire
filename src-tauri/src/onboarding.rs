@@ -1,5 +1,6 @@
 //! The first-run wizard's backend: whether to show it, installing the Codex and Claude CLIs, and
-//! opening Terminal to sign in. Every command it runs is fixed here; the window only names a provider.
+//! opening Terminal to sign in, also to GitHub Copilot through OpenCode. Every command it runs is
+//! fixed here; the window only names a provider.
 
 use crate::providers::{cli_path, command};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -11,6 +12,7 @@ use tauri::{AppHandle, Manager, State};
 pub(crate) enum Cli {
     Codex,
     Claude,
+    Copilot,
 }
 
 const DONE: &str = "onboarding_done";
@@ -30,14 +32,18 @@ pub fn install_script(provider: &Cli) -> &'static str {
              elif command -v npm >/dev/null 2>&1; then npm install -g @openai/codex; \
              else echo 'Install Homebrew from https://brew.sh or Node.js from https://nodejs.org, then try again.' >&2; exit 127; fi"
         }
+        // Grimoire doesn't install OpenCode. It only signs in to it.
+        Cli::Copilot => "echo 'Install OpenCode from https://opencode.ai, then try again.' >&2; exit 127",
     }
 }
 
-/// The command that signs the CLI in. Both open a browser and wait for it.
+/// The command that signs the CLI in. Each opens a browser and waits for it. OpenCode first asks
+/// which provider, and only a GitHub Copilot sign-in counts.
 pub fn sign_in_command(provider: &Cli) -> &'static str {
     match provider {
         Cli::Claude => "claude auth login",
         Cli::Codex => "codex login",
+        Cli::Copilot => "echo 'Choose GitHub Copilot, then follow the steps.'; echo\nexport PATH=\"$PATH:$HOME/.opencode/bin\"\nopencode auth login",
     }
 }
 
@@ -116,6 +122,7 @@ pub(crate) async fn open_sign_in(app: AppHandle, provider: Cli) -> Result<(), St
     let name = match provider {
         Cli::Claude => "sign-in-claude.command",
         Cli::Codex => "sign-in-codex.command",
+        Cli::Copilot => "sign-in-copilot.command",
     };
     let path = dir.join(name);
     std::fs::write(&path, sign_in_script(&provider, &cli_path())).map_err(|e| format!("Could not write the sign-in script: {e}"))?;
@@ -155,6 +162,7 @@ mod tests {
         assert!(script.starts_with("#!/bin/bash\nexport PATH='/Users/me/.local/bin:/usr/bin'\nclaude auth login\n"));
         assert!(script.ends_with("exit $status\n"));
         assert!(sign_in_script(&Cli::Codex, "/a'b").contains("export PATH='/a'\\''b'\ncodex login\n"));
+        assert!(sign_in_script(&Cli::Copilot, "/usr/bin").contains("Choose GitHub Copilot, then follow the steps.'; echo\nexport PATH=\"$PATH:$HOME/.opencode/bin\"\nopencode auth login\nstatus=$?"));
     }
 
     #[test]
