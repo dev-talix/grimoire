@@ -734,6 +734,9 @@ async fn handle_connection(stream: UnixStream, ctx: Arc<Context>) {
                 match result {
                     Ok(outcome) => {
                         if let Some(event) = outcome.changed {
+                            if event == inbox::CHANGED {
+                                crate::companion::push::notify(crate::companion::push::Tab::Inbox);
+                            }
                             let _ = ctx.app.emit(event, ());
                         }
                         json!({ "ok": true, "text": outcome.text })

@@ -1,0 +1,6 @@
+// Copy to Local.xcconfig (git ignores it) and fill in your team to run on a device.
+DEVELOPMENT_TEAM = ABCDE12345
+
+// Push is opt in. Uncomment after you add the Push Notifications capability to the
+// dev.talix.grimoire.mobile App ID in your Apple developer account.
+// CODE_SIGN_ENTITLEMENTS = Grimoire/GrimoirePush.entitlements

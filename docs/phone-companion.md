@@ -1,96 +1,72 @@
 # Phone companion
 
-Grimoire on your Mac serves a small web app to your phone over your Tailscale tailnet. From the
-phone you can answer the decision inbox, review and send drafts, chat with a familiar, and see
-alerts when something needs you. Familiars, tools, the vault, and settings stay on the Mac.
+Talk to your familiars from an iPhone or Android phone. Your Mac runs each turn with the same
+provider, model, tools and permissions you chose on the desktop. You can also use the browser
+companion for text chat, attachments, decisions, drafts and Today.
 
-This is the MVP scope. The last section lists what it leaves out.
+## Connect a phone
 
-<table>
-  <tr>
-    <td width="25%"><img src="screenshots/phone-pair.png" alt="Pairing screen on the phone"></td>
-    <td width="25%"><img src="screenshots/phone-inbox.png" alt="The inbox on the phone with two questions"></td>
-    <td width="25%"><img src="screenshots/phone-drafts.png" alt="An email draft on the phone in the dark theme"></td>
-    <td width="25%"><img src="screenshots/phone-chat.png" alt="A chat on the phone with a banner saying another familiar replied"></td>
-  </tr>
-</table>
+1. Keep Grimoire running on a Mac signed in to your account. Connect the Mac and phone to the
+   same Tailscale network. In Settings, choose Phone. The Background controls let you start at
+   login and keep the Mac awake. A sleeping or logged-out Mac cannot answer.
+2. Choose **Show a pairing code**. In the native app, scan the QR code or enter the address and
+   eight-character code. In a browser, open the address and type the code. Use a separate code
+   for each pairing. Name the device and tap **Pair**.
+3. To read the daily brief, enable **Share brief** beside that phone on the Mac. This starts off
+   for every phone. Choose **Prepare my day** on the Mac or set an optional read-only schedule.
 
-## Platform: a web app the Mac serves
+The QR is generated on your Mac. It contains the address and one-time code. The code expires
+after ten minutes or five wrong guesses. There is also a limit of 20 attempts per minute.
 
-The phone app is a web page that Grimoire on the Mac serves itself, at
-`http://<your Mac's Tailscale address>:47621`. Open it in Safari or Chrome and add it to the home
-screen.
+## What you can do
 
-Why not Expo or React Native:
+- **Chat** shows recent conversations with familiars on the paired Mac. A phone follows each
+  familiar’s active chat. Switch threads on the Mac. Tap **Stop**, then **Stop turn** to interrupt
+  the reply and cancel queued messages. A stopped action may already have made changes.
+- **Files** are available for Claude and Codex running on this Mac. Attach one file up to 4 MiB.
+  For larger supported photos up to 32 MiB, the phone tries to make a smaller JPEG and labels it
+  before you send. The original stays on your phone. The Mac stores the attachment with the chat.
+- **Dictate** puts the transcript into the composer for review. **Voice chat** asks you to confirm
+  before sending each completed utterance automatically. Pause or tap **Done** to finish speaking.
+  The phone reads the response aloud and listens again. Interrupt playback to speak, or end voice
+  chat to stop listening. Leaving the chat ends voice mode. Use **Stop** separately to cancel work
+  already running on the Mac. Voice uses on-device speech support. The transcript goes to the
+  familiar’s selected provider just like a typed message.
+- **Today** shows waiting decisions, drafts and active turns. A shared brief contains the latest
+  snapshot for the Mac’s current day, including selected email and Slack details. The phone can
+  read it aloud. It cannot start a refresh, change sources, or retrieve earlier days.
+- **Inbox** puts time-sensitive approvals first. Allow once, deny, answer a question or dismiss it.
+  Lasting permissions can only be granted on the Mac.
+- **Drafts** lets you edit a message and open it in Mail or copy it to another app. You press
+  Send in that app. **Mark sent** records your decision in Grimoire.
+- **Alerts** appear in the app while it’s open. To receive alerts while it’s closed, set up the
+  [optional push helper](../mobile/push/README.md), build with the matching credentials, then
+  turn on alerts in the phone’s settings. Apple or Firebase gets the device token, a fixed message
+  and the destination tab. No chat text, names or brief contents are included.
 
-- Nothing to install, sign, or submit to a store. The phone and the Mac always run the same version,
-  because the Mac serves the page.
-- It reuses the desktop app's SolidJS, CSS tokens, and helpers (draft links, markdown).
-- A native app earns its place later, mainly for push notifications that arrive while the app is
-  closed. See "Later".
+## Build the native apps
 
-The page is a second Vite entry, `phone.html`, built into the same `dist/` the desktop app embeds.
-The Mac serves it from Tauri's embedded assets, so nothing reads files from disk.
+From the repository root run `bun install --frozen-lockfile`, then `bun run build:mobile`.
+This bundles `phone.html` and its assets into `mobile/www/`. Rebuild after changing the shared UI.
+Follow the [iPhone](../mobile/ios/README.md) or [Android](../mobile/android/README.md) build guide.
+Device signing and distribution are separate steps. Voice, QR scanning and background push need
+the native apps. The browser page ships with the desktop build and needs no mobile installation.
 
-## Reaching the Mac: Tailscale, like linked Macs
+## Connection and access
 
-Grimoire already links Macs over Tailscale (`link.rs`). The phone uses the same approach:
+The Mac listens on port 47621 only while a pairing code or paired phone exists. It binds to the
+Mac’s Tailscale addresses and checks peers through the signed Tailscale CLI. Traffic uses HTTP
+inside the encrypted tunnel. The native apps check the VPN route and refuse redirects. Keep
+Tailscale connected when using the browser. Do not forward the port to the internet.
 
-- The companion server listens on port 47621, only on the addresses Tailscale reports for this Mac.
-  It never binds `0.0.0.0` or the LAN.
-- It drops any connection whose source address Tailscale doesn't list as a peer or as this Mac.
-  This is the same check linked Macs use, through the signed Tailscale CLI.
-- WireGuard encrypts the traffic, so the protocol is plain HTTP/1.1 with JSON.
-- Nothing listens until you pair a phone or start pairing. Remove the last phone and the port closes.
+A pairing gives access to the active chats, file upload for supported agents, stopping turns,
+decisions and drafts on this Mac. Linked Macs and side chats stay out of reach. Remove a phone in
+Settings to revoke access and alerts. You can also unpair while connected. **Forget this Mac**
+when offline only clears the app’s local pairing. Remove the phone on the Mac as well.
 
-A relay was ruled out because Grimoire would have to run a server that sees every message. Port
-forwarding was ruled out because it puts the Mac on the internet.
-
-The phone needs the Tailscale app, signed in to the same tailnet.
-
-## Pairing
-
-1. On the Mac, open Settings, then Phone, then click Show a pairing code. Grimoire shows the address to open
-   and an 8-character code. The code uses no 0, O, 1, or I.
-2. On the phone, open the address and type the code and a name for the phone.
-3. The Mac gives the phone a random token with 244 bits of entropy, and the phone keeps it in local storage.
-
-The code works once, lasts 10 minutes, and dies after 5 wrong tries. Pairing attempts are capped at
-20 a minute. These are the same limits linked Macs use.
-
-## Auth
-
-- Every API call carries `Authorization: Bearer <token>`. The server checks the token before it reads
-  the body, and compares it against every phone's token in constant time.
-- Tokens live in the macOS Keychain, one per phone, under `companion:<phone id>`. The phone list,
-  with names and last-seen times, is a setting in Grimoire's database.
-- Settings, then Phone, lists each phone. Remove revokes its token at once. A phone can also unpair
-  itself.
-- A bearer header rather than a cookie means another site can't make the browser send it, so there
-  is no CSRF. Pairing requires a JSON body, which a browser won't send cross-site without asking
-  first. The API refuses a Host header that isn't a Tailscale address, a `ts.net` name, or a short
-  name, so a site that points its own domain at the Mac (DNS rebinding) gets nothing.
-- Removing a phone also ends a long poll it has open.
-- The server never trusts an id from the phone to choose who acts:
-  - Chat only reaches a familiar that exists on this Mac. A malformed id, an unknown id, or a linked
-    Mac's `peer:` id is refused.
-  - Answering an inbox item sends only the item's id and the answer. The Mac looks up which familiar
-    asked. The same goes for drafts.
-  - Request bodies refuse unknown fields, so a phone can't add an `agentId`.
-- From the phone, an approval can be answered with Allow once or Deny. Always allow is a lasting
-  grant, so it stays on the Mac.
-
-## What the phone does
-
-- **Inbox.** Pending approvals first, since they time out in 2 minutes, then open questions. Tap an
-  option or write your own answer. Questions can be dismissed.
-- **Drafts.** Waiting drafts, then recent ones. Edit the recipients, subject, and body. For email,
-  Open in Mail opens the phone's own Mail with your edits. Mark sent tells the familiar what went out.
-  Discard tells it not to send.
-- **Chat.** Pick a familiar, read the recent history, send a message, and watch the reply stream in.
-- **Alerts.** While the page is open, a banner shows when a familiar asks something, writes a draft,
-  or finishes a reply in a chat you aren't looking at. The tab title shows how many decisions wait.
-  Where the browser allows notifications, which needs HTTPS, the page offers to turn them on.
+The Mac keeps a separate bearer token for each phone in Keychain. The iOS app uses Keychain.
+Android encrypts its copy with a Keystore key. Native code attaches the token to requests so
+the bundled page never sees it. In a browser, the token lives in local storage for that origin.
 
 ## API
 
@@ -102,6 +78,9 @@ All paths are on port 47621. Responses are JSON. Errors are `{ "error": "..." }`
 | `POST /api/pair` | `{ code, name }` | `{ token, deviceId, mac }` |
 | `GET /api/hello` | | `{ mac, device, version }` |
 | `POST /api/unpair` | | `{}` |
+| `GET /api/today` | | `{ shared, brief }` |
+| `GET /api/push` | | `{ available, enabled }` |
+| `POST /api/push` | `{ registration: { platform, token } }` or `{ registration: null }` | `{ available, enabled }` |
 | `GET /api/inbox` | | `InboxItem[]` |
 | `POST /api/inbox/answer` | `{ id, kind, answer }` | `{}` |
 | `POST /api/inbox/dismiss` | `{ id }` | `{}` |
@@ -110,31 +89,26 @@ All paths are on port 47621. Responses are JSON. Errors are `{ "error": "..." }`
 | `POST /api/drafts/:id/discard` | | `Draft` |
 | `GET /api/familiars` | | `{ familiars: Familiar[], busy: string[] }` |
 | `GET /api/familiars/:id/messages?before=&limit=` | | `Message[]`, oldest first |
-| `POST /api/familiars/:id/messages` | `{ text }` | `Message` |
+| `POST /api/familiars/:id/messages` | `{ text, attachment?: { name, data } }` | `Message` |
+| `POST /api/familiars/:id/stop` | `{}` | `{}` |
 | `GET /api/events?after=&wait=` | | `{ seq, epoch, events, reset }` |
 
-Inbox ids travel in the body, since approval ids come from the CLIs and may hold any character. `kind` is the item's kind, so a question's answer can never reach an approval. For an approval, `answer` is `once` or `deny`. `Familiar` is `{ id, name, provider, model, avatar }`.
+Inbox ids travel in the body, since approval ids come from the CLIs and may hold any character. `kind` is the item's kind, so a question's answer can never reach an approval. For an approval, `answer` is `once` or `deny`. `Familiar` is `{ id, name, provider, model, avatar, acceptsFiles, recent? }`.
+
+A file can accompany empty text. Encode the bytes as standard padded base64 without a data URL
+prefix. Replies and events include only attachment names, kinds and sizes. Only an authenticated
+message POST can exceed 128 KiB, up to 6 MiB for the whole JSON body.
 
 `/api/events` is a long poll that waits up to 25 seconds. Call it first without `after` to get the
-current `seq`, then pass the last `seq` you saw. Each event is `{ kind, payload }`:
+current `seq`, then pass the last `seq` you saw. Each event has a `kind` and a `payload`.
 
-- `message`: a chat message, new or updated.
-- `delta`: `{ agentId, messageId, chunk }` while a reply streams.
-- `status`: `{ agentId, busy }`. `busy: false` means the turn ended.
-- `inbox`: the inbox changed, so reload it.
-- `drafts`: the drafts changed, so reload them.
-- `familiars`: the familiar list changed.
-- `chat`: `{ agentId }`. The familiar switched chats on the Mac, so reload its conversation.
+- `message` carries a chat message, new or updated.
+- `delta` carries `{ agentId, messageId, chunk }` while a reply streams.
+- `status` carries `{ agentId, busy }`. `busy: false` means the turn ended.
+- `today` signals a change. Read the snapshot again to check current sharing permissions.
+- `inbox` signals an inbox change.
+- `drafts` signals a change. Refresh the list.
+- `familiars` signals a change. Refresh the list.
+- `chat` carries `{ agentId }`. The familiar switched chats on the Mac, so reload its conversation.
 
-`reset: true` means the phone missed events, so it reloads everything.
-
-## Later
-
-- **Push notifications while the app is closed.** These need HTTPS and a push service. One path is
-  HTTPS through `tailscale serve` with Tailscale's certificate, plus Web Push, which iOS supports for
-  web apps on the home screen. The other is a native app with APNs through a small relay that carries
-  only "something is waiting". Both are bigger than this MVP.
-- **QR code pairing,** so the phone doesn't have to type the address.
-- **Attachments, stopping a turn, chat history threads, and side conversations** from the phone.
-- **Linked Macs' familiars** from the phone. For now the phone reaches only the familiars that live
-  on the Mac it paired with.
+A response with `reset: true` means the phone missed events, so it reloads everything.

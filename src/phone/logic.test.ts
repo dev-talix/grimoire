@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import type { Draft, InboxItem, Message } from "../api";
-import { applyChatEvent, backoff, draftAlert, inboxAlert, mergeHistory, pendingDrafts, phoneOptions, replyAlert, sortInbox, titleText } from "./logic";
+import type { Draft, InboxItem } from "../api";
+import type { Message } from "./api";
+import { canSubmit, encodeFile, messageStatus, scaledPhoto, voiceAnswer, applyChatEvent, backoff, draftAlert, inboxAlert, mergeHistory, pendingDrafts, phoneOptions, replyAlert, sortInbox, titleText } from "./logic";
 
 const msg = (id: number, text: string, extra: Partial<Message> = {}): Message => ({
   id,
@@ -150,4 +151,43 @@ describe("mergeHistory", () => {
     const live = [msg(1, "partial", { status: "streaming" }), msg(2, "stale", { updatedAt: 2 })];
     expect(mergeHistory(history, live).map((m) => m.text)).toEqual(["partial", "draft"]);
   });
+});
+
+test("only hands-free mode can submit a final transcript before the audio state settles", () => {
+  expect(canSubmit("listening", true, true, false)).toBe(true);
+  expect(canSubmit("finishing", true, true, false)).toBe(true);
+  expect(canSubmit("listening", false, true, false)).toBe(false);
+  expect(canSubmit("listening", true, true, true)).toBe(false);
+  expect(canSubmit("waiting", true, true, false)).toBe(false);
+  expect(canSubmit("idle", false, false, true)).toBe(true);
+});
+
+test("voice waits for the final reply and stops when another prompt intervenes", () => {
+  const prompt = msg(8, "When?", { role: "user" });
+  const response = msg(9, "Tomorrow");
+  expect(voiceAnswer([prompt, response], 8, true)).toBeUndefined();
+  expect(voiceAnswer([prompt, { ...response, status: "streaming" }], 8, false)).toBeUndefined();
+  expect(voiceAnswer([prompt, response], 8, false)).toBe("Tomorrow");
+  expect(voiceAnswer([prompt, response, msg(10, "Part", { status: "interrupted" })], 8, false)).toBeNull();
+  expect(voiceAnswer([prompt, response, { ...prompt, id: 10 }], 8, false)).toBeNull();
+  expect(voiceAnswer([prompt, { ...response, role: "error" }], 8, false)).toBeNull();
+  expect(voiceAnswer([{ ...prompt, status: "paused" }, response], 8, false)).toBeNull();
+});
+
+test("progress distinguishes an unfinished reply from a completed turn", () => {
+  expect(messageStatus("stopped")).toBe("Stopped");
+  expect(messageStatus("cancelled")).toBe("Cancelled");
+  expect(messageStatus("done")).toBe("");
+});
+
+test("phone file upload is padded base64 and refuses large files before sending", async () => {
+  const file = new File([new Uint8Array([0, 255])], "photo.jpg");
+  expect(await encodeFile(file)).toEqual({ name: "photo.jpg", data: "AP8=" });
+  await expect(encodeFile(new File([new Uint8Array(4 * 1024 * 1024 + 1)], "big"))).rejects.toThrow("4 MB");
+});
+
+test("large photos fit the long edge without stretching or enlarging them", () => {
+  expect(scaledPhoto(4032, 3024)).toEqual({ width: 2048, height: 1536 });
+  expect(scaledPhoto(3024, 4032)).toEqual({ width: 1536, height: 2048 });
+  expect(scaledPhoto(900, 700)).toEqual({ width: 900, height: 700 });
 });

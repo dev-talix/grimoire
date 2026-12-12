@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A plain seal for the status bar, which shows only the shape. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M12,2a10,10 0,1 1,0 20a10,10 0,1 1,0 -20zM7.75,10a1.25,1.25 0,1 0,2.5 0a1.25,1.25 0,1 0,-2.5 0zM13.75,10a1.25,1.25 0,1 0,2.5 0a1.25,1.25 0,1 0,-2.5 0zM8.5,14.5c1,1.4 2.2,2 3.5,2s2.5,-0.6 3.5,-2l-1,-0.7c-0.7,1 -1.5,1.5 -2.5,1.5s-1.8,-0.5 -2.5,-1.5z" />
+</vector>

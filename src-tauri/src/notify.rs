@@ -218,6 +218,9 @@ pub fn turn_ended(app: &AppHandle, agent_id: &str, source: Option<&str>, outcome
     if crate::runtime::origin_of(source) == "spell" {
         return;
     }
+    if matches!(outcome, TurnOutcome::Done(text) if !text.is_empty()) {
+        crate::companion::push::notify(crate::companion::push::Tab::Chat);
+    }
     send(app, Kind::Reply, |n| {
         let (title, body) = reply_text(&n.agent_name(agent_id), outcome)?;
         Some(Note { title, body, target: Target::Agent(agent_id.into()) })
@@ -226,6 +229,7 @@ pub fn turn_ended(app: &AppHandle, agent_id: &str, source: Option<&str>, outcome
 
 pub fn approval_requested(app: &AppHandle, request: &Request) {
     crate::telegram::approval_requested(request);
+    crate::companion::push::notify(crate::companion::push::Tab::Inbox);
     send(app, Kind::Approval, |n| {
         let (title, body) = approval_text(&n.agent_name(&request.agent_id), request);
         Some(Note { title, body, target: Target::Approval { agent_id: request.agent_id.clone(), id: request.id.clone() } })
@@ -239,6 +243,7 @@ pub fn approval_closed(request: &Request) {
 
 /// A familiar drafted a message for the person to send. `what` reads like "email draft to a@example.com".
 pub fn draft_ready(app: &AppHandle, agent_id: &str, what: &str, body: &str) {
+    crate::companion::push::notify(crate::companion::push::Tab::Drafts);
     send(app, Kind::Approval, |n| {
         let body = clip(&format!("{}: {}", capitalize(what), first_line(body)));
         Some(Note { title: format!("{} wrote a draft for you to send", n.agent_name(agent_id)), body, target: Target::Agent(agent_id.into()) })

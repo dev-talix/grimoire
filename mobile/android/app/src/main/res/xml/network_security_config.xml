@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The Mac speaks plain HTTP inside the tailnet, which WireGuard encrypts. Network security config
+  can't express an address range, so cleartext is allowed here and MacClient refuses every host
+  that isn't a literal Tailscale address on port 47621. The WebView only loads bundled https pages.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

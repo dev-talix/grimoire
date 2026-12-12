@@ -1,14 +1,24 @@
-import type { Draft, DraftEdits, InboxItem, Message } from "../api";
+import type { Draft, DraftEdits, InboxItem, Attachment, Message as DesktopMessage } from "../api";
 import type { Avatar } from "../avatar";
+import { device, native, type Registration } from "./native";
+import type { Brief } from "../daily";
 import type { PhoneEvent } from "./logic";
 
-export type { Draft, InboxItem, Message };
+export type { Draft, InboxItem };
+export type Message = Omit<DesktopMessage, "attachments"> & {
+  attachments?: Pick<Attachment, "name" | "kind" | "size">[];
+};
+export type Upload = { name: string; data: string };
+export type Today = { shared: boolean; brief: Brief | null };
+export type PushStatus = { available: boolean; enabled: boolean };
 
 export interface Familiar {
   id: string;
   name: string;
   provider: string;
-  model: string;
+  acceptsFiles?: boolean;
+  recent?: Pick<Message, "role" | "text" | "status" | "createdAt">;
+  model: string | null;
   avatar: Avatar;
 }
 
@@ -39,26 +49,50 @@ export class Unauthorized extends Error {}
 let onUnauthorized: () => void = () => {};
 export const whenUnauthorized = (fn: () => void) => (onUnauthorized = fn);
 
-async function call<T>(method: "GET" | "POST", path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+async function browserRequest(method: "GET" | "POST", path: string, body?: unknown, signal?: AbortSignal) {
   const headers: Record<string, string> = {};
   const saved = token();
   if (saved) headers.Authorization = `Bearer ${saved}`;
   if (body !== undefined) headers["Content-Type"] = "application/json";
   const res = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal });
+  return { status: res.status, body: await res.json().catch(() => ({})) };
+}
+
+let session = 0;
+export const endSession = () => {
+  session++;
+  if (!native) clearToken();
+};
+
+async function call<T>(method: "GET" | "POST", path: string, body?: unknown, signal?: AbortSignal, origin?: string): Promise<T> {
+  const current = session;
+  const res = native
+    ? await device<{ status: number; body: unknown }>("request", { method, path, body, origin })
+    : await browserRequest(method, path, body, signal);
+  if (current !== session || signal?.aborted) throw new Unauthorized("This session ended.");
   if (res.status === 401 && path !== "/api/pair") {
-    clearToken();
+    endSession();
     onUnauthorized();
     throw new Unauthorized("This phone is no longer paired.");
   }
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(typeof data?.error === "string" ? data.error : `Request failed (${res.status}).`);
+  const data = res.body;
+  if (res.status < 200 || res.status >= 300) {
+    const reason = (data as { error?: unknown })?.error;
+    throw new Error(typeof reason === "string" ? reason : `Request failed (${res.status}).`);
+  }
   return data as T;
 }
 
 const id = encodeURIComponent;
 
 export const api = {
-  pair: (code: string, name: string) => call<{ token: string; deviceId: string; mac: string }>("POST", "/api/pair", { code, name }),
+  pair: async (code: string, name: string, origin?: string) => {
+    const paired = await call<{ token?: string; deviceId: string; mac: string }>("POST", "/api/pair", { code, name }, undefined, origin);
+    if (!native && paired.token) saveToken(paired.token);
+  },
+  today: () => call<Today>("GET", "/api/today"),
+  pushStatus: () => call<PushStatus>("GET", "/api/push"),
+  push: (registration: Registration | null) => call<PushStatus>("POST", "/api/push", { registration }),
   hello: () => call<{ mac: string; device: string; version: string }>("GET", "/api/hello"),
   unpair: () => call<object>("POST", "/api/unpair"),
   inbox: () => call<InboxItem[]>("GET", "/api/inbox"),
@@ -70,7 +104,8 @@ export const api = {
   discard: (draftId: string) => call<Draft>("POST", `/api/drafts/${id(draftId)}/discard`),
   familiars: () => call<{ familiars: Familiar[]; busy: string[] }>("GET", "/api/familiars"),
   messages: (agentId: string) => call<Message[]>("GET", `/api/familiars/${id(agentId)}/messages?limit=50`),
-  post: (agentId: string, text: string) => call<Message>("POST", `/api/familiars/${id(agentId)}/messages`, { text }),
+  post: (agentId: string, text: string, attachment?: Upload) => call<Message>("POST", `/api/familiars/${id(agentId)}/messages`, { text, attachment }),
+  stop: (agentId: string) => call<object>("POST", `/api/familiars/${id(agentId)}/stop`, {}),
   events: (after: number | null, signal?: AbortSignal) =>
     call<EventBatch>("GET", after === null ? "/api/events" : `/api/events?after=${after}&wait=25`, undefined, signal),
 };

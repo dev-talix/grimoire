@@ -102,6 +102,7 @@ export interface PairingCode {
 
 /** A phone paired with this Mac's phone companion. */
 export interface PairedPhone {
+  shareBrief: boolean;
   id: string;
   name: string;
   createdAt: number;
@@ -852,6 +853,7 @@ export const api = {
   openDraftLink: (id: string, url: string) => invoke<void>("open_draft_link", { id, url }),
   companionStatus: () => invoke<CompanionStatus>("companion_status"),
   companionStartPairing: () => invoke<PhonePairingCode>("companion_start_pairing"),
+  companionShareBrief: (phoneId: string, enabled: boolean) => invoke<void>("companion_share_brief", { phoneId, enabled }),
   companionRemove: (phoneId: string) => invoke<void>("companion_remove", { phoneId }),
   telegramStatus: () => invoke<TelegramStatus>("telegram_status"),
   telegramSetToken: (token: string) => invoke<TelegramStatus>("telegram_set_token", { token }),

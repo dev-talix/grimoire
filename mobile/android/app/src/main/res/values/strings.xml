@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Grimoire</string>
+    <string name="push_channel">Alerts from your familiars</string>
+    <string name="push_default_body">Something on your Mac needs you.</string>
+    <string name="listen_cancelled">Listening was cancelled.</string>
+    <string name="listen_background">Listening stopped because Grimoire went to the background.</string>
+    <string name="error_webview_old">Grimoire needs a newer Android System WebView. Update it from the Play Store, then open Grimoire again.</string>
+    <string name="error_webview_missing">Android System WebView isn\'t available. It may be updating. Try again in a minute.</string>
+    <string name="error_missing_page">This build of Grimoire is missing its phone page. Rebuild it with mobile/www in place.</string>
+    <string name="error_no_file_picker">No app on this phone can pick files.</string>
+    <string name="error_no_app_for_link">No app on this phone can open that link.</string>
+</resources>

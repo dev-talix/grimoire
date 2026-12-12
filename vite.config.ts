@@ -27,13 +27,15 @@ function phoneMock(): Plugin {
   };
 }
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
+  base: mode === "mobile" ? "./" : "/",
   plugins: [solid(), phoneMock()],
   clearScreen: false,
   server: { port: 1430, strictPort: true },
   build: {
+    outDir: mode === "mobile" ? "mobile/www" : "dist",
     target: "safari16",
     cssMinify: true,
-    rollupOptions: { input: { main: "index.html", phone: "phone.html" } },
+    rollupOptions: { input: mode === "mobile" ? "phone.html" : { main: "index.html", phone: "phone.html" } },
   },
-});
+}));

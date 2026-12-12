@@ -406,7 +406,7 @@ async fn send_message(app: AppHandle, state: State<'_, AppState>, agent_id: Stri
     if text.is_empty() && staged.is_empty() {
         return Err("The message is empty.".into());
     }
-    let message = state.runtime.send_with(&agent_id, text.to_string(), staged)?;
+    let message = state.runtime.send_with(&agent_id, text.to_string(), None, staged)?;
     serde_json::to_value(message).map_err(|e| e.to_string())
 }
 
@@ -1006,6 +1006,7 @@ pub fn run() {
             remote::check_host,
             companion::companion_status,
             companion::companion_start_pairing,
+            companion::companion_share_brief,
             companion::companion_remove,
             link::link_status,
             link::link_start_pairing,
