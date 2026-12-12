@@ -949,10 +949,11 @@ mod tests {
         let (db, _) = setup();
         let names = |agent: &str| definitions_for(&db, agent).as_array().unwrap().iter().map(|d| d["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
         let base = definitions().as_array().unwrap().len();
-        assert!(crate::mailbox::set_for_agent(&db, "r1", &["gmail".into()]).is_err());
+        let grant = serde_json::from_value(json!({"gmail": {"account": "me@example.com"}})).unwrap();
+        assert!(crate::mailbox::set_for_agent(&db, "r1", &grant).is_err());
         assert_eq!(names("r1").len(), base, "Gmail isn't connected yet");
         db.set_setting("mailbox:gmail", r#"{"account":"me@example.com"}"#).unwrap();
-        crate::mailbox::set_for_agent(&db, "r1", &["gmail".into()]).unwrap();
+        crate::mailbox::set_for_agent(&db, "r1", &grant).unwrap();
         assert!(names("r1").contains(&"gmail_unread".into()));
         assert!(names("r1~chat-9").contains(&"gmail_unread".into()), "a side conversation sees its familiar's tools");
         let away = crate::side::create_remote(&db, "mac-b", "ada", "Ada", "r1", "Hi").unwrap();

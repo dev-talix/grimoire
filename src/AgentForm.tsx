@@ -271,7 +271,7 @@ export default function AgentForm(props: {
         await (editing ? apps : apps.catch(() => undefined));
       }
       if (connectorsHere() && mailSources().length > 0) {
-        const sources = mailbox.setAgentTools(saved.id, mailSources().filter((m) => m.on).map((m) => m.source));
+        const sources = mailbox.setAgentTools(saved.id, mailSources());
         await (editing ? sources : sources.catch(() => undefined));
       }
       // Skill folders live on this Mac too. A familiar can save a skill while this form is open, so
@@ -543,12 +543,12 @@ export default function AgentForm(props: {
                       <div class="list-row">
                         <div class="list-main">
                           <span class="list-title">{source.name}</span>
-                          <span class="list-sub">{familiarSourceLine(source)}</span>
+                          <span class="list-sub" style={{ "white-space": "normal", "overflow-wrap": "anywhere" }}>{familiarSourceLine(source)}</span>
                         </div>
                         <Toggle
                           label={`Read ${source.name}`}
                           checked={source.on}
-                          disabled={!source.connected && !source.on}
+                          disabled={!source.account && !source.on}
                           onChange={(on) => setMailSources((list) => list.map((m) => (m.source === source.source ? { ...m, on } : m)))}
                         />
                       </div>

@@ -8,6 +8,7 @@ export interface MailboxAccount {
   account: string;
   /** The Slack workspace's name. */
   team?: string;
+  userId?: string;
 }
 
 export interface MailboxStatus {
@@ -27,7 +28,7 @@ export interface FamiliarSource {
   source: MailboxSource;
   name: string;
   description: string;
-  connected: boolean;
+  account: MailboxAccount | null;
   on: boolean;
 }
 
@@ -39,12 +40,13 @@ export const mailbox = {
   preview: (source: MailboxSource) => invoke<MailboxItem[]>("mailbox_preview", { source }),
   /** Every source for a familiar, or for a new one (all off) when `agentId` is null. */
   agentTools: (agentId: string | null) => invoke<FamiliarSource[]>("agent_mailbox_tools", { agentId }),
-  setAgentTools: (agentId: string, sources: MailboxSource[]) => invoke<void>("set_agent_mailbox_tools", { agentId, sources }),
+  setAgentTools: (agentId: string, rows: FamiliarSource[]) =>
+    invoke<void>("set_agent_mailbox_tools", { agentId, sources: Object.fromEntries(rows.filter((m) => m.on).map((m) => [m.source, m.account])) }),
 };
 
 /** What a familiar's settings say under a source. */
 export function familiarSourceLine(source: FamiliarSource): string {
-  return source.connected ? source.description : "Connect it in Settings, under Channels, first";
+  return source.account ? `${accountLine(source.account)} · ${source.description}` : "Connect it in Settings, under Channels, first";
 }
 
 /** "me@example.com", or "grace in Acme" for Slack. */
