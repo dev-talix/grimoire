@@ -122,6 +122,7 @@ struct AgentState {
     queue: VecDeque<Job>,
     /// Set by a stop. A turn still checking its Mac sees it before it starts the CLI.
     stop_requested: bool,
+    tool_signature: Option<String>,
 }
 
 pub struct Runtime {
@@ -415,6 +416,7 @@ impl Runtime {
     }
 
     fn finish_turn(self: &Arc<Self>, agent_id: &str) {
+        crate::computer::turn_ended(&self.app, agent_id);
         let next = {
             let Ok(mut agents) = self.agents.lock() else { return };
             let Some(state) = agents.get_mut(agent_id) else { return };
@@ -611,6 +613,18 @@ impl Runtime {
             Ok(input) => input,
             Err(e) => return writer.fail(&e),
         };
+        // The CLIs cache their tool lists. Reload the affected familiar between turns,
+        // preserving its chat when a project, chief or computer permission changes.
+        if agent.host.is_none() && !agent.provider.text_only() {
+            let signature = crate::tools::session_signature(&self.db, agent_id);
+            let changed = self.agents.lock().ok()
+                .and_then(|mut agents| agents.get_mut(agent_id)?.tool_signature.replace(signature.clone()))
+                .is_some_and(|old| old != signature);
+            if changed {
+                self.claude.forget(agent_id);
+                self.codex.reload_thread(agent_id).await;
+            }
+        }
         let (notes, held) = turn_notes(&self.db, &agent);
         if !notes.is_empty() {
             input.text = format!("{}\n\n{}", notes.join("\n\n"), input.text);

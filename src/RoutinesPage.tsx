@@ -1,4 +1,5 @@
 import { createMemo, createSignal, For, onCleanup, onSettled, Show } from "solid-js";
+import { Reminders, type createReminders } from "./Reminders";
 import BotAvatar from "./BotAvatar";
 import { AgentSelect, EmptyState, Page, Segmented, Sheet, Toggle } from "./ui";
 import { RitualArt, RITUAL_TEMPLATES, type RitualTemplate } from "./EmptyArt";
@@ -49,7 +50,7 @@ function runsText(schedule: Schedule): string {
 
 const isEvent = (schedule: Schedule) => schedule.kind !== "interval" && schedule.kind !== "daily";
 
-export default function RoutinesPage(props: { agents: Agent[]; onOpenAgent: (id: string) => void }) {
+export default function RoutinesPage(props: { reminders: ReturnType<typeof createReminders>; agents: Agent[]; onOpenAgent: (id: string) => void }) {
   const [routines, setRoutines] = createSignal<Routine[]>([]);
   const [spells, setSpells] = createSignal<Workflow[]>([]);
   const [loaded, setLoaded] = createSignal(false);
@@ -134,6 +135,7 @@ export default function RoutinesPage(props: { agents: Agent[]; onOpenAgent: (id:
   return (
     <Page title="Rituals" actions={newButton(true)}>
       <div class="routines">
+        <Reminders reminders={props.reminders} agents={props.agents} />
         <RitualPauseNotice />
         <Show when={error()}>
           <p class="error-box" role="alert">
@@ -141,7 +143,7 @@ export default function RoutinesPage(props: { agents: Agent[]; onOpenAgent: (id:
           </p>
         </Show>
 
-        <Show when={loaded() && groups().length === 0 && spellGroups().length === 0}>
+        <Show when={loaded() && !props.reminders.rows().length && groups().length === 0 && spellGroups().length === 0}>
           <EmptyState
             art={<RitualArt agents={props.agents} />}
             title="No rituals yet"

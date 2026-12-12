@@ -11,7 +11,7 @@
   <key>NSSpeechRecognitionUsageDescription</key>
   <string>Grimoire turns your dictation into text for messages to your agents.</string>
   <key>NSAppleEventsUsageDescription</key>
-  <string>Grimoire reads the newest message in Mail's inbox for rituals that run on new email, and searches and reads Mail for familiars you've given Mail.</string>
+  <string>Grimoire uses Mail for email rituals and permitted searches. With your approval, computer control uses System Events to read app windows and controls.</string>
   <key>NSCalendarsFullAccessUsageDescription</key>
   <string>Grimoire reads your events, and adds one when you allow it, for familiars you've given Calendar.</string>
   <key>NSCalendarsUsageDescription</key>

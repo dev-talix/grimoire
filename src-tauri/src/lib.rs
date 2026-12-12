@@ -1,4 +1,9 @@
 mod approvals;
+mod automation;
+mod chief;
+mod collections;
+mod computer;
+mod projects;
 mod chats;
 mod checkins;
 mod connectors;
@@ -818,6 +823,11 @@ pub fn run() {
             attachments::clear_staging(&attachments::root(&dir));
             // A setup error ends the app with a panic nobody sees, so say what's wrong first.
             let db = Arc::new(Db::open(&dir.join("grimoire.db")).inspect_err(|e| startup_alert(&e.to_string()))?);
+            automation::init(&db).inspect_err(|e| startup_alert(e))?;
+            computer::init(&db).inspect_err(|e| startup_alert(e))?;
+            projects::init(&db).inspect_err(|e| startup_alert(e))?;
+            collections::init(&db).inspect_err(|e| startup_alert(e))?;
+            chief::init(&db).inspect_err(|e| startup_alert(e))?;
             ledger::init(db.clone());
             // Helpers' CLI sessions ended with the last launch; the chat's helpers list shows them as interrupted.
             let _ = helpers::interrupt_leftovers(&db);
@@ -950,6 +960,31 @@ pub fn run() {
             daily::prepare_day,
             daily::delete_brief,
             daily::open_daily_app,
+            chief::chief_overview,
+            chief::chief_save_settings,
+            chief::chief_start,
+            chief::chief_cancel,
+            collections::collections_overview,
+            collections::collections_install,
+            collections::collections_dismiss,
+            collections::collections_share_draft,
+            collections::collections_share_save,
+            collections::collections_import_file,
+            computer::computer_status,
+            computer::computer_set_enabled,
+            computer::computer_stop,
+            computer::computer_control,
+            computer::computer_frame,
+            computer::computer_open_settings,
+            projects::project_list,
+            projects::project_create,
+            projects::project_update,
+            projects::project_delete,
+            projects::project_remove_file,
+            projects::project_accept_transfer,
+            projects::project_decline_transfer,
+            automation::list_reminders,
+            automation::dismiss_reminder,
             list_routines,
             save_routine,
             delete_routine,

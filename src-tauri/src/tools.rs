@@ -46,6 +46,43 @@ pub const TOKEN_ENV: &str = "GRIMOIRE_TOOLS_TOKEN";
 /// act as a familiar it has no token for. New tokens each time the app starts.
 static TOKENS: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
 
+pub(crate) fn session_signature(db: &Db, agent_id: &str) -> String {
+    let role = match crate::chief::load(db).ok().flatten() {
+        Some(config) if config.agent_id == agent_id => config.grant_id,
+        Some(_) => "route".into(),
+        None => String::new(),
+    };
+    let computer = crate::computer::enabled(db, agent_id).unwrap_or(false);
+    let projects = crate::projects::is_member(db, agent_id);
+    format!("{computer}|{projects}|{role}")
+}
+
+fn main_chat(db: &Db, agent_id: &str) -> bool {
+    !agent_id.contains('~') && db.get_agent(agent_id).ok().flatten().is_some_and(|a| a.host.is_none() && !a.provider.text_only())
+}
+
+fn session_definitions(db: &Db, agent_id: &str) -> Value {
+    let mut list = definitions_for(db, agent_id);
+    if let Some(items) = list.as_array_mut() {
+        if main_chat(db, agent_id) {
+            items.extend(crate::automation::definitions());
+            items.extend(crate::computer::definitions(db, agent_id));
+            items.extend(crate::projects::definitions(db, agent_id));
+            items.extend(crate::collections::definitions(db, agent_id));
+            items.extend(crate::chief::definitions(db, agent_id));
+        }
+    }
+    list
+}
+
+pub fn main_tool_names() -> impl Iterator<Item = &'static str> {
+    crate::automation::TOOL_NAMES.into_iter()
+        .chain(crate::computer::TOOL_NAMES)
+        .chain(crate::projects::TOOL_NAMES)
+        .chain(crate::collections::TOOL_NAMES)
+        .chain(crate::chief::TOOL_NAMES)
+}
+
 pub fn definitions() -> Value {
     let colors = json!({
         "type": "object",
@@ -699,7 +736,7 @@ async fn handle_connection(stream: UnixStream, ctx: Arc<Context>) {
             }
             Ok(Request { agent, list: true, .. }) => {
                 let db = ctx.db.clone();
-                let tools = tokio::task::spawn_blocking(move || definitions_for(&db, &agent)).await.unwrap_or_else(|_| definitions());
+                let tools = tokio::task::spawn_blocking(move || session_definitions(&db, &agent)).await.unwrap_or_else(|_| definitions());
                 json!({ "ok": true, "tools": tools })
             }
             Ok(request) => {
@@ -708,9 +745,25 @@ async fn handle_connection(stream: UnixStream, ctx: Arc<Context>) {
                 let caller = caller.to_string();
                 let checked = crate::helpers::check_lane(&ctx.db, lane, &request.tool)
                     .and_then(|()| crate::rooms::check_lane(lane, &request.tool))
-                    .and_then(|()| crate::checkins::check_lane(lane, &request.tool));
+                    .and_then(|()| crate::checkins::check_lane(lane, &request.tool))
+                    .and_then(|()| crate::chief::check_delegation(&ctx.db, &request.agent, &request.tool, &request.arguments));
                 let result = if let Err(e) = checked {
                     Err(e)
+                } else if main_tool_names().any(|name| name == request.tool) {
+                    if !main_chat(&ctx.db, &request.agent) {
+                        Err("Only a familiar in its main chat on this Mac can use this tool.".into())
+                    } else {
+                        let tool = request.tool.as_str();
+                        let args = request.arguments;
+                        let result = match tool {
+                            t if crate::computer::TOOL_NAMES.contains(&t) => crate::computer::call(&ctx, &caller, tool, args).await,
+                            t if crate::projects::TOOL_NAMES.contains(&t) => crate::projects::call(&ctx, &caller, tool, args).await,
+                            t if crate::collections::TOOL_NAMES.contains(&t) => crate::collections::call(&ctx, &caller, tool, args).await,
+                            t if crate::chief::TOOL_NAMES.contains(&t) => crate::chief::call(&ctx, &caller, tool, args).await,
+                            _ => crate::automation::call(&ctx, &caller, tool, args).await,
+                        };
+                        result.map(|text| Outcome { text, changed: None })
+                    }
                 } else if crate::helpers::TOOL_NAMES.contains(&request.tool.as_str()) {
                     crate::helpers::call_tool(&ctx, &caller, lane, &request.tool, request.arguments)
                 } else if request.tool == "ask_familiar" {
@@ -789,6 +842,40 @@ mod tests {
         db.insert_agent(&agent("r1", "Researcher")).unwrap();
         db.insert_agent(&agent("w1", "Writer")).unwrap();
         (db, std::env::temp_dir().join(format!("grimoire-tools-{}", uuid::Uuid::new_v4())))
+    }
+
+    #[test]
+    fn permission_changes_refresh_only_the_affected_tool_lists() {
+        let (db, _) = setup();
+        crate::chief::init(&db).unwrap();
+        crate::projects::init(&db).unwrap();
+        crate::computer::init(&db).unwrap();
+        let original = session_signature(&db, "w1");
+        crate::computer::set_enabled(&db, "r1", true).unwrap();
+        assert_ne!(session_signature(&db, "r1"), original);
+        assert_eq!(session_signature(&db, "w1"), original);
+        crate::projects::create(&db, "Report", &["w1".into(), "r1".into()]).unwrap();
+        let member = session_signature(&db, "w1");
+        assert_ne!(member, original);
+        crate::chief::save(&db, crate::chief::ConfigInput {
+            agent_id: Some("w1".into()), autonomy: crate::chief::Autonomy::Plan, workers: vec![], max_handoffs: 1,
+        }).unwrap();
+        assert_ne!(session_signature(&db, "w1"), member);
+    }
+
+    #[test]
+    fn main_chat_tools_are_not_offered_to_other_lanes() {
+        let (db, _) = setup();
+        let names = |key| session_definitions(&db, key).as_array().unwrap().iter()
+            .map(|d| d["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        let local = names("r1");
+        assert!(local.iter().any(|n| n == "schedule_ritual"));
+        for key in ["r1~side", "missing"] {
+            let restricted = names(key);
+            assert!(main_tool_names().all(|tool| !restricted.iter().any(|n| n == tool)));
+        }
+        let all = main_tool_names().collect::<Vec<_>>();
+        assert_eq!(all.len(), all.iter().collect::<std::collections::HashSet<_>>().len());
     }
 
     #[test]

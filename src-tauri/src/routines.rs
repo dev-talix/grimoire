@@ -97,6 +97,10 @@ pub struct RoutineInput {
 
 /// Creates or updates a ritual after checking it.
 pub fn save(db: &Db, input: RoutineInput) -> Result<Routine, String> {
+    save_checked(db, input, None)
+}
+
+pub fn save_checked(db: &Db, input: RoutineInput, expected: Option<&Routine>) -> Result<Routine, String> {
     let name = input.name.trim().to_string();
     if name.is_empty() || name.chars().count() > 60 {
         return Err("Give the ritual a name of 1 to 60 characters.".into());
@@ -127,7 +131,7 @@ pub fn save(db: &Db, input: RoutineInput) -> Result<Routine, String> {
     };
     let schedule = prepare(input.schedule, existing.as_ref())?;
     let now = now_ms();
-    let routine = Routine {
+    let mut routine = Routine {
         id: existing.as_ref().map(|r| r.id.clone()).unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
         agent_id,
         workflow_id,
@@ -141,6 +145,16 @@ pub fn save(db: &Db, input: RoutineInput) -> Result<Routine, String> {
     };
     // Saving never runs an event ritual: its watcher looks again and only runs it for what's new after that.
     crate::triggers::while_editing(|| {
+        if let Some(old) = expected {
+            let current = db.list_routines()?.into_iter().find(|r| r.id == old.id);
+            let changed = "That ritual changed while waiting for approval. Check the schedule again.";
+            let current = current.ok_or(changed)?;
+            // A timer firing isn't an edit. Preserve its latest run time.
+            if current != (Routine { last_run_at: current.last_run_at, next_run_at: current.next_run_at, ..old.clone() }) {
+                return Err(changed.into());
+            }
+            routine.last_run_at = current.last_run_at;
+        }
         db.save_routine(&routine)?;
         crate::triggers::reset(db, &routine.id)
     })?;
@@ -202,6 +216,21 @@ pub struct Scheduler {
     pub(crate) webhook_error: Mutex<Option<String>>,
 }
 
+// A chat approval or editor save can change the ritual while the scheduler is walking its list.
+fn advance_if_current(db: &Db, routine: &mut Routine, now: i64) -> Result<bool, String> {
+    crate::triggers::while_editing(|| {
+        if db.list_routines()?.iter().find(|r| r.id == routine.id) != Some(routine) {
+            return Ok(false);
+        }
+        if routine.next_run_at.is_some() {
+            routine.last_run_at = Some(now);
+        }
+        routine.next_run_at = next_run_ms(&routine.schedule, now);
+        db.save_routine(routine)?;
+        Ok(true)
+    })
+}
+
 impl Scheduler {
     pub fn start(db: Arc<Db>, runtime: &Arc<Runtime>, spells: &Arc<WorkflowRunner>, app: AppHandle) -> Arc<Self> {
         let (runtime, spells) = (Arc::downgrade(runtime), Arc::downgrade(spells));
@@ -259,9 +288,10 @@ impl Scheduler {
 
     pub fn run_now(&self, routine: &Routine) -> Result<(), String> {
         fire(routine, &self.caster()?)?;
-        let mut updated = routine.clone();
-        updated.last_run_at = Some(now_ms());
-        self.db.save_routine(&updated)?;
+        crate::triggers::while_editing(|| {
+            self.db.with(|c| c.execute("UPDATE routines SET last_run_at=?1 WHERE id=?2", rusqlite::params![now_ms(), routine.id]))
+        })?;
+        self.changed();
         let _ = self.app.emit("routines_changed", RoutinesChanged);
         Ok(())
     }
@@ -280,30 +310,29 @@ impl Scheduler {
 
     fn fire_due(&self) -> Result<Option<i64>, String> {
         let now = now_ms();
-        let mut soonest: Option<i64> = None;
+        let (alerts, mut soonest) = crate::automation::due(&self.db, now).unwrap_or_else(|e| {
+            eprintln!("Could not check reminders: {e}");
+            (Vec::new(), Some(now + 60_000))
+        });
+        if !alerts.is_empty() {
+            for (agent, message) in alerts {
+                crate::notify::reminder(&self.app, &agent, &message);
+            }
+            let _ = self.app.emit("reminders_changed", ());
+        }
         let mut fired = false;
         for mut routine in self.db.list_routines()? {
             if !routine.enabled || routine.schedule.is_event() {
                 continue;
             }
-            let due = match routine.next_run_at {
-                Some(due) => due,
-                None => {
-                    routine.next_run_at = next_run_ms(&routine.schedule, now);
-                    self.db.save_routine(&routine)?;
-                    fired = true;
-                    match routine.next_run_at {
-                        Some(due) => due,
-                        None => continue,
-                    }
+            if routine.next_run_at.is_none_or(|at| at <= now) {
+                let scheduled = routine.next_run_at;
+                if !advance_if_current(&self.db, &mut routine, now)? {
+                    continue;
                 }
-            };
-            if due <= now {
-                // Budgets and the plan limit guard can skip the run, and so can a spell still being cast.
-                self.dispatch(&routine);
-                routine.last_run_at = Some(now);
-                routine.next_run_at = next_run_ms(&routine.schedule, now);
-                self.db.save_routine(&routine)?;
+                if scheduled.is_some() {
+                    self.dispatch(&routine);
+                }
                 fired = true;
             }
             if let Some(next) = routine.next_run_at {
@@ -407,6 +436,32 @@ mod tests {
         let step = WorkflowStep { agent_id: "a".into(), prompt: "Research {{input}}".into(), ..Default::default() };
         db.save_workflow(&Workflow { id: "w".into(), name: "Brief".into(), steps: vec![step], created_at: 0, created_by: None }).unwrap();
         db
+    }
+
+    #[test]
+    fn a_timer_cannot_overwrite_a_pause_approved_in_chat() {
+        let db = db_with_spell();
+        let mut old = save(&db, input(Some("a"), None, "Read this")).unwrap();
+        let mut pause = input(Some("a"), None, "Read this");
+        pause.id = Some(old.id.clone());
+        pause.enabled = false;
+        save_checked(&db, pause, Some(&old)).unwrap();
+        assert!(!advance_if_current(&db, &mut old, now_ms()).unwrap());
+        assert!(!db.list_routines().unwrap()[0].enabled);
+    }
+
+    #[test]
+    fn firing_during_approval_preserves_the_last_run() {
+        let db = db_with_spell();
+        let old = save(&db, input(Some("a"), None, "Read this")).unwrap();
+        let mut pause = input(Some("a"), None, "Read this");
+        pause.id = Some(old.id.clone());
+        pause.enabled = false;
+        let mut fired = old.clone();
+        assert!(advance_if_current(&db, &mut fired, 123456).unwrap());
+        let saved = save_checked(&db, pause, Some(&old)).unwrap();
+        assert_eq!(saved.last_run_at, Some(123456));
+        assert!(!saved.enabled);
     }
 
     #[test]

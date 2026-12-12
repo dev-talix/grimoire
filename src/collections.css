@@ -1,0 +1,55 @@
+/* Collections: familiar templates, proposals, and shared familiar files. */
+
+.collections-filters,
+.collections-share {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.collections-filters .template-search {
+  flex: 1;
+}
+
+.collections-filters select {
+  padding: 7px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+}
+
+.collections-list {
+  max-height: none;
+}
+
+.collections-done {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  margin-bottom: 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+}
+
+.collections-done p {
+  margin: 0;
+}
+
+.collections-examples,
+.collections-notes {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.collections-example {
+  width: 100%;
+  font-weight: 400;
+}
