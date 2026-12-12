@@ -64,6 +64,7 @@ pub enum Target {
     Agent(String),
     Channels,
     Approval { agent_id: String, id: String },
+    Review { agent_id: String, id: String },
 }
 
 impl Target {
@@ -72,6 +73,7 @@ impl Target {
         match self {
             Target::Channels => format!("settings|channels|{}", uuid::Uuid::new_v4()),
             Target::Agent(agent_id) => format!("agent|{agent_id}|{}", uuid::Uuid::new_v4()),
+            Target::Review { agent_id, id } => format!("review|{agent_id}|{id}"),
             Target::Approval { agent_id, id } => format!("approval|{agent_id}|{id}"),
         }
     }
@@ -82,6 +84,7 @@ impl Target {
         match kind {
             "settings" if agent_id == "channels" => Some(Target::Channels),
             "agent" => Some(Target::Agent(agent_id)),
+            "review" => Some(Target::Review { agent_id, id: rest }),
             "approval" => Some(Target::Approval { agent_id, id: rest }),
             _ => None,
         }
@@ -91,6 +94,7 @@ impl Target {
         match self {
             Target::Channels => "settings:channels",
             Target::Agent(agent_id) | Target::Approval { agent_id, .. } => agent_id,
+            Target::Review { agent_id, .. } => agent_id,
         }
     }
 }
@@ -231,18 +235,28 @@ pub fn turn_ended(app: &AppHandle, agent_id: &str, source: Option<&str>, outcome
     });
 }
 
+fn approval_target(request: &Request) -> Target {
+    let (agent_id, id) = (request.agent_id.clone(), request.id.clone());
+    // These decisions need the full scope and prompt, which don't fit in a notification.
+    if matches!(request.kind, "computer" | "schedule") {
+        Target::Review { agent_id, id }
+    } else {
+        Target::Approval { agent_id, id }
+    }
+}
+
 pub fn approval_requested(app: &AppHandle, request: &Request) {
     crate::telegram::approval_requested(request);
     crate::companion::push::notify(crate::companion::push::Tab::Inbox);
     send(app, Kind::Approval, |n| {
         let (title, body) = approval_text(&n.agent_name(&request.agent_id), request);
-        Some(Note { title, body, target: Target::Approval { agent_id: request.agent_id.clone(), id: request.id.clone() } })
+        Some(Note { title, body, target: approval_target(request) })
     });
 }
 
 /// Takes down an approval's notification once it's answered or timed out.
 pub fn approval_closed(request: &Request) {
-    mac::withdraw(&Target::Approval { agent_id: request.agent_id.clone(), id: request.id.clone() }.identifier());
+    mac::withdraw(&approval_target(request).identifier());
 }
 
 /// A familiar drafted a message for the person to send. `what` reads like "email draft to a@example.com".
@@ -268,6 +282,14 @@ pub fn ritual_fired(app: &AppHandle, ritual: &str, agent_id: &str) {
         let (title, body) = ritual_text(ritual, &n.agent_name(agent_id));
         Some(Note { title, body, target: Target::Agent(agent_id.into()) })
     });
+}
+
+pub fn reminder(app: &AppHandle, agent_id: &str, message: &str) {
+    send(app, Kind::Run, |n| Some(Note {
+        title: format!("Reminder from {}", n.agent_name(agent_id)),
+        body: clip(message),
+        target: Target::Agent(agent_id.into()),
+    }));
 }
 
 pub fn spell_ended(app: &AppHandle, spell: &str, state: &str, step: usize, total: usize, agent_id: &str, detail: Option<&str>) {
@@ -558,6 +580,7 @@ mod tests {
 
     #[test]
     fn clicks_open_the_familiar_and_buttons_answer() {
+        assert_eq!(response_for("review|a3|call", ALLOW), Response::Open("a3".into()));
         let approval = Target::Approval { agent_id: "a3".into(), id: "call|7".into() }.identifier();
         assert_eq!(Target::parse(&approval), Some(Target::Approval { agent_id: "a3".into(), id: "call|7".into() }));
         assert_eq!(response_for(&approval, ALLOW), Response::Answer("call|7".into(), Decision::Once));

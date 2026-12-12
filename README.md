@@ -380,6 +380,16 @@ messages show their attachments, and clicking one opens it in its default app. A
 its attachments until it runs. Deleting a familiar deletes its stored attachments, but not the
 copies in its workspace.
 
+## Familiar tools
+
+Claude and Codex familiars on this Mac can use these tools in their main chats. Changes to the tools a familiar can use take effect on its next turn.
+
+- Ask for a [reminder or recurring ritual](docs/chat-scheduling.md) in chat. Review the prompt and time before saving. Manage both under **Rituals**.
+- In **Tools > Projects**, [choose which familiars can share files](docs/projects.md). Recipients can accept or decline individual transfers.
+- In **Tools > Chief of staff**, [assign a goal](docs/chief.md), choose workers and limit how many tasks the chief can hand off.
+- In **Tools > Marketplace**, [review a proposal from chat or start from a template](docs/collections.md). You can also share a familiar as a file.
+- In **Tools > Computer**, choose which familiars can request [control of your Mac](docs/computer.md). Approval lasts at most one turn. You can take over or stop control at any time.
+
 ## Chats and the palette
 
 Each familiar keeps a list of chats. The chat header shows the current chat's title, which comes from

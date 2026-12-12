@@ -1,0 +1,112 @@
+/* Computer control: the session card with its live view and log, and the permission and familiar lists. */
+.computer-intro {
+  margin-top: 0;
+  margin-bottom: 12px;
+}
+
+.computer-session {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 16px;
+  padding: 12px 14px;
+  border: 1px solid var(--agent);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.computer-session.yours {
+  border-color: var(--line);
+}
+
+.computer-session-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.computer-session-head .list-sub {
+  white-space: normal;
+}
+
+.computer-actions {
+  display: flex;
+  flex-shrink: 0;
+  gap: 6px;
+}
+
+.computer-view {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  overflow: hidden;
+  background: var(--raised);
+}
+
+.computer-view img {
+  display: block;
+  width: 100%;
+  height: auto;
+  user-select: none;
+}
+
+.computer-placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  aspect-ratio: 16 / 10;
+  padding: 0 16px;
+  font-size: 12.5px;
+  color: var(--faint);
+  text-align: center;
+}
+
+.computer-empty {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--faint);
+}
+
+.computer-log {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  max-height: 180px;
+  overflow-y: auto;
+  list-style: none;
+  font-size: 12.5px;
+  user-select: text;
+}
+
+.computer-log li {
+  display: flex;
+  gap: 10px;
+  min-width: 0;
+}
+
+.computer-log time {
+  flex-shrink: 0;
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.computer-log span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.computer-log li.failed span {
+  color: var(--danger, var(--muted));
+}
+
+.computer-allowed {
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.computer-none {
+  font-size: 13px;
+  color: var(--muted);
+}

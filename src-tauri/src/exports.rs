@@ -400,6 +400,15 @@ pub struct Plan {
     skills: Vec<NewSkill>,
 }
 
+impl Plan {
+    pub(crate) fn single_familiar(&self) -> Option<&Agent> {
+        match self.familiars.as_slice() {
+            [one] => Some(&one.agent),
+            _ => None,
+        }
+    }
+}
+
 /// `name`, or "name (2)", "name (3)" and so on when `taken` already has it, ignoring case. The pick
 /// joins `taken`.
 fn unique(name: &str, taken: &mut Vec<String>, max: usize) -> String {

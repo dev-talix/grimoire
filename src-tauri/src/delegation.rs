@@ -507,9 +507,24 @@ fn reach<'a>(ctx: &'a crate::tools::Context, link: &'a Link, familiars: &'a AppF
 /// Runs `ask_familiar` for real: through the approval prompt and a side conversation, here or on the
 /// familiar's home Mac.
 pub async fn run(ctx: &crate::tools::Context, caller: &str, lane: Option<&str>, arguments: Value) -> Result<String, String> {
-    let approve = |request| ctx.approvals.ask(&ctx.app, request);
+    run_checked(ctx, caller, lane, arguments, None, |_| Ok(())).await
+}
+
+/// Recheck any narrower grant after a potentially long approval wait.
+pub(crate) async fn run_checked(
+    ctx: &crate::tools::Context, caller: &str, lane: Option<&str>, arguments: Value,
+    chief_brief: Option<&str>,
+    before_start: impl FnOnce(&str) -> Result<(), String>,
+) -> Result<String, String> {
+    let approve = |mut request: approvals::Request| {
+        if let Some(brief) = chief_brief {
+            request.detail = brief.to_owned();
+        }
+        ctx.approvals.ask(&ctx.app, request)
+    };
     let converse = |out: Outgoing| async move {
         let home = crate::chats::current(&ctx.db, &out.asker.id)?;
+        before_start(&out.target.id)?;
         let (chat, handoff) = open(ctx, lane, &out, "Asked", "ask")?;
         // The exchange runs as its own task, so a reply that outlasts the wait still finishes and is
         // saved. When nobody is waiting for it any more, it comes back like a message_familiar reply.
@@ -526,6 +541,7 @@ pub async fn run(ctx: &crate::tools::Context, caller: &str, lane: Option<&str>, 
     };
     let result = match prepare_here_or_away(ctx, caller, arguments) {
         Ok((Prepared::Here(out), _)) => ask_here(&ctx.db, &CHAINS, *out, TIMEOUT, approve, converse).await,
+        Ok((Prepared::Away(_), _)) if chief_brief.is_some() => Err("The chief can only use workers saved on this Mac.".into()),
         Ok((Prepared::Away(out), Some(link))) => {
             let familiars = AppFamiliars { app: ctx.app.clone(), db: ctx.db.clone(), runtime: ctx.runtime.clone(), approvals: ctx.approvals.clone() };
             let home = crate::chats::current(&ctx.db, &out.asker.id)?;

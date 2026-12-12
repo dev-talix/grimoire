@@ -1,0 +1,135 @@
+.projects {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.projects .section-title {
+  margin: 8px 0 0;
+}
+
+.project {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+.project-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.project-head h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.project-head .spacer {
+  flex: 1;
+}
+
+.project-members {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+}
+
+.project-member {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px 2px 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.project-incoming .list-sub {
+  white-space: normal;
+}
+
+.project-note {
+  margin-top: 4px;
+  font-size: 12.5px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
+}
+
+.project-conflict {
+  margin-top: 4px;
+  font-size: 12.5px;
+  color: var(--danger);
+}
+
+.project-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.project-form .form-actions .spacer {
+  flex: 1;
+}
+
+.project-picks {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: 6px;
+}
+
+.project-pick {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  font-size: 13px;
+}
+
+.project-pick.on {
+  border-color: color-mix(in srgb, var(--accent) 60%, var(--line));
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+
+.project-pick input {
+  accent-color: var(--accent);
+}
+
+.project-history summary {
+  cursor: pointer;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.project-history ul {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.project-status {
+  font-weight: 600;
+}
+
+.project-status.accepted {
+  color: var(--accent);
+}
+
+.project-status.declined,
+.project-status.expired {
+  color: var(--faint);
+}

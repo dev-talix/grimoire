@@ -1,5 +1,6 @@
 import { createEffect, createMemo, createSignal, createStore, For, Match, onSettled, Show, Switch } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import FamiliarTools, { ComputerStop } from "./FamiliarTools";
 import AgentForm from "./AgentForm";
 import Approvals from "./Approvals";
 import BotAvatar from "./BotAvatar";
@@ -12,6 +13,7 @@ import Onboarding from "./Onboarding";
 import HandoffsPage from "./Handoffs";
 import InboxPage, { createInbox, InboxLink } from "./Inbox";
 import { MemorySheet } from "./MemoryEditor";
+import { createReminders } from "./Reminders";
 import RoomsPage from "./Rooms";
 import RoutinesPage from "./RoutinesPage";
 import { SettingsDialog } from "./SettingsPage";
@@ -21,13 +23,13 @@ import { inkFor } from "./avatar";
 import { groupByHome, homeOffline, isRemote, reloadsOpenChat } from "./linked";
 import { runningModelName } from "./models";
 import { createMoods } from "./moods";
-import { ClockIcon, GearIcon, HomeIcon, PlusIcon, RoomIcon, TalkIcon } from "./icons";
+import { ClockIcon, GearIcon, HomeIcon, PlusIcon, RoomIcon, TalkIcon, WrenchIcon } from "./icons";
 import { SidePanel } from "./ui";
 import { shownIcon } from "./themeStore";
 import { restartToUpdate, startUpdateChecks, updateCheck, updateInstalled } from "./updateStore";
 import type { SettingsSection } from "./SettingsPage";
 
-type View = "home" | "inbox" | "handoffs" | "rooms" | "routines" | "workflows" | "new" | "welcome" | { agent: string };
+type View = "tools" | "home" | "inbox" | "handoffs" | "rooms" | "routines" | "workflows" | "new" | "welcome" | { agent: string };
 
 function NavItem(props: { label: string; icon: JSX.Element; active: boolean; onClick: () => void; shortcut?: string }) {
   return (
@@ -45,6 +47,7 @@ function NavItem(props: { label: string; icon: JSX.Element; active: boolean; onC
 
 export default function App() {
   const inbox = createInbox();
+  const reminders = createReminders();
   const [agents, setAgents] = createSignal<Agent[]>([]);
   const [busy, setBusy] = createStore<Record<string, boolean>>({});
   const [unread, setUnread] = createStore<Record<string, boolean>>({});
@@ -289,8 +292,10 @@ export default function App() {
           <NavItem label="Home" icon={<HomeIcon />} active={is("home")} onClick={() => setView("home")} />
           <InboxLink count={inbox.count()} active={is("inbox")} onClick={() => setView("inbox")} />
           <NavItem label="Handoffs" icon={<TalkIcon />} active={is("handoffs")} onClick={() => setView("handoffs")} />
+          <ComputerStop />
+          <NavItem label="Tools" icon={<WrenchIcon />} active={is("tools")} onClick={() => setView("tools")} />
           <NavItem label="Rooms" icon={<RoomIcon />} active={is("rooms")} onClick={() => setView("rooms")} />
-          <NavItem label="Rituals" icon={<ClockIcon />} active={is("routines")} onClick={() => setView("routines")} />
+          <NavItem label={reminders.due() ? `Rituals (${reminders.due()} due)` : "Rituals"} icon={<ClockIcon />} active={is("routines")} onClick={() => setView("routines")} />
         </nav>
         <div class="sidebar-caption">
           <span>Familiars</span>
@@ -441,11 +446,22 @@ export default function App() {
             <Match when={is("handoffs")}>
               <HandoffsPage agents={agents()} onOpenAgent={openAgent} />
             </Match>
+            <Match when={is("tools")}>
+              <FamiliarTools
+                agents={localAgents()}
+                onOpenAgent={openAgent}
+                onChanged={() => {
+                  void api.listAgents().then(setAgents, (error) => setLoadError(errorText(error)));
+                  void loadSpells();
+                  void loadCovens();
+                }}
+              />
+            </Match>
             <Match when={is("rooms")}>
               <RoomsPage agents={localAgents()} onOpenAgent={openAgent} />
             </Match>
             <Match when={is("routines")}>
-              <RoutinesPage agents={localAgents()} onOpenAgent={openAgent} />
+              <RoutinesPage reminders={reminders} agents={localAgents()} onOpenAgent={openAgent} />
             </Match>
             <Match when={is("workflows")}>
               <WorkflowsPage agents={localAgents()} onOpenAgent={openAgent} intent={spellIntent()} onIntentDone={() => setSpellIntent(null)} />

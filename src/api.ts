@@ -659,7 +659,7 @@ export interface VaultActivity {
 export interface ApprovalRequest {
   id: string;
   agentId: string;
-  kind: "vault" | "command" | "file" | "familiar";
+  kind: "vault" | "command" | "file" | "familiar" | "schedule" | "computer";
   title: string;
   detail: string;
   canRemember: boolean;

@@ -111,6 +111,11 @@ fn args(agent: &Agent, lane: Option<&Lane>) -> Vec<String> {
         let key = lane.map_or(&agent.id, |l| &l.key);
         let mut servers = serde_json::Map::from_iter([(crate::tools::SERVER_NAME.to_string(), server)]);
         let mut allowed = crate::tools::claude_tool_names();
+        if lane.is_none() {
+            for name in crate::tools::main_tool_names() {
+                allowed.push_str(&format!(",mcp__{}__{name}", crate::tools::SERVER_NAME));
+            }
+        }
         // Each connector the familiar has on runs through its own relay; the person turned it on, so its tools are allowed.
         for (name, id) in crate::connectors::servers_for(agent) {
             if let Some(relay) = crate::tools::connector_command(key, &id) {
