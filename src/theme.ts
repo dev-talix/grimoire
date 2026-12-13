@@ -112,6 +112,34 @@ export function mix(base: string, other: string, amount: number): string {
   return toHex(fromOklab(a.map((v, i) => v + (b[i] - v) * amount) as Rgb));
 }
 
+/** Mixes `amount` of `other` into `base` in sRGB, matching CSS `color-mix(in srgb, ...)`. */
+export function mixSrgb(base: string, other: string, amount: number): string {
+  const [a, b] = [parseHex(base), parseHex(other)];
+  return toHex(a.map((v, i) => v + (b[i] - v) * amount) as Rgb);
+}
+
+/** Picks dark or white text on a danger fill so contrast always clears WCAG AA. */
+export function dangerInk(danger: string): string {
+  return contrast("#ffffff", danger) >= contrast("#1a0605", danger) ? "#ffffff" : "#1a0605";
+}
+
+/** Derives pill background and foreground for a recommendation badge sitting inside a filled button. */
+export function pickTokens(bg: string, fg: string): { bg: string; bgHex: string; ink: string } {
+  const lightFg = contrast(fg, "#000000") > contrast(fg, "#ffffff");
+  if (lightFg) {
+    const pillCss = "rgb(255 255 255 / 0.92)";
+    const bgHex = mixSrgb(bg, "#ffffff", 0.92);
+    let ink = mixSrgb(bg, "#000000", 0.22);
+    if (contrast(ink, bgHex) < 5) ink = "#16141c";
+    return { bg: pillCss, bgHex, ink };
+  }
+  const pillCss = "rgb(255 255 255 / 0.42)";
+  const bgHex = mixSrgb(bg, "#ffffff", 0.42);
+  let ink = fg;
+  if (contrast(ink, bgHex) < 4.5) ink = "#0a0717";
+  return { bg: pillCss, bgHex, ink };
+}
+
 function luminance(hex: string): number {
   const [r, g, b] = parseHex(hex).map(linear);
   return 0.2126 * r + 0.7152 * g + 0.0722 * b;
@@ -143,25 +171,25 @@ export function palette(theme: ThemeFile, mode: Mode): Record<Role, string> {
   const dark = mode === "dark";
   const ink = dark ? "#ffffff" : "#000000";
   const text = set.text ?? mix(dark ? "#f4f2f7" : "#16141c", accent, 0.08);
-  const danger = set.danger ?? (dark ? "#f08d7a" : "#c2412d");
+  const danger = set.danger ?? (dark ? "#f08d7a" : "#b83724");
   // Dark text on a light accent and white on a dark one, whichever reads better.
   const onAccent = [mix(accent, "#000000", 0.82), "#ffffff"].sort((a, b) => contrast(b, accent) - contrast(a, accent))[0];
   const derived: Record<Role, string> = {
     canvas,
     accent,
-    sidebar: dark ? mix(canvas, "#000000", 0.13) : mix(canvas, accent, 0.03),
-    surface: dark ? mix(canvas, ink, 0.035) : mix(canvas, "#ffffff", 0.55),
-    raised: mix(canvas, dark ? accent : "#000000", dark ? 0.08 : 0.035),
+    sidebar: dark ? mix(canvas, "#000000", 0.16) : mix(canvas, accent, 0.035),
+    surface: dark ? mix(canvas, ink, 0.055) : mix(canvas, "#ffffff", 0.78),
+    raised: mix(canvas, dark ? accent : "#000000", dark ? 0.11 : 0.045),
     text,
-    textMuted: mix(canvas, text, dark ? 0.58 : 0.66),
-    textFaint: mix(canvas, text, dark ? 0.42 : 0.5),
-    border: mix(canvas, dark ? text : "#000000", dark ? 0.12 : 0.1),
+    textMuted: mix(canvas, text, dark ? 0.72 : 0.74),
+    textFaint: mix(canvas, text, dark ? 0.6 : 0.63),
+    border: mix(canvas, dark ? text : "#000000", dark ? 0.15 : 0.11),
     accentForeground: onAccent,
-    userBubble: mix(canvas, accent, dark ? 0.16 : 0.1),
-    success: dark ? "#6fd3a6" : "#1f8a5a",
-    warning: dark ? "#e3aa3c" : "#a76b0a",
+    userBubble: mix(canvas, accent, dark ? 0.18 : 0.1),
+    success: dark ? "#6fd3a6" : "#146a42",
+    warning: dark ? "#e5b046" : "#824d00",
     danger,
-    dangerSurface: mix(canvas, danger, dark ? 0.16 : 0.1),
+    dangerSurface: mix(canvas, danger, dark ? 0.16 : 0.06),
   };
   for (const role of ROLES) if (set[role]) derived[role] = set[role]!;
   return derived;
@@ -169,7 +197,17 @@ export function palette(theme: ThemeFile, mode: Mode): Record<Role, string> {
 
 function block(selector: string, theme: ThemeFile, mode: Mode): string {
   const colors = palette(theme, mode);
-  const vars = ROLES.map((role) => `${VARS[role]}:${colors[role]}`).join(";");
+  const dInk = dangerInk(colors.danger);
+  const aPick = pickTokens(colors.accent, colors.accentForeground);
+  const dPick = pickTokens(colors.danger, dInk);
+  const vars = [
+    ...ROLES.map((role) => `${VARS[role]}:${colors[role]}`),
+    `--accent-pick-bg:${aPick.bg}`,
+    `--accent-pick-ink:${aPick.ink}`,
+    `--danger-ink:${dInk}`,
+    `--danger-pick-bg:${dPick.bg}`,
+    `--danger-pick-ink:${dPick.ink}`,
+  ].join(";");
   return `${selector}{${vars};color-scheme:${mode}}`;
 }
 

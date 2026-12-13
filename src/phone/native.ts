@@ -2,7 +2,9 @@ import { createEffect, createMemo } from "solid-js";
 
 type Bridge = { postMessage: (message: string) => void };
 type NativeTab = "inbox" | "drafts" | "chat";
-type Action = "state" | "connection" | "request" | "scan" | "listen" | "finish" | "cancel" | "speak" | "silence" | "awake" | "push" | "forget";
+type Action = "state" | "connection" | "request" | "scan" | "listen" | "finish" | "cancel" | "speak" | "silence" | "awake" | "push" | "forget" | "haptic" | "nav";
+export type HapticStyle = "light" | "medium" | "success" | "warning" | "error";
+export type SwipePhase = "move" | "commit" | "cancel";
 export type Registration = { platform: "ios" | "android"; token: string };
 
 declare global {
@@ -11,6 +13,8 @@ declare global {
     webkit?: { messageHandlers?: { grimoire?: Bridge } };
     grimoireReply?: (id: number, value: unknown, error: string | null) => void;
     grimoireOpen?: (tab: NativeTab) => void;
+    grimoireBack?: () => boolean;
+    grimoireSwipe?: (progress: number, phase: SwipePhase) => void;
   }
 }
 
@@ -20,6 +24,8 @@ const pending = new Map<number, (value: unknown, error: string | null) => void>(
 let serial = 0;
 let waiting: NativeTab | undefined;
 let navigate: ((tab: NativeTab) => void) | undefined;
+let backHandler: (() => boolean) | undefined;
+let swipeHandler: ((progress: number, phase: SwipePhase) => void) | undefined;
 
 if (native) {
   window.grimoireReply = (id, value, error) => {
@@ -32,6 +38,9 @@ if (native) {
     else waiting = tab;
   };
 }
+
+window.grimoireBack = () => backHandler?.() ?? false;
+window.grimoireSwipe = (progress, phase) => swipeHandler?.(progress, phase);
 
 export function keepScreenAwake(active: () => boolean) {
   if (!native) return;
@@ -47,6 +56,34 @@ export function onNotification(open: (tab: NativeTab) => void) {
   if (waiting) open(waiting);
   waiting = undefined;
   return () => { navigate = undefined; };
+}
+
+/** Registers a native Back handler (Android hardware Back & iOS left-edge swipe). Return true if consumed. */
+export function onBack(handle: () => boolean) {
+  backHandler = handle;
+  return () => {
+    if (backHandler === handle) backHandler = undefined;
+  };
+}
+
+/** Registers an interactive iOS edge-swipe handler driving real 1:1 conversation translation. */
+export function onSwipe(handle: (progress: number, phase: SwipePhase) => void) {
+  swipeHandler = handle;
+  return () => {
+    if (swipeHandler === handle) swipeHandler = undefined;
+  };
+}
+
+/** Tells iOS and Android whether in-app Back can consume a gesture (enabling native predictive back on root screens). */
+export function setCanGoBack(canGoBack: boolean) {
+  if (!native) return;
+  void device("nav", { canGoBack }).catch(() => {});
+}
+
+/** Triggers subtle native tactile feedback when running inside the iOS/Android shell. */
+export function haptic(style: HapticStyle) {
+  if (!native) return;
+  void device("haptic", { style }).catch(() => {});
 }
 
 export function device<T = null>(action: Action, fields: Record<string, unknown> = {}): Promise<T> {

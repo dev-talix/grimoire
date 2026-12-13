@@ -120,7 +120,7 @@ export default function SkillsPage(props: { agents: Agent[] }) {
         </Show>
 
         <h2 class="section-title">Add a skill</h2>
-        <div class="skill-add">
+        <div class="list skill-add">
           <Segmented
             label="Add from"
             value={mode()}

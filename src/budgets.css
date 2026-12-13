@@ -2,12 +2,13 @@
 
 .budget-field {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  gap: 8px 10px;
 }
 
 .budget-field input {
-  flex: 1;
+  flex: 1 1 120px;
   min-width: 0;
 }
 
@@ -51,25 +52,58 @@
   font-weight: 600;
 }
 
-.plan-guard {
-  display: flex;
+.plan-guard-row {
   align-items: center;
-  gap: 6px;
 }
 
-.plan-guard input {
-  width: 58px;
-  height: 28px;
-  padding: 0 6px;
+.plan-guard-controls {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-shrink: 0;
+}
+
+.plan-guard-suffix {
+  display: inline-flex;
+  align-items: center;
+  height: 34px;
+  padding: 0 9px 0 6px;
   border: 1px solid var(--line);
   border-radius: var(--radius-control);
   background: var(--surface);
-  color: var(--text);
-  font: inherit;
-  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+  color: var(--muted);
+  transition: border-color var(--dur-fast) ease, box-shadow var(--dur-fast) ease;
 }
 
-.plan-guard input:disabled {
+.plan-guard-suffix:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent);
+}
+
+.plan-guard-suffix input {
+  width: 30px;
+  height: 100%;
+  padding: 0 2px 0 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-weight: 500;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  appearance: textfield;
+  -moz-appearance: textfield;
+}
+
+.plan-guard-suffix input::-webkit-inner-spin-button,
+.plan-guard-suffix input::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.plan-guard-suffix input:disabled {
   color: var(--faint);
 }
 
@@ -83,5 +117,5 @@
 }
 
 .plan-guard-list {
-  margin-top: 12px;
+  margin-top: 14px;
 }

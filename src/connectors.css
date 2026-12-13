@@ -1,15 +1,15 @@
 .connectors > .settings-detail {
-  margin: 0 0 4px;
+  margin: 0 0 6px;
 }
 
 .connector-tile {
   display: grid;
   place-items: center;
   flex-shrink: 0;
-  width: 32px;
-  height: 32px;
+  width: 34px;
+  height: 34px;
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: 9px;
   background: color-mix(in srgb, var(--tint, var(--muted)) 18%, var(--surface));
   font: 600 15px/1 var(--font-display);
   color: color-mix(in srgb, var(--tint, var(--muted)) 36%, var(--text));
@@ -55,30 +55,32 @@
 }
 
 .connector-tile.on {
-  border-color: color-mix(in srgb, var(--success) 45%, var(--line));
-  color: var(--text);
+  border-color: color-mix(in srgb, var(--success) 48%, var(--line));
+  background: color-mix(in srgb, var(--success) 10%, var(--surface));
+  color: var(--success);
 }
 
 .connector-row .list-actions {
-  gap: 6px;
-}
-
-.primary.small {
-  padding: 4px 10px;
-  font-size: 13px;
+  gap: 8px;
 }
 
 .connector-url .list-row {
   align-items: flex-end;
+  gap: 12px;
   flex-wrap: wrap;
 }
 
 .connector-url .field {
-  flex: 1 1 260px;
+  flex: 1 1 240px;
 }
 
 .connector-url .connector-name {
-  flex: 0 1 160px;
+  flex: 0 1 150px;
+}
+
+.connector-url button[type="submit"] {
+  height: 34px;
+  padding: 0 14px;
 }
 
 .connector-token {
@@ -89,8 +91,8 @@
 
 /* Settings and the template review list a familiar's connectors with a toggle each. */
 .connector-toggles .list-row {
-  min-height: 48px;
-  padding: 8px 14px;
+  min-height: 50px;
+  padding: 10px 16px;
 }
 
 /* In a narrow window the buttons drop under the name instead of pushing past the edge. */
@@ -99,17 +101,27 @@
 }
 
 .connector-row .list-main {
-  flex-basis: 160px;
+  flex-basis: 180px;
 }
 
 .connector-search {
   width: 100%;
-  padding: 8px 10px;
+  height: 36px;
+  margin-bottom: 12px;
+  padding: 0 12px;
   border: 1px solid var(--line);
   border-radius: var(--radius-control);
   background: var(--surface);
   color: var(--text);
   font: inherit;
+  font-size: 13px;
+  transition: border-color var(--dur-fast) ease, box-shadow var(--dur-fast) ease;
+}
+
+.connector-search:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent);
 }
 
 /* Searches for apps Grimoire reaches another way explain what to do, so the line wraps instead of cutting off. */

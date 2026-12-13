@@ -3,7 +3,7 @@ import { api, errorText, PROVIDER_NAMES, type CliProvider as Provider, type Prov
 import BotAvatar from "./BotAvatar";
 import { accountState, accountSummary, WithCode } from "./ModelsPage";
 import { defaultProvider, ready, starterDraft, STARTERS, type Starter } from "./starters";
-import { Segmented } from "./ui";
+import { rovingRadioKey, Segmented } from "./ui";
 import "./settings.css";
 import "./onboarding.css";
 
@@ -186,14 +186,24 @@ function StarterStep(props: { statuses: ProviderStatus[]; onBack: () => void; on
       <p class="hint">Pick a starter. It works only in its own folder under ~/Grimoire, and you can change its rules in Memory later.</p>
       <div class="starter-grid" role="radiogroup" aria-label="Starter familiars">
         <For each={STARTERS}>
-          {(s) => (
+          {(s, index) => (
             <button
               type="button"
               role="radio"
               aria-checked={starter().id === s.id ? "true" : "false"}
+              tabindex={starter().id === s.id ? 0 : -1}
               class={["starter-card", { active: starter().id === s.id }]}
               style={{ "--agent": s.avatar.color }}
               onClick={() => pick(s)}
+              onKeyDown={(e) =>
+                rovingRadioKey(
+                  e,
+                  index(),
+                  STARTERS.length,
+                  (next) => pick(STARTERS[next]),
+                  e.currentTarget.closest<HTMLElement>('[role="radiogroup"]') ?? undefined,
+                )
+              }
             >
               <BotAvatar avatar={s.avatar} size={40} alive={starter().id === s.id} />
               <span class="starter-name">{s.name}</span>

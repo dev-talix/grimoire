@@ -1,8 +1,8 @@
 .home-circle {
   position: relative;
-  width: min(100%, 540px);
+  width: min(100%, 520px);
   aspect-ratio: 1;
-  margin: 4px auto 8px;
+  margin: 30px auto 46px;
 }
 
 .home-circle-art {
@@ -107,12 +107,18 @@
   position: absolute;
   left: 50%;
   top: 50%;
+  z-index: 2;
   transform: translate(-50%, -50%);
   display: flex;
   flex-direction: column;
   align-items: center;
+  justify-content: center;
   gap: 3px;
-  width: 30%;
+  width: 35%;
+  aspect-ratio: 1;
+  padding: 12px;
+  border-radius: 50%;
+  background: radial-gradient(circle, var(--bg) 62%, color-mix(in srgb, var(--bg) 92%, transparent) 82%, transparent 100%);
   text-align: center;
   pointer-events: none;
 }
@@ -129,18 +135,23 @@
 
 .circle-next {
   color: var(--warning);
+  white-space: nowrap;
 }
 
 .circle-familiar {
   position: absolute;
-  z-index: 2;
+  z-index: 3;
   transform: translate(-50%, -50%);
   flex-direction: column;
-  gap: 2px;
-  width: 110px;
-  padding: 6px 4px;
-  border-radius: 12px;
-  transition: opacity 160ms ease;
+  gap: 3px;
+  width: 112px;
+  padding: 6px 6px;
+  border-radius: 14px;
+  transition: opacity 160ms ease, transform 160ms var(--ease-out);
+}
+
+.circle-familiar:hover {
+  transform: translate(-50%, -50%) scale(1.03);
 }
 
 .circle-familiar.dim {
@@ -153,13 +164,15 @@
   padding: 6px;
   border: 1px solid var(--line);
   border-radius: 50%;
-  background: var(--bg);
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
   transition: border-color 160ms ease, box-shadow 160ms ease;
 }
 
 .circle-familiar:hover .circle-avatar,
 .circle-familiar:focus-visible .circle-avatar {
   border-color: var(--agent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--agent) 18%, transparent);
 }
 
 .circle-familiar.working .circle-avatar {
@@ -175,15 +188,21 @@
 
 .circle-name {
   font-size: 13px;
-  font-weight: 500;
+  font-weight: 600;
   max-width: 100%;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--bg) 92%, transparent);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .circle-sub {
-  font-size: 11.5px;
+  font-size: 12px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--bg) 90%, transparent);
   color: var(--muted);
 }
 
@@ -198,8 +217,9 @@
 .home-circle-legend {
   display: flex;
   justify-content: center;
-  gap: 18px;
-  margin-bottom: 18px;
+  gap: 20px;
+  margin-top: 8px;
+  margin-bottom: 20px;
   font-size: 12px;
   color: var(--muted);
 }
@@ -241,12 +261,12 @@
   position: absolute;
   z-index: 1;
   transform: translate(-50%, -50%);
-  padding: 1px 8px;
+  padding: 2px 9px;
   border-radius: 999px;
   background: var(--bg);
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 600;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--muted);
   white-space: nowrap;
@@ -354,7 +374,7 @@
   padding: 11px 14px;
   border-radius: 12px;
   background: color-mix(in srgb, var(--accent) 8%, var(--surface));
-  color: var(--accent);
+  color: color-mix(in srgb, var(--accent) 58%, var(--text));
 }
 
 .home-waiting .inbox-badge {

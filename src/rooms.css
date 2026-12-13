@@ -56,6 +56,10 @@
   background: color-mix(in srgb, var(--accent) 12%, transparent);
 }
 
+.room-row.active .room-row-meta {
+  color: var(--muted);
+}
+
 .room-row-title {
   overflow: hidden;
   font-weight: 600;
@@ -117,41 +121,54 @@
 
 .room-head-text {
   display: flex;
-  flex-direction: column;
+  align-items: baseline;
+  gap: 8px;
   min-width: 0;
 }
 
 .room-head-text h2 {
   overflow: hidden;
-  font: 500 18px/1.2 var(--font-display);
+  font: 500 20px/1.2 var(--font-display);
+  letter-spacing: -0.015em;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .room-head-count {
-  font-size: 11.5px;
-  color: var(--faint);
+  flex-shrink: 0;
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
 }
 
 .room-members {
   display: flex;
   flex: 1;
-  gap: 2px;
+  gap: 4px;
   min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
   overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.room-member-item {
+  display: flex;
+  flex-shrink: 0;
 }
 
 /* Pushed right with a margin, not justify-content, so overflow still scrolls from the first one. */
-.room-member:first-child {
+.room-member-item:first-child {
   margin-left: auto;
 }
 
 .room-member {
   flex-shrink: 0;
   gap: 6px;
-  padding: 3px 9px 3px 4px;
+  padding: 3px 10px 3px 5px;
   border-radius: 999px;
-  font-size: 12.5px;
+  font-size: 12px;
   color: var(--muted);
 }
 
@@ -161,7 +178,7 @@
 }
 
 .room-member.speaking {
-  border-color: color-mix(in srgb, var(--accent) 50%, var(--line));
+  border-color: color-mix(in srgb, var(--accent) 48%, var(--line));
   background: color-mix(in srgb, var(--accent) 12%, transparent);
   color: var(--text);
   font-weight: 600;
@@ -170,6 +187,21 @@
 .room-member.waiting {
   border-color: var(--line);
   border-style: dashed;
+  color: var(--muted);
+}
+
+.room-member-state {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 16%, var(--surface));
+  color: color-mix(in srgb, var(--accent) 45%, var(--text));
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.room-member.waiting .room-member-state {
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+  color: var(--muted);
 }
 
 .room-reply-head {
@@ -182,12 +214,12 @@
 .room-reply-name {
   font-weight: 600;
   font-size: 13.5px;
-  color: color-mix(in srgb, var(--agent) 70%, var(--text));
+  color: var(--text);
 }
 
 .room-reply-time {
-  font-size: 11.5px;
-  color: var(--faint);
+  font-size: 12px;
+  color: var(--muted);
 }
 
 .room-avatar-gone {
@@ -197,13 +229,30 @@
   border-radius: 50%;
 }
 
+.room-thread .timeline-column {
+  max-width: 720px;
+}
+
 .room-reply-body {
   padding-left: 30px;
+  max-width: 68ch;
 }
 
 .room-prompt-toggle {
-  margin: 2px 0 0 -8px;
+  margin: 4px 0 0 -6px;
+  gap: 4px;
   font-size: 12px;
+  color: var(--muted);
+}
+
+.room-prompt-toggle svg {
+  width: 12px;
+  height: 12px;
+  transition: transform 140ms var(--ease-out);
+}
+
+.room-prompt-toggle.open svg {
+  transform: rotate(90deg);
 }
 
 .room-prompt {
@@ -264,7 +313,32 @@
 
 .mention {
   font-weight: 600;
-  color: var(--accent);
+  color: color-mix(in srgb, var(--accent) 76%, var(--text));
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .mention {
+    color: color-mix(in srgb, var(--accent) 55%, var(--text));
+  }
+}
+
+:root[data-theme="dark"] .mention {
+  color: color-mix(in srgb, var(--accent) 55%, var(--text));
+}
+
+.room-thread .timeline {
+  padding-bottom: 40px;
+  mask-image: linear-gradient(to bottom, transparent 0%, #000 18px, #000 calc(100% - 40px), transparent 100%);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 18px, #000 calc(100% - 40px), transparent 100%);
+}
+
+.room-thread .row:last-child {
+  padding-bottom: 0;
+}
+
+.room-thread .composer-wrap {
+  padding-top: 8px;
+  border-top: 1px solid color-mix(in srgb, var(--line) 75%, transparent);
 }
 
 .room-floor {
@@ -333,21 +407,117 @@
   font-weight: 700;
 }
 
-@media (max-width: 1100px) {
-  .room-member span {
+@container main-pane (max-width: 860px) {
+  .room-member-name,
+  .room-member-state,
+  .room-head-count {
     display: none;
+  }
+
+  .room-member {
+    padding: 3px 4px;
   }
 }
 
-@media (max-width: 720px) {
+@container main-pane (max-width: 660px) {
   .rooms {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto minmax(0, 1fr);
   }
 
   .room-list {
-    max-height: 180px;
+    max-height: none;
     border-right: 0;
     border-bottom: 1px solid var(--line);
+  }
+
+  .room-list-body {
+    flex-direction: row;
+    gap: 8px;
+    padding: 8px 14px 10px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+  }
+
+  .room-list-body::-webkit-scrollbar {
+    display: none;
+  }
+
+  .room-list-body[data-more-right]:not([data-more-left]) {
+    mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 28px), transparent 100%);
+    -webkit-mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 28px), transparent 100%);
+  }
+
+  .room-list-body[data-more-left]:not([data-more-right]) {
+    mask-image: linear-gradient(to left, #000 0%, #000 calc(100% - 28px), transparent 100%);
+    -webkit-mask-image: linear-gradient(to left, #000 0%, #000 calc(100% - 28px), transparent 100%);
+  }
+
+  .room-list-body[data-more-left][data-more-right] {
+    mask-image: linear-gradient(to right, transparent 0%, #000 20px, #000 calc(100% - 28px), transparent 100%);
+    -webkit-mask-image: linear-gradient(to right, transparent 0%, #000 20px, #000 calc(100% - 28px), transparent 100%);
+  }
+
+  .room-row {
+    flex: 0 0 auto;
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+    max-width: 240px;
+    padding: 6px 12px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--surface);
+  }
+
+  .room-row.active {
+    border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+    background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+  }
+
+  .room-row-title {
+    max-width: 170px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 13px;
+  }
+
+  .room-row-meta {
+    gap: 0;
+  }
+
+  .room-row-meta > span:last-child {
+    display: none;
+  }
+
+  /* The active pill above already names the room, so keep the secondary bar compact with full member labels. */
+  .room-head {
+    height: 42px;
+    padding: 0 12px;
+  }
+
+  .room-head-text {
+    display: none;
+  }
+
+  .room-member-item:first-child {
+    margin-left: 0;
+  }
+
+  .room-member {
+    padding: 3px 9px 3px 5px;
+  }
+
+  .room-member-name,
+  .room-member-state {
+    display: inline;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .room-prompt-toggle svg {
+    transition: none !important;
   }
 }

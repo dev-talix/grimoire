@@ -17,9 +17,9 @@ const tokens = new Set<string>();
 const epoch = `mock-${now}`;
 
 const familiars: Familiar[] = [
-  { id: "wren", name: "Wren", acceptsFiles: true, provider: "claude", model: "claude-sonnet-5-5", avatar: { shape: "owl", eyes: "pill", color: "#8e5bd6" } },
-  { id: "moss", name: "Moss", provider: "codex", model: "gpt-6.2-sol", avatar: { shape: "cauldron", eyes: "dot", color: "#2f9e76" } },
-  { id: "ember", name: "Ember", provider: "claude", model: "claude-haiku-5-5", avatar: { shape: "candle", eyes: "slit", color: "#e46f4c" } },
+  { id: "wren", name: "Wren", acceptsFiles: true, chatId: "chat-wren-1", provider: "claude", model: "claude-sonnet-5-5", avatar: { shape: "owl", eyes: "pill", color: "#8e5bd6" } },
+  { id: "moss", name: "Moss", chatId: "chat-moss-1", provider: "codex", model: "gpt-6.2-sol", avatar: { shape: "cauldron", eyes: "dot", color: "#2f9e76" } },
+  { id: "ember", name: "Ember", chatId: "chat-ember-1", provider: "claude", model: "claude-haiku-5-5", avatar: { shape: "candle", eyes: "slit", color: "#e46f4c" } },
 ];
 const busy = new Set<string>();
 
@@ -119,9 +119,14 @@ const message = (agentId: string, role: Message["role"], text: string, minutesAg
 
 const messages: Message[] = [
   message("wren", "user", "Can you find a time for the dentist next week?", 45),
-  message("wren", "assistant", "I found two openings: Tuesday at 9:30 and Thursday at 2:00.\nI put the question in your inbox.", 44),
+  message("wren", "assistant", "I found two openings: **Tuesday at 9:30** and **Thursday at 2:00**.\n\nI put the question in your inbox.", 44),
   message("moss", "user", "Is the build still red?", 12),
-  message("moss", "assistant", "Checking now. I need your OK to run the build.", 11),
+  message(
+    "moss",
+    "assistant",
+    "Checking now. The typecheck is clean, and two checks remain before pushing:\n\n- Build the production bundle with `bun run build`\n- Verify `git status --short` has no stray artifacts\n\n```sh\nbun run build && git status --short\n```\n\nI need your OK to run the build.",
+    11,
+  ),
 ];
 
 // The event log the long poll reads.

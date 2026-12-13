@@ -9,10 +9,14 @@ final class Bridge: NSObject, WKScriptMessageHandler {
 
     private weak var webView: WKWebView?
     private weak var presenter: UIViewController?
+    var onCanGoBackChange: ((Bool) -> Void)?
     private let store: PairingStore
     private let router: ConnectionRouter
     private let dictation = Dictation()
     private let voice = Voice()
+    private let lightImpact = UIImpactFeedbackGenerator(style: .light)
+    private let mediumImpact = UIImpactFeedbackGenerator(style: .medium)
+    private let notificationHaptic = UINotificationFeedbackGenerator()
     private var scanning = false
     /// Changes on every page load, so replies meant for an earlier page are dropped.
     private var page = 0
@@ -41,12 +45,16 @@ final class Bridge: NSObject, WKScriptMessageHandler {
     func attach(_ webView: WKWebView, presenter: UIViewController) {
         self.webView = webView
         self.presenter = presenter
+        lightImpact.prepare()
+        mediumImpact.prepare()
+        notificationHaptic.prepare()
         Push.shared.onOpen = { [weak self] in self?.deliverOpen() }
     }
 
     func pageChanged() {
         page += 1
         pageReady = false
+        onCanGoBackChange?(false)
         UIApplication.shared.isIdleTimerDisabled = false
         dictation.stop(reason: "Dictation stopped because the page reloaded.")
         voice.stop()
@@ -137,8 +145,34 @@ final class Bridge: NSObject, WKScriptMessageHandler {
             return nil
         case "push":
             return try await Push.shared.register()
+        case "haptic":
+            triggerHaptic(fields["style"] as? String ?? "light")
+            return nil
+        case "nav":
+            onCanGoBackChange?(fields["canGoBack"] as? Bool == true)
+            return nil
         default:
             throw BridgeError("Unknown action \"\(action)\".")
+        }
+    }
+
+    private func triggerHaptic(_ style: String) {
+        switch style {
+        case "medium":
+            mediumImpact.impactOccurred()
+            mediumImpact.prepare()
+        case "success":
+            notificationHaptic.notificationOccurred(.success)
+            notificationHaptic.prepare()
+        case "warning":
+            notificationHaptic.notificationOccurred(.warning)
+            notificationHaptic.prepare()
+        case "error":
+            notificationHaptic.notificationOccurred(.error)
+            notificationHaptic.prepare()
+        default:
+            lightImpact.impactOccurred()
+            lightImpact.prepare()
         }
     }
 

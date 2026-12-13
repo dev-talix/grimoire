@@ -134,22 +134,39 @@ export default function PhonePage() {
                   </p>
                 }
               >
-                <p class="pairing-code" aria-label={`Pairing code ${pairing()!.code}`}>
-                  {pairing()!.code}
-                </p>
-                <p class="settings-detail" role="timer">
-                  Expires in {left()}
-                </p>
-                <Show when={url() || lan()}>
-                  <img class="pairing-qr" src={pairingQR(url(), pairing()!.code, lan())} alt="Scan this code with Grimoire on your phone" />
-                  <p class="settings-detail">In Grimoire on your phone, tap Scan QR code, then Pair.</p>
-                  <Show when={url()}><p class="settings-detail">Manual pairing on Tailscale uses <code>{url()}</code>.</p></Show>
-                </Show>
+                <div class="pairing-panel">
+                  <Show when={url() || lan()}>
+                    <div class="pairing-qr-frame">
+                      <img class="pairing-qr" src={pairingQR(url(), pairing()!.code, lan())} alt="Scan this code with Grimoire on your phone" />
+                    </div>
+                  </Show>
+                  <div class="pairing-panel-info">
+                    <p class="pairing-code" aria-label={`Pairing code ${pairing()!.code}`}>
+                      {pairing()!.code}
+                    </p>
+                    <p class="settings-detail pairing-timer" role="timer">
+                      Expires in {left()}
+                    </p>
+                    <Show when={url() || lan()} fallback={<p class="settings-detail">Waiting for a network address on this Mac…</p>}>
+                      <p class="settings-detail">In Grimoire on your phone, tap Scan QR code, then Pair.</p>
+                      <Show when={url()}>
+                        <p class="settings-detail">Manual pairing on Tailscale uses <code>{url()}</code>.</p>
+                      </Show>
+                    </Show>
+                    <div class="pairing-actions">
+                      <button type="button" class="ghost small" disabled={!status() || starting()} onClick={() => void showCode()}>
+                        New code
+                      </button>
+                    </div>
+                  </div>
+                </div>
               </Show>
             </div>
-            <button type="button" class="primary small" disabled={!status() || starting()} onClick={() => void showCode()}>
-              {pairing() && left() ? "New code" : "Show a pairing code"}
-            </button>
+            <Show when={!(pairing() && left())}>
+              <button type="button" class="primary small" disabled={!status() || starting()} onClick={() => void showCode()}>
+                Show a pairing code
+              </button>
+            </Show>
           </div>
         </div>
         <Show when={status()?.listening}>
@@ -168,7 +185,7 @@ export default function PhonePage() {
         </Show>
 
         <h2 class="section-title">Paired phones</h2>
-        <p class="hint settings-footnote">Briefs can include email and Slack details. Linked chat lets this phone read and send text to familiar chats on linked Macs. Approvals stay on the Mac that runs the familiar.</p>
+        <p class="settings-intro">Briefs can include email and Slack details. Linked chat lets this phone read and send text to familiar chats on linked Macs. Approvals stay on the Mac that runs the familiar.</p>
         <div class="list">
           <For
             each={status()?.phones ?? []}
@@ -179,22 +196,27 @@ export default function PhonePage() {
             }
           >
             {(phone) => (
-              <div class="list-row settings-row phone-access">
+              <div class="list-row settings-row phone-row phone-access">
                 <div class="list-main">
                   <div class="list-title">{phone.name}</div>
                   <div class="list-sub">{phone.lastSeen ? `Last seen ${relativeTime(phone.lastSeen, now())}` : "Not seen yet"}</div>
                 </div>
-                <div class="phone-grant"><span class="list-sub">Share brief</span>
-                  <Toggle label={`Share today's brief with ${phone.name}`} checked={phone.shareBrief} disabled={sharing()}
-                    onChange={(enabled) => void share(phone, "brief", enabled)} />
+                <div class="phone-row-controls">
+                  <label class="phone-share phone-grant">
+                    <span>Share brief</span>
+                    <Toggle label={`Share today's brief with ${phone.name}`} checked={phone.shareBrief} disabled={sharing()}
+                      onChange={(enabled) => void share(phone, "brief", enabled)} />
+                  </label>
+                  <label class="phone-share phone-grant">
+                    <span>Linked chat</span>
+                    <Toggle label={`Share linked chats with ${phone.name}`} checked={phone.linkedChat} disabled={sharing()}
+                      onChange={(enabled) => void share(phone, "linked", enabled)} />
+                  </label>
+                  <span class="phone-divider" aria-hidden="true" />
+                  <button type="button" class="ghost small danger" onClick={() => void remove(phone)}>
+                    {confirming() === phone.id ? "Click again to remove" : "Remove"}
+                  </button>
                 </div>
-                <div class="phone-grant"><span class="list-sub">Linked chat</span>
-                  <Toggle label={`Share linked chats with ${phone.name}`} checked={phone.linkedChat} disabled={sharing()}
-                    onChange={(enabled) => void share(phone, "linked", enabled)} />
-                </div>
-                <button type="button" class="ghost small danger" onClick={() => void remove(phone)}>
-                  {confirming() === phone.id ? "Click again to remove" : "Remove"}
-                </button>
               </div>
             )}
           </For>

@@ -309,18 +309,16 @@ export default function AgentForm(props: {
     }
   };
 
-  return (
-    <>
+  const formContent = (
       <form
         class={["agent-form", { editing }]}
         style={{ "--agent": avatar().color, "--agent-ink": inkFor(avatar().color) }}
         onSubmit={submit}
       >
-        <h1>{editing ? "Familiar settings" : "Summon a familiar"}</h1>
-        <Show when={!editing && props.onImported}>
-          <button type="button" class="ghost small template-entry" onClick={() => setImporting(true)}>
-            Import a Grok Bot template
-          </button>
+        <Show when={editing}>
+          <div class="agent-form-head">
+            <h1>Familiar settings</h1>
+          </div>
         </Show>
         <AvatarStudio avatar={avatar()} name={name()} onChange={setAvatar} />
 
@@ -410,7 +408,7 @@ export default function AgentForm(props: {
           </Show>
 
           <Show when={props.covens?.length && !linkedMac()}>
-            <label class="field">
+            <label class="field wide">
               <span>Coven</span>
               <select value={coven()} onChange={(e) => setCoven(e.currentTarget.value)}>
                 <option value="">Unbound</option>
@@ -471,7 +469,7 @@ export default function AgentForm(props: {
           </Show>
 
           <Show when={!editing && !linkedMac() && (!local() || acp())}>
-            <label class="field">
+            <label class="field wide">
               <span>{remote() ? "Workspace on that Mac" : "Workspace folder"}</span>
               <input
                 value={workspace()}
@@ -498,7 +496,7 @@ export default function AgentForm(props: {
                       <div class="list-row">
                         <div class="list-main">
                           <span class="list-title">{c.name}</span>
-                          <span class="list-sub">{c.auth ? `Tools appear as ${c.key} in new chats` : "Sign in under Settings, Connectors, before it works"}</span>
+                          <span class="list-sub">{c.auth ? `Uses ${c.name} tools in new chats` : "Sign in under Settings, Connectors, before it works"}</span>
                         </div>
                         <Toggle label={`Use ${c.name}`} checked={enabled().includes(c.id)} onChange={(on) => setEnabled((ids) => toggleId(ids, c.id, on))} />
                       </div>
@@ -642,6 +640,28 @@ export default function AgentForm(props: {
           </Show>
         </div>
       </form>
+  );
+
+  return (
+    <>
+      <Show
+        when={!editing}
+        fallback={formContent}
+      >
+        <section class="page" data-slot="page">
+          <header class="page-header" data-tauri-drag-region>
+            <h1 data-tauri-drag-region>Summon a familiar</h1>
+            <div class="page-actions">
+              <Show when={props.onImported}>
+                <button type="button" class="ghost small template-entry" onClick={() => setImporting(true)}>
+                  Import a Grok Bot template
+                </button>
+              </Show>
+            </div>
+          </header>
+          <div class="page-body">{formContent}</div>
+        </section>
+      </Show>
       {/* Outside the form: the sheet's own forms would otherwise submit the Summon form too. */}
       <Show when={importing() && props.onImported}>
         {(onImported) => <TemplateImport onClose={() => setImporting(false)} onCreated={(id) => (setImporting(false), onImported()(id))} />}

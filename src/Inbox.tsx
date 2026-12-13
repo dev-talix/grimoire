@@ -94,13 +94,32 @@ let lists = 0;
 export function InboxList(props: InboxProps) {
   const inbox = props.inbox;
   const drafts = inbox.drafts;
-  showDraftsInInbox();
   const id = `inbox-${++lists}`;
   const [filter, setFilter] = createSignal<InboxFilter>("all");
+  showDraftsInInbox(() => setFilter("drafts"));
   const [error, setError] = createSignal("");
+  const [busy, setBusy] = createSignal<Set<string>>(new Set());
+  const [leaving, setLeaving] = createSignal<Set<string>>(new Set());
+  const [departing, setDeparting] = createSignal<Record<string, { item: InboxItem; index: number }>>({});
   const agentById = (agentId: string) => props.agents.find((a) => a.id === agentId);
+
+  // Merge snapshotted departing items at their original indices so fast backend refreshes never interrupt collapse animations.
+  const mergedItems = () => {
+    const live = inbox.items();
+    const entries = Object.values(departing());
+    if (!entries.length) return live;
+    const liveIds = new Set(live.map((i) => i.id));
+    const missing = entries.filter((e) => !liveIds.has(e.item.id)).sort((a, b) => a.index - b.index);
+    if (!missing.length) return live;
+    const out = [...live];
+    for (const entry of missing) {
+      out.splice(Math.min(entry.index, out.length), 0, entry.item);
+    }
+    return out;
+  };
+
   const counts = () => filterCounts(inbox.items(), drafts.all());
-  const groups = () => groupByFamiliar(inbox.items(), drafts.all(), filter());
+  const groups = () => groupByFamiliar(mergedItems(), drafts.all(), filter());
   const ready = () => inbox.loaded() && drafts.loaded();
   const loadError = () => inbox.error() || drafts.error();
   const retry = () => {
@@ -108,14 +127,41 @@ export function InboxList(props: InboxProps) {
     void drafts.reload();
   };
 
+  // Snapshot before sending so backend refresh events can't yank or reorder the row before its 180ms collapse finishes.
   const run = async (item: InboxItem, send: () => Promise<void>) => {
+    if (busy().has(item.id)) return;
     setError("");
-    inbox.drop(item.id);
+    const snapshotIndex = Math.max(0, mergedItems().findIndex((i) => i.id === item.id));
+    setDeparting((d) => ({ ...d, [item.id]: { item, index: snapshotIndex } }));
+    setBusy((s) => new Set(s).add(item.id));
     try {
       await send();
+      const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      if (!reduced) {
+        setLeaving((s) => new Set(s).add(item.id));
+        await new Promise((r) => setTimeout(r, 190));
+      }
+      inbox.drop(item.id);
     } catch (e) {
       setError(errorText(e));
       void inbox.reload();
+    } finally {
+      setDeparting((d) => {
+        if (!(item.id in d)) return d;
+        const next = { ...d };
+        delete next[item.id];
+        return next;
+      });
+      setBusy((s) => {
+        const next = new Set(s);
+        next.delete(item.id);
+        return next;
+      });
+      setLeaving((s) => {
+        const next = new Set(s);
+        next.delete(item.id);
+        return next;
+      });
     }
   };
   // Theme CSS can restyle this page, so allowing goes through a confirm card it can't reach (see Shield).
@@ -148,6 +194,7 @@ export function InboxList(props: InboxProps) {
   const selectedTab = () => document.getElementById(`${id}-${filter()}`);
 
   const onTabKey = (e: KeyboardEvent) => {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
     const at = FILTERS.findIndex((f) => f.id === filter());
     const to = ({ ArrowRight: at + 1, ArrowLeft: at - 1, Home: 0, End: FILTERS.length - 1 } as Record<string, number>)[e.key];
     if (to === undefined) return;
@@ -267,29 +314,43 @@ export function InboxList(props: InboxProps) {
             {(group) => {
               const agent = () => agentById(group().agentId);
               const color = () => agent()?.avatar.color;
+              const groupLeaving = () =>
+                group().drafts.length === 0 && group().items.length > 0 && group().items.every((i) => leaving().has(i.id));
               return (
-                <section
-                  class="inbox-group"
-                  aria-label={agent()?.name ?? "A familiar"}
-                  style={color() ? { "--agent": color()!, "--agent-ink": inkFor(color()!) } : undefined}
-                >
-                  <button class="inbox-familiar" disabled={!agent()} onClick={() => props.onOpenAgent(group().agentId)}>
-                    <Show when={agent()}>{(a) => <BotAvatar avatar={a().avatar} size={20} alive={false} />}</Show>
-                    <span>{agent()?.name ?? "A familiar"}</span>
-                  </button>
-                  <div class="list">
-                    <For each={group().items} keyed={(i) => i.id}>
-                      {(item) => <InboxRow item={item()} onAnswer={(v) => void answer(item(), v)} onDismiss={() => void dismiss(item())} />}
-                    </For>
-                    <For each={group().drafts} keyed={(d) => d.id}>
-                      {(draft) => (
-                        <div class="inbox-item" tabindex="-1" role="group" aria-label={draftTitle(draft().channel, draft().to)}>
-                          <DraftCard draft={draft()} agent={agent()} inline />
-                        </div>
-                      )}
-                    </For>
+                <div class={["inbox-group-slot", { leaving: groupLeaving() }]}>
+                  <div class="inbox-group-inner">
+                    <section
+                      class="inbox-group"
+                      aria-label={agent()?.name ?? "A familiar"}
+                      style={color() ? { "--agent": color()!, "--agent-ink": inkFor(color()!) } : undefined}
+                    >
+                      <button class="inbox-familiar" disabled={!agent()} onClick={() => props.onOpenAgent(group().agentId)}>
+                        <Show when={agent()}>{(a) => <BotAvatar avatar={a().avatar} size={20} alive={false} />}</Show>
+                        <span>{agent()?.name ?? "A familiar"}</span>
+                      </button>
+                      <div class="list">
+                        <For each={group().items} keyed={(i) => i.id}>
+                          {(item) => (
+                            <InboxRow
+                              item={item()}
+                              resolving={busy().has(item().id)}
+                              leaving={leaving().has(item().id)}
+                              onAnswer={(v) => void answer(item(), v)}
+                              onDismiss={() => void dismiss(item())}
+                            />
+                          )}
+                        </For>
+                        <For each={group().drafts} keyed={(d) => d.id}>
+                          {(draft) => (
+                            <div class="inbox-item" tabindex="-1" role="group" aria-label={draftTitle(draft().channel, draft().to)}>
+                              <DraftCard draft={draft()} agent={agent()} inline />
+                            </div>
+                          )}
+                        </For>
+                      </div>
+                    </section>
                   </div>
-                </section>
+                </div>
               );
             }}
           </For>
@@ -337,60 +398,77 @@ export function InboxList(props: InboxProps) {
   );
 }
 
-function InboxRow(props: { item: InboxItem; onAnswer: (value: string) => void; onDismiss: () => void }) {
+function InboxRow(props: { item: InboxItem; resolving?: boolean; leaving?: boolean; onAnswer: (value: string) => void; onDismiss: () => void }) {
   const [own, setOwn] = createSignal("");
   const approval = () => isApproval(props.item);
   const sendOwn = (e: SubmitEvent) => {
     e.preventDefault();
-    if (own().trim()) props.onAnswer(own().trim());
+    if (own().trim() && !props.resolving) props.onAnswer(own().trim());
   };
   return (
-    <div class={["inbox-item", { "is-approval": approval() }]} tabindex="-1" role="group" aria-label={props.item.title}>
-      <div class="inbox-text">
-        <p class="inbox-title">{props.item.title}</p>
-        <Show when={props.item.detail}>
-          <Show when={props.item.kind === "command"} fallback={<p class="inbox-detail">{props.item.detail}</p>}>
-            <pre class="inbox-command">{props.item.detail}</pre>
-          </Show>
-        </Show>
-        <p class="inbox-meta">
-          <Show when={approval()} fallback={<>Question · asked {relativeTime(props.item.createdAt ?? Date.now())}</>}>
-            <span class="inbox-kind">Needs your OK</span> · counts as Deny after 2 minutes
-          </Show>
-        </p>
-      </div>
-      <div class="inbox-options" role="group" aria-label="Answers">
-        <For each={optionsInOrder(props.item)}>
-          {(option) => {
-            const recommended = () => option.value === props.item.recommended;
-            return (
-              <button class={recommended() ? "primary small inbox-recommended" : "ghost small"} onClick={() => props.onAnswer(option.value)}>
-                {option.label}
-                <Show when={recommended()}>
-                  <span class="inbox-pick">Recommended</span>
-                </Show>
+    <div class={["inbox-slot", { leaving: !!props.leaving }]}>
+      <div class="inbox-slot-inner">
+        <div class={["inbox-item", { "is-approval": approval(), resolving: !!props.resolving }]} tabindex="-1" role="group" aria-label={props.item.title}>
+          <div class="inbox-text">
+            <p class="inbox-title">{props.item.title}</p>
+            <Show when={props.item.detail}>
+              <Show when={props.item.kind === "command"} fallback={<p class="inbox-detail">{props.item.detail}</p>}>
+                <pre class="inbox-command">{props.item.detail}</pre>
+              </Show>
+            </Show>
+            <p class="inbox-meta">
+              <Show when={approval()} fallback={<>Question · asked {relativeTime(props.item.createdAt ?? Date.now())}</>}>
+                <span class="inbox-kind">Needs your OK</span> · counts as Deny after 2 minutes
+              </Show>
+            </p>
+          </div>
+          <div class="inbox-options" role="group" aria-label="Answers">
+            <For each={optionsInOrder(props.item)}>
+              {(option) => {
+                const recommended = () => option.value === props.item.recommended;
+                const tone = () =>
+                  approval()
+                    ? recommended()
+                      ? option.value === "deny"
+                        ? "danger-primary small inbox-recommended"
+                        : "primary small inbox-recommended"
+                      : option.value === "deny"
+                        ? "ghost danger small"
+                        : "ghost small"
+                    : recommended()
+                      ? "ghost small inbox-recommended inbox-recommended-choice"
+                      : "ghost small";
+                return (
+                  <button class={tone()} disabled={!!props.resolving} onClick={() => props.onAnswer(option.value)}>
+                    {option.label}
+                    <Show when={recommended()}>
+                      <span class="inbox-pick">Recommended</span>
+                    </Show>
+                  </button>
+                );
+              }}
+            </For>
+          </div>
+          <Show when={!approval()}>
+            <form class="inbox-own" onSubmit={sendOwn}>
+              <input
+                aria-label="Answer in your own words"
+                placeholder="Or answer in your own words"
+                maxlength={2000}
+                disabled={!!props.resolving}
+                value={own()}
+                onInput={(e) => setOwn(e.currentTarget.value)}
+              />
+              <button type="submit" class="ghost small" disabled={!!props.resolving || !own().trim()}>
+                Send
               </button>
-            );
-          }}
-        </For>
+              <button type="button" class="ghost small" disabled={!!props.resolving} onClick={props.onDismiss}>
+                Dismiss
+              </button>
+            </form>
+          </Show>
+        </div>
       </div>
-      <Show when={!approval()}>
-        <form class="inbox-own" onSubmit={sendOwn}>
-          <input
-            aria-label="Answer in your own words"
-            placeholder="Or answer in your own words"
-            maxlength={2000}
-            value={own()}
-            onInput={(e) => setOwn(e.currentTarget.value)}
-          />
-          <button type="submit" class="ghost small" disabled={!own().trim()}>
-            Send
-          </button>
-          <button type="button" class="ghost small" onClick={props.onDismiss}>
-            Dismiss
-          </button>
-        </form>
-      </Show>
     </div>
   );
 }

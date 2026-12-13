@@ -60,16 +60,25 @@ export default function Helpers(props: { agent: Agent }) {
     const onPointer = (e: PointerEvent) => {
       if (open() && !anchor.contains(e.target as Node)) setOpen(false);
     };
+    const onFocusIn = (e: FocusEvent) => {
+      if (open() && !anchor.contains(e.target as Node)) setOpen(false);
+    };
     const onKey = (e: KeyboardEvent) => {
       if (open() && e.key === "Escape") {
+        if (document.querySelector('[aria-modal="true"]')) {
+          setOpen(false);
+          return;
+        }
         e.stopPropagation();
         setOpen(false);
       }
     };
     document.addEventListener("pointerdown", onPointer);
+    document.addEventListener("focusin", onFocusIn, true);
     document.addEventListener("keydown", onKey, true);
     return () => {
       document.removeEventListener("pointerdown", onPointer);
+      document.removeEventListener("focusin", onFocusIn, true);
       document.removeEventListener("keydown", onKey, true);
     };
   });

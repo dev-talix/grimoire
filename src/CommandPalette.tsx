@@ -137,7 +137,7 @@ export default function CommandPalette(props: {
       e.preventDefault();
       e.stopPropagation();
       props.onClose();
-    } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    } else if (!e.metaKey && !e.ctrlKey && !e.altKey && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
       e.preventDefault();
       e.stopPropagation();
       if (count) setActive((i) => (i + (e.key === "ArrowDown" ? 1 : count - 1)) % count);

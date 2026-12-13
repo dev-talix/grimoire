@@ -24,6 +24,7 @@ import {
   CopyIcon,
   EditIcon,
   FileIcon,
+  FolderIcon,
   GearIcon,
   GlobeIcon,
   MemoryIcon,
@@ -282,9 +283,14 @@ export default function Chat(props: {
   };
   const files = createComposerFiles(setActionError, filesAllowed);
   let recognition: SpeechRecognitionLike | undefined;
+  let chatEl!: HTMLElement;
+  let dockEl!: HTMLElement;
   let list!: HTMLDivElement;
+  let timelineColumn!: HTMLDivElement;
   let input!: HTMLTextAreaElement;
   let stickToBottom = true;
+  let jumpTimer: number | undefined;
+  onCleanup(() => clearTimeout(jumpTimer));
 
   const messages = () => props.store.messages;
   const lastText = () => messages()[messages().length - 1]?.text;
@@ -304,6 +310,7 @@ export default function Chat(props: {
   };
   const folder = () => props.agent.workspace.split("/").filter(Boolean).pop() ?? props.agent.workspace;
   const [picking, setPicking] = createSignal(false);
+  let modelBtn: HTMLButtonElement | undefined;
   const modelLabel = () => runningModelName(props.agent);
   const pickModel = (model: string, effort: string) =>
     run(async () => props.onAgentUpdated(await api.updateAgent(props.agent.id, changesFor(props.agent, { model, effort }))));
@@ -346,20 +353,36 @@ export default function Chat(props: {
     });
   const openChat = (chat: ChatInfo) =>
     run(async () => {
-      if (chat.current) return setChatsOpen(false);
+      if (chat.current) {
+        setChatsOpen(false);
+        input?.focus();
+        return;
+      }
       stickToBottom = true;
       await showChat(await api.openChat(props.agent.id, chat.id));
     });
-  const renameChat = (chat: ChatInfo, title: string) =>
-    run(async () => {
+  const renameChat = async (chat: ChatInfo, title: string): Promise<boolean> => {
+    setActionError("");
+    try {
       await api.renameChat(chat.id, title);
       await refreshChats();
-    });
-  const deleteChat = (chat: ChatInfo) =>
-    run(async () => {
+      return true;
+    } catch (e) {
+      setActionError(errorText(e));
+      return false;
+    }
+  };
+  const deleteChat = async (chat: ChatInfo): Promise<boolean> => {
+    setActionError("");
+    try {
       await api.deleteChat(chat.id);
       await refreshChats();
-    });
+      return true;
+    } catch (e) {
+      setActionError(errorText(e));
+      return false;
+    }
+  };
 
   onMountAsync(async (keep) => {
     keep(
@@ -397,9 +420,11 @@ export default function Chat(props: {
     if (!row) return;
     stickToBottom = false;
     row.scrollIntoView({ block: "center" });
-    row.classList.remove("jumped");
+    clearTimeout(jumpTimer);
+    for (const prev of list.querySelectorAll(".jumped")) prev.classList.remove("jumped");
     void row.offsetWidth; // Restart the highlight when jumping to the same message twice.
     row.classList.add("jumped");
+    jumpTimer = window.setTimeout(() => row.classList.remove("jumped"), 1600);
   };
 
   createEffect(
@@ -429,9 +454,20 @@ export default function Chat(props: {
   createEffect(
     () => [messages().length, lastText(), props.busy],
     () => {
-      if (stickToBottom) list.scrollTop = list.scrollHeight;
+      if (stickToBottom) requestAnimationFrame(() => { if (list) list.scrollTop = list.scrollHeight; });
     },
   );
+
+  // Keep the bottom message unclipped when async strips (like the ledger) or markdown reflow resize the viewport.
+  onSettled(() => {
+    const pin = () => {
+      if (stickToBottom && list) list.scrollTop = list.scrollHeight;
+    };
+    const observer = new ResizeObserver(pin);
+    observer.observe(list);
+    if (timelineColumn) observer.observe(timelineColumn);
+    return () => observer.disconnect();
+  });
 
   const run = async (action: () => Promise<unknown>) => {
     setActionError("");
@@ -442,25 +478,59 @@ export default function Chat(props: {
     }
   };
 
+  const maxInputHeight = () => {
+    const chatHeight = chatEl?.clientHeight ?? 0;
+    if (!chatHeight) return 240;
+    const aboveTimeline = list ? Math.max(0, list.offsetTop) : 52;
+    const dockChrome = dockEl ? Math.max(0, dockEl.offsetHeight - input.offsetHeight) : 72;
+    // Preserve transcript and picker clearance above the composer so the footer and Send button never overflow short windows.
+    const minAboveComposer = Math.min(156, Math.floor(chatHeight * 0.34));
+    const rawCap = Math.min(240, chatHeight - aboveTimeline - dockChrome - minAboveComposer);
+    const cs = getComputedStyle(input);
+    const padY = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
+    const lineH = parseFloat(cs.lineHeight) || 21;
+    // Snap down to whole text lines (at least 1 full line) so short windows never slice a draft line in half.
+    const lines = Math.max(1, Math.floor((rawCap - padY) / lineH));
+    return Math.round(padY + lines * lineH);
+  };
   const fitInput = () => {
+    const cap = maxInputHeight();
+    input.style.maxHeight = `${cap}px`;
     input.style.height = "auto";
-    input.style.height = `${Math.min(input.scrollHeight, 240)}px`;
+    input.style.height = `${Math.min(input.scrollHeight, cap)}px`;
   };
   const resize = () => {
     flush(); // Measure the textarea after the draft change reaches the DOM.
     fitInput();
   };
-  // The composer narrows when familiar settings open beside the chat, so the draft fits itself again.
+  // Refit the draft when the composer narrows, the window height changes, or strips above/inside the dock change height.
   onSettled(() => {
     let width = input.clientWidth;
+    let chatHeight = chatEl?.clientHeight ?? 0;
+    let listTop = list?.offsetTop ?? 0;
+    fitInput();
     const observer = new ResizeObserver(() => {
-      if (input.clientWidth === width) return;
-      width = input.clientWidth;
+      const nextWidth = input.clientWidth;
+      const nextHeight = chatEl?.clientHeight ?? 0;
+      const nextTop = list?.offsetTop ?? 0;
+      if (nextWidth === width && nextHeight === chatHeight && nextTop === listTop) return;
+      width = nextWidth;
+      chatHeight = nextHeight;
+      listTop = nextTop;
       fitInput();
     });
     observer.observe(input);
+    if (chatEl) observer.observe(chatEl);
+    if (list) observer.observe(list);
     return () => observer.disconnect();
   });
+  createEffect(
+    () => [files.items().length, actionError(), offline()],
+    () => {
+      flush();
+      fitInput();
+    },
+  );
 
   const stopDictation = () => recognition?.stop();
   onCleanup(stopDictation);
@@ -532,7 +602,7 @@ export default function Chat(props: {
   };
 
   return (
-    <section class={["chat", { compact: !!props.compact }]} data-slot="chat" {...files.dropTarget}>
+    <section ref={chatEl} class={["chat", { compact: !!props.compact }]} data-slot="chat" {...files.dropTarget}>
       <Show when={files.dragging()}>
         <DropOverlay />
       </Show>
@@ -544,18 +614,32 @@ export default function Chat(props: {
             {(home) => <HostBadge agent={props.agent} host={`on ${home().name}`} />}
           </Show>
           <Show when={!props.compact && filesAllowed()}>
-            <span class="crumb-sep" aria-hidden="true">
-              /
-            </span>
             <Show
-              when={props.agent.host}
+              when={props.agent.host || folder().toLowerCase() !== props.agent.name.toLowerCase()}
               fallback={
-                <button class="crumb-link" title={`Open ${props.agent.workspace} in Finder`} onClick={() => run(() => api.openWorkspace(props.agent.id))}>
-                  {folder()}
+                <button
+                  class="icon-button crumb-folder"
+                  aria-label={`Open ${props.agent.workspace} in Finder`}
+                  title={`Open ${props.agent.workspace} in Finder`}
+                  onClick={() => run(() => api.openWorkspace(props.agent.id))}
+                >
+                  <FolderIcon />
                 </button>
               }
             >
-              {(host) => <HostBadge agent={props.agent} host={host()} title={`Runs in ${props.agent.workspace} on ${host()} over SSH, without Grimoire's tools`} />}
+              <span class="crumb-sep" aria-hidden="true">
+                /
+              </span>
+              <Show
+                when={props.agent.host}
+                fallback={
+                  <button class="crumb-link" title={`Open ${props.agent.workspace} in Finder`} onClick={() => run(() => api.openWorkspace(props.agent.id))}>
+                    {folder()}
+                  </button>
+                }
+              >
+                {(host) => <HostBadge agent={props.agent} host={host()} title={`Runs in ${props.agent.workspace} on ${host()} over SSH, without Grimoire's tools`} />}
+              </Show>
             </Show>
           </Show>
           <Show when={!remote()}>
@@ -679,7 +763,7 @@ export default function Chat(props: {
           stickToBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 80;
         }}
       >
-        <div class="timeline-column">
+        <div class="timeline-column" ref={timelineColumn}>
           <Show when={props.store.hasOlder()}>
             <button class="mini-link load-older" onClick={loadOlder}>
               Load earlier messages
@@ -749,7 +833,7 @@ export default function Chat(props: {
         </div>
       </div>
 
-      <footer class="composer-dock" data-slot="composer">
+      <footer ref={dockEl} class="composer-dock" data-slot="composer">
         <Show when={actionError()}>
           <p class="error-box composer-error" role="alert">
             {actionError()}
@@ -787,6 +871,7 @@ export default function Chat(props: {
           />
           <div class="composer-footer">
             <button
+              ref={modelBtn}
               class="chip"
               aria-haspopup={acp() ? undefined : "menu"}
               aria-expanded={acp() ? undefined : picking() ? "true" : "false"}
@@ -806,7 +891,7 @@ export default function Chat(props: {
               <Show when={props.agent.effort}>{(effort) => <span class="chip-effort">{effortName(effort())}</span>}</Show>
             </button>
             <Show when={picking()}>
-              <ModelPicker agent={props.agent} onPick={pickModel} onClose={() => setPicking(false)} />
+              <ModelPicker agent={props.agent} trigger={() => modelBtn} onPick={pickModel} onClose={() => setPicking(false)} />
             </Show>
             <Show when={!local()}>
               <span class="chip-sep" aria-hidden="true" />

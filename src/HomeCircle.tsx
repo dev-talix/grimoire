@@ -1,6 +1,7 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
 import BotAvatar, { type Mood } from "./BotAvatar";
 import { PROVIDER_NAMES, relativeTime, type Agent, type Coven, type Routine, type Workflow } from "./api";
+import { runningModelName } from "./models";
 import "./home.css";
 
 import { arc, arcBetween, covenSectors, curve, NODE_RING, OUTER_RING, RUNES, seat, spellLinks, type Link } from "./circle";
@@ -166,7 +167,13 @@ export default function HomeCircle(props: {
                 <BotAvatar avatar={agent.avatar} size={small() ? 34 : 44} mood={props.mood(agent.id)} />
               </span>
               <span class="circle-name">{agent.name}</span>
-              <span class="circle-sub">{props.busy[agent.id] ? "Working" : PROVIDER_NAMES[agent.provider]}</span>
+              <span class="circle-sub">
+                {props.busy[agent.id]
+                  ? "Working"
+                  : runningModelName(agent) === "Default model"
+                    ? PROVIDER_NAMES[agent.provider]
+                    : runningModelName(agent)}
+              </span>
             </button>
           );
         }}

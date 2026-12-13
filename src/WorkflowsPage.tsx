@@ -18,6 +18,7 @@ import {
 } from "./api";
 import { describeCheck, fromDrafts, progressLabel, stepGroups, toDrafts, type DraftStep } from "./spells";
 import { ExportButton } from "./ImportExport";
+import { PlusIcon } from "./icons";
 import "./workflows.css";
 
 type Run = Omit<WorkflowProgress, "workflowId">;
@@ -203,7 +204,7 @@ export default function WorkflowsPage(props: {
         <span class="hint">Summon a familiar first.</span>
       </Show>
       <button class="primary" disabled={noAgents()} onClick={() => setEditing("new")}>
-        New spell
+        <PlusIcon /> New spell
       </button>
     </>
   );
@@ -420,7 +421,7 @@ function StepChain(props: { workflow: Workflow; agents: Map<string, Agent>; prog
                 return (
                   <span class="wf-check-mark" role="img" aria-label={describeCheck(check, index)} title={describeCheck(check, index)}>
                     <CheckIcon />
-                    {check.goTo + 1}
+                    <span>Step {check.goTo + 1}</span>
                   </span>
                 );
               }}

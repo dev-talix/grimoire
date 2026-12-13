@@ -1,6 +1,7 @@
 import type { Draft, InboxItem, InboxOption } from "../api";
 import type { Message } from "./api";
 import { isApproval, optionsInOrder } from "../inboxList";
+import { markdownToPlainText } from "../markdownCore";
 
 export type PhoneEvent =
   | { kind: "message"; payload: Message }
@@ -111,10 +112,59 @@ export function timeAgo(ms: number, now = Date.now()): string {
   return "just now";
 }
 
+/** Human-friendly conversation timestamp with date context when a message is from an earlier day. */
+export function formatStamp(ms: number, now = Date.now()): string {
+  const date = new Date(ms);
+  const current = new Date(now);
+  const time = date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  const sameDay =
+    date.getFullYear() === current.getFullYear() &&
+    date.getMonth() === current.getMonth() &&
+    date.getDate() === current.getDate();
+  if (sameDay) return time;
+  const yesterday = new Date(current);
+  yesterday.setDate(current.getDate() - 1);
+  const isYesterday =
+    date.getFullYear() === yesterday.getFullYear() &&
+    date.getMonth() === yesterday.getMonth() &&
+    date.getDate() === yesterday.getDate();
+  if (isYesterday) return `Yesterday · ${time}`;
+  const day = date.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  return `${day} · ${time}`;
+}
+
 const progress = { queued: "Queued", stopped: "Stopped", paused: "Paused", cancelled: "Cancelled", interrupted: "Interrupted" };
 
 export function messageStatus(status: Message["status"]) {
   return status === "done" || status === "streaming" ? "" : progress[status];
+}
+
+/** Strips Markdown formatting via the lexer for clean previews, preserving literal punctuation and code. */
+export function plainPreview(text: string): string {
+  return markdownToPlainText(text);
+}
+
+const PROVIDER_LABELS: Record<string, string> = {
+  claude: "Claude",
+  codex: "Codex",
+  copilot: "GitHub Copilot",
+  ollama: "Ollama",
+  lmstudio: "LM Studio",
+};
+
+/** Turns raw model IDs like "claude-haiku-5-5" or "gpt-6.2-sol" into readable display names. */
+export function displayModel(model: string | null | undefined, provider: string): string {
+  if (!model) return PROVIDER_LABELS[provider] ?? provider;
+  const claude = /^claude-([a-z]+)-(\d+)-(\d+)/.exec(model);
+  if (claude) return `${claude[1][0].toUpperCase()}${claude[1].slice(1)} ${claude[2]}.${claude[3]}`;
+  if (/^gpt-/i.test(model)) {
+    return model
+      .split("-")
+      .map((part, i) => (i === 0 ? "GPT" : part.charAt(0).toUpperCase() + part.slice(1)))
+      .join(" ")
+      .replace(/^GPT /, "GPT-");
+  }
+  return model;
 }
 
 export type AudioPhase = "idle" | "listening" | "finishing" | "speaking" | "waiting";
@@ -186,4 +236,206 @@ export function callNumber(text: string): string | null {
   if (!line) return null;
   const number = line.slice(line.indexOf(":") + 1).trim().replace(/[ ()-]/g, "");
   return /^\+[1-9]\d{6,14}$/.test(number) ? number : null;
+}
+
+/**
+ * Recent pointer velocity in px/ms along the latest direction-consistent movement
+ * (positive downward, negative upward), ignoring sub-3px finger-lift tremors and
+ * decaying to 0 when the user pauses before release.
+ */
+export function recentDragVelocity(samples: readonly { y: number; t: number }[], now: number): number {
+  if (samples.length < 2) return 0;
+  const last = samples[samples.length - 1];
+  if (now - last.t > 90) return 0;
+  let dir = 0;
+  for (let i = samples.length - 2; i >= 0 && last.t - samples[i].t <= 100; i--) {
+    const net = last.y - samples[i].y;
+    if (Math.abs(net) >= 3) {
+      dir = Math.sign(net);
+      break;
+    }
+  }
+  if (dir === 0) return 0;
+  let first = samples[samples.length - 2];
+  let reverseAccum = 0;
+  for (let i = samples.length - 2; i >= 0 && last.t - samples[i].t <= 100; i--) {
+    const dy = samples[i + 1].y - samples[i].y;
+    if (dy !== 0 && Math.sign(dy) !== dir) {
+      reverseAccum += Math.abs(dy);
+      if (reverseAccum >= 3) break;
+    } else if (dy !== 0) {
+      reverseAccum = 0;
+      first = samples[i];
+    } else {
+      first = samples[i];
+    }
+  }
+  const dt = Math.max(8, last.t - first.t);
+  return (last.y - first.y) / dt;
+}
+
+/**
+ * Duration and CSS cubic-bezier for dismissing a dragged sheet without a velocity jump.
+ * Paused releases ease-in from rest; moving releases use the actual remaining distance and
+ * match their initial slope (y1 / 0.2) to the finger's physical release speed, shortening
+ * duration as needed so even very short fast finishes never clip against the Bézier slope cap.
+ */
+export function sheetDismissMotion(
+  remaining: number,
+  velocity: number,
+): { flung: boolean; duration: number; easing: string } {
+  const dist = Math.max(1, remaining);
+  if (velocity <= 0.15) {
+    return {
+      flung: false,
+      duration: Math.round(Math.max(180, Math.min(240, dist * 0.85))),
+      easing: "cubic-bezier(0.32, 0, 0.67, 0)",
+    };
+  }
+  const maxSlopeDur = (4.75 * dist) / velocity;
+  const idealDur = (2.25 * dist) / velocity;
+  const duration = Math.max(1, Math.floor(Math.min(280, maxSlopeDur, Math.max(140, idealDur))));
+  const y1 = Math.max(0.02, Math.min(0.95, (velocity * duration * 0.2) / dist));
+  return {
+    flung: true,
+    duration,
+    easing: `cubic-bezier(0.2, ${y1.toFixed(3)}, 0.3, 1)`,
+  };
+}
+
+export const MAX_MESSAGE_CHARS = 20_000;
+
+export interface DraftSnapshot {
+  text: string;
+  file: File | null;
+  resized: boolean;
+}
+
+export type RestoreFileMode = "keep" | "replace" | "text-only";
+
+export interface RestoredSegment {
+  seq: number;
+  text: string;
+}
+
+export type MergeRestoredResult =
+  | { ok: true; draft: DraftSnapshot; segments: RestoredSegment[] }
+  | { ok: false; error: string };
+
+const compareSeq = (a: { seq: number }, b: { seq: number }) =>
+  a.seq === b.seq ? 0 : a.seq < b.seq ? -1 : 1;
+
+/**
+ * Insert a failed submission into the per-chat recovery queue ordered by pre-POST submission
+ * sequence so out-of-order network failures (B failing before A) always recover chronologically.
+ */
+export function insertFailedDraft<T extends { seq: number }>(queue: readonly T[], item: T): T[] {
+  return [...queue, item].sort(compareSeq);
+}
+
+/**
+ * Reconciles the current composer text against previously tracked sequence-ordered segments,
+ * anchoring both unchanged leading segments and unchanged trailing segments so editing either
+ * a restored draft or the unsent suffix preserves every segment's chronological `seq`.
+ */
+export function reconcileDraftSegments(
+  currentText: string,
+  prevSegments: readonly RestoredSegment[],
+): RestoredSegment[] {
+  const trimmed = currentText.trim();
+  if (!trimmed) return [];
+  if (prevSegments.length === 0) return [{ seq: Number.POSITIVE_INFINITY, text: trimmed }];
+
+  const joined = prevSegments.map((s) => s.text).join("\n");
+  if (trimmed === joined) return [...prevSegments];
+
+  let lead = 0;
+  let start = 0;
+  while (lead < prevSegments.length) {
+    const seg = prevSegments[lead].text;
+    if (trimmed.startsWith(seg, start)) {
+      const end = start + seg.length;
+      if (end === trimmed.length || trimmed[end] === "\n") {
+        start = end === trimmed.length ? end : end + 1;
+        lead++;
+        continue;
+      }
+    }
+    break;
+  }
+
+  let trail = 0;
+  let end = trimmed.length;
+  while (lead + trail < prevSegments.length) {
+    const seg = prevSegments[prevSegments.length - 1 - trail].text;
+    const candidateStart = end - seg.length;
+    if (
+      candidateStart >= start &&
+      trimmed.slice(candidateStart, end) === seg &&
+      (candidateStart === start || trimmed[candidateStart - 1] === "\n")
+    ) {
+      end = candidateStart === start ? candidateStart : candidateStart - 1;
+      trail++;
+      continue;
+    }
+    break;
+  }
+
+  const headSegs = prevSegments.slice(0, lead);
+  const tailSegs = trail > 0 ? prevSegments.slice(prevSegments.length - trail) : [];
+  const replaced = prevSegments.slice(lead, prevSegments.length - trail);
+  const middle = trimmed.slice(start, end).replace(/^\n+|\n+$/g, "");
+
+  if (!middle) return [...headSegs, ...tailSegs];
+  if (replaced.length === 1) {
+    return [...headSegs, { seq: replaced[0].seq, text: middle }, ...tailSegs];
+  }
+  if (replaced.length > 1) {
+    const seq = replaced.some((s) => !Number.isFinite(s.seq))
+      ? Number.POSITIVE_INFINITY
+      : Math.min(...replaced.map((s) => s.seq));
+    return [...headSegs, { seq, text: middle }, ...tailSegs];
+  }
+  if (tailSegs.length === 0) {
+    return [...headSegs, { seq: Number.POSITIVE_INFINITY, text: middle }];
+  }
+  const insertSeq = headSegs.length > 0 ? headSegs[headSegs.length - 1].seq : tailSegs[0].seq;
+  return [...headSegs, { seq: insertSeq, text: middle }, ...tailSegs];
+}
+
+/**
+ * Merge a recovered failed submission into the current draft in exact chronological `seq` order
+ * (handling auto-restored drafts, reverse-timing failures, and edits inside either restored or
+ * unsent text) while enforcing the 20,000-character message limit.
+ */
+export function mergeRestoredDraft(
+  current: DraftSnapshot,
+  failed: DraftSnapshot & { seq?: number },
+  opts?: { fileMode?: RestoreFileMode; replaceFile?: boolean; segments?: readonly RestoredSegment[]; maxChars?: number },
+): MergeRestoredResult {
+  const maxChars = opts?.maxChars ?? MAX_MESSAGE_CHARS;
+  const baseSegments = reconcileDraftSegments(current.text, opts?.segments ?? []);
+  const piece = failed.text.trim();
+  const nextSegments = piece
+    ? [...baseSegments, { seq: failed.seq ?? 0, text: piece }].sort(compareSeq)
+    : baseSegments;
+  const text = nextSegments.map((s) => s.text).join("\n");
+  if (text.length > maxChars) {
+    return {
+      ok: false,
+      error: `Combining these messages exceeds the ${maxChars.toLocaleString()}-character limit. Send or shorten your current draft first.`,
+    };
+  }
+  const mode: RestoreFileMode = opts?.fileMode ?? (opts?.replaceFile ? "replace" : "keep");
+  const useFailedFile = mode === "replace" ? !!failed.file : mode === "keep" && !current.file && !!failed.file;
+  const keepCurrent = !useFailedFile && !!current.file;
+  return {
+    ok: true,
+    segments: nextSegments,
+    draft: {
+      text,
+      file: useFailedFile ? failed.file : keepCurrent ? current.file : null,
+      resized: useFailedFile ? failed.resized : keepCurrent ? current.resized : false,
+    },
+  };
 }

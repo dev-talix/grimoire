@@ -336,7 +336,7 @@ function ProviderOverview(props: { open: () => void }) {
             ? local() === undefined ? "Checking…" : local() === null ? "Offline" : local()?.length ? "Ready" : "No models"
             : accounts() === null ? "Unavailable" : accountSummary(account());
           const state = () => local
-            ? local() === undefined ? "loading" : local()?.length ? "ok" : "off"
+            ? local() === undefined ? "loading" : local() === null ? "off" : local()?.length ? "ok" : "idle"
             : accounts() === null ? "off" : accountState(account());
           return (
             <span class="home-provider">

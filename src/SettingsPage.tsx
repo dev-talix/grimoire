@@ -3,7 +3,7 @@ import { createEffect, createSignal, For, lazy, Loading, Match, onSettled, Show,
 import type { JSX } from "@solidjs/web";
 import { api, createFetch, errorText, type Agent, type DockEdge, type Settings } from "./api";
 import BotAvatar from "./BotAvatar";
-import { Page, Segmented, Toggle } from "./ui";
+import { Page, rovingRadioKey, Segmented, Toggle, useFocusTrap } from "./ui";
 import { ThemePicker } from "./ThemeEditor";
 import { BackupSection } from "./ImportExport";
 import { BackgroundSection } from "./BackgroundSettings";
@@ -83,6 +83,7 @@ function GeneralSettings(props: { agents: Agent[] }) {
   const recordShortcut = (e: KeyboardEvent) => {
     if (!recording() || e.key === "Tab") return;
     e.preventDefault();
+    e.stopPropagation();
     if (e.key === "Escape") return setRecording(false);
     const next = shortcutFromKey(e);
     if (!next) return;
@@ -253,15 +254,32 @@ function AppearanceSettings() {
         <ThemePicker mode={mode()} agents={agents() ?? []} />
 
         <h2 class="section-title">App icon</h2>
-        <div class="icon-choices" role="radiogroup" aria-label="App icon">
+        <div
+          class="icon-choices"
+          role="radiogroup"
+          aria-label="App icon"
+          ref={(el) => {
+            el.dataset.radioGroup = "app-icon";
+          }}
+        >
           <For each={APP_ICONS}>
-            {(option) => (
+            {(option, index) => (
               <button
                 type="button"
                 role="radio"
                 aria-checked={appIcon() === option.value ? "true" : "false"}
+                tabindex={appIcon() === option.value ? 0 : -1}
                 class={["icon-choice", { selected: appIcon() === option.value }]}
                 onClick={() => setAppIcon(option.value)}
+                onKeyDown={(e) =>
+                  rovingRadioKey(
+                    e,
+                    index(),
+                    APP_ICONS.length,
+                    (next) => setAppIcon(APP_ICONS[next].value),
+                    e.currentTarget.closest<HTMLElement>('[role="radiogroup"]') ?? undefined,
+                  )
+                }
               >
                 <span class="icon-choice-art">
                   <For each={option.art}>{(src) => <img src={src} alt="" />}</For>
@@ -296,6 +314,12 @@ export const SETTINGS_SECTIONS: { id: SettingsSection; label: string; icon: () =
   { id: "skills", label: "Skills", icon: ScrollIcon, keywords: "skill.md agent skills instructions procedures github import" },
 ];
 
+const SETTINGS_GROUPS: { label: string; ids: SettingsSection[] }[] = [
+  { label: "Workspace", ids: ["general", "models", "usage", "skills"] },
+  { label: "Connections", ids: ["connectors", "channels", "links", "phone", "vault"] },
+  { label: "Preferences", ids: ["appearance", "notifications", "permissions", "updates"] },
+];
+
 export default function SettingsPage(props: { section?: SettingsSection; agents: Agent[] }) {
   const [section, setSection] = createSignal<SettingsSection>(props.section ?? "general");
   // Follow requests to jump to a section, like the sidebar's update notice.
@@ -306,88 +330,154 @@ export default function SettingsPage(props: { section?: SettingsSection; agents:
     },
   );
   const appVersion = createFetch(() => null, getVersion);
+  const byId = (id: SettingsSection) => SETTINGS_SECTIONS.find((item) => item.id === id)!;
+  let contentEl!: HTMLDivElement;
+  let navEl!: HTMLElement;
+
+  const trackOverflow = (el: HTMLElement) => {
+    const update = () => {
+      const more = el.scrollHeight - el.scrollTop - el.clientHeight > 12;
+      el.toggleAttribute("data-more-below", more);
+    };
+    update();
+    el.addEventListener("scroll", update, { passive: true });
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    if (el.firstElementChild) ro.observe(el.firstElementChild);
+    return () => {
+      el.removeEventListener("scroll", update);
+      ro.disconnect();
+    };
+  };
+
+  onSettled(() => (navEl ? trackOverflow(navEl) : undefined));
+
+  // Show a soft bottom scroll fade only while additional content sits below the viewport.
+  createEffect(section, () => {
+    let cleanup: (() => void) | undefined;
+    const raf = requestAnimationFrame(() => {
+      const body = contentEl?.querySelector<HTMLElement>(".page-body");
+      if (body) cleanup = trackOverflow(body);
+    });
+    return () => {
+      cancelAnimationFrame(raf);
+      cleanup?.();
+    };
+  });
+
   return (
     <div class="settings-shell">
-      <nav class="settings-nav" aria-label="Settings sections" data-tauri-drag-region>
-        <For each={SETTINGS_SECTIONS}>
-          {(item) => (
-            <button
-              type="button"
-              class={["nav-item", { active: section() === item.id }]}
-              aria-current={section() === item.id ? "page" : undefined}
-              onClick={() => setSection(item.id)}
-            >
-              <item.icon />
-              <span>{item.label}</span>
-            </button>
+      <nav ref={navEl} class="settings-nav" aria-label="Settings sections" data-tauri-drag-region>
+        <For each={SETTINGS_GROUPS}>
+          {(group) => (
+            <div class="settings-nav-section">
+              <div class="settings-nav-label">{group.label}</div>
+              <For each={group.ids}>
+                {(id) => {
+                  const item = byId(id);
+                  return (
+                    <button
+                      type="button"
+                      class={["nav-item", { active: section() === item.id }]}
+                      aria-current={section() === item.id ? "page" : undefined}
+                      onClick={() => setSection(item.id)}
+                    >
+                      <item.icon />
+                      <span>{item.label}</span>
+                    </button>
+                  );
+                }}
+              </For>
+            </div>
           )}
         </For>
       </nav>
-      <Switch>
-        <Match when={section() === "general"}>
-          <GeneralSettings agents={props.agents} />
-        </Match>
-        <Match when={section() === "models"}>
-          <ModelsPage />
-        </Match>
-        <Match when={section() === "appearance"}>
-          <AppearanceSettings />
-        </Match>
-        <Match when={section() === "notifications"}>
-          <NotificationsPage />
-        </Match>
-        <Match when={section() === "vault"}>
-          <VaultPage agents={props.agents} />
-        </Match>
-        <Match when={section() === "connectors"}>
-          <Loading fallback={<p role="status">Loading…</p>}>
-            <ConnectorsPage agents={props.agents} onOpenSection={setSection} />
-          </Loading>
-        </Match>
-        <Match when={section() === "permissions"}>
-          <PermissionsPage onOpenVault={() => setSection("vault")} />
-        </Match>
-        <Match when={section() === "links"}>
-          <LinkedMacsPage />
-        </Match>
-        <Match when={section() === "phone"}>
-          <PhonePage />
-        </Match>
-        <Match when={section() === "usage"}>
-          <UsagePage agents={props.agents} />
-        </Match>
-        <Match when={section() === "updates"}>
-          <UpdatesPage version={appVersion() ?? "0.5.0"} />
-        </Match>
-        <Match when={section() === "channels"}>
-          <Loading fallback={<p role="status">Loading…</p>}>
-            <ChannelsPage />
-          </Loading>
-        </Match>
-        <Match when={section() === "skills"}>
-          <Loading fallback={<p role="status">Loading…</p>}>
-            <SkillsPage agents={props.agents} />
-          </Loading>
-        </Match>
-      </Switch>
+      <div ref={contentEl} class="settings-content" data-section={section()}>
+        <Switch>
+          <Match when={section() === "general"}>
+            <GeneralSettings agents={props.agents} />
+          </Match>
+          <Match when={section() === "models"}>
+            <ModelsPage />
+          </Match>
+          <Match when={section() === "appearance"}>
+            <AppearanceSettings />
+          </Match>
+          <Match when={section() === "notifications"}>
+            <NotificationsPage />
+          </Match>
+          <Match when={section() === "vault"}>
+            <VaultPage agents={props.agents} />
+          </Match>
+          <Match when={section() === "connectors"}>
+            <Loading fallback={<p role="status">Loading…</p>}>
+              <ConnectorsPage agents={props.agents} onOpenSection={setSection} />
+            </Loading>
+          </Match>
+          <Match when={section() === "permissions"}>
+            <PermissionsPage onOpenVault={() => setSection("vault")} />
+          </Match>
+          <Match when={section() === "links"}>
+            <LinkedMacsPage />
+          </Match>
+          <Match when={section() === "phone"}>
+            <PhonePage />
+          </Match>
+          <Match when={section() === "usage"}>
+            <UsagePage agents={props.agents} />
+          </Match>
+          <Match when={section() === "updates"}>
+            <UpdatesPage version={appVersion() ?? "0.5.0"} />
+          </Match>
+          <Match when={section() === "channels"}>
+            <Loading fallback={<p role="status">Loading…</p>}>
+              <ChannelsPage />
+            </Loading>
+          </Match>
+          <Match when={section() === "skills"}>
+            <Loading fallback={<p role="status">Loading…</p>}>
+              <SkillsPage agents={props.agents} />
+            </Loading>
+          </Match>
+        </Switch>
+      </div>
     </div>
   );
 }
 
 /** Settings over the app, closed with the X, Escape, or a click outside. */
 export function SettingsDialog(props: { section: SettingsSection; agents: Agent[]; onClose: () => void }) {
+  let dialog!: HTMLDivElement;
+  const [closing, setClosing] = createSignal(false);
+  let closeTimer: number | undefined;
+  const dismiss = () => {
+    if (closing()) return;
+    setClosing(true);
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      props.onClose();
+      return;
+    }
+    closeTimer = window.setTimeout(() => props.onClose(), 140);
+  };
+  useFocusTrap(() => dialog);
   const onKey = (e: KeyboardEvent) => {
-    // A sheet opened from Settings (a vault item, the theme editor) takes Escape first.
-    if (e.key === "Escape" && !document.querySelector(".sheet-backdrop")) props.onClose();
+    // A sheet opened from Settings or an active shortcut recorder takes Escape first.
+    if (e.key === "Escape" && !e.defaultPrevented && !document.querySelector(".sheet-backdrop")) {
+      e.preventDefault();
+      dismiss();
+    }
   };
   onSettled(() => {
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    return () => {
+      clearTimeout(closeTimer);
+      window.removeEventListener("keydown", onKey);
+    };
   });
   return (
-    <div class="settings-backdrop" onClick={(e) => e.target === e.currentTarget && props.onClose()}>
-      <div class="settings-dialog" role="dialog" aria-modal="true" aria-label="Settings">
-        <button type="button" class="icon-button settings-close" aria-label="Close settings" title="Close (Esc)" onClick={props.onClose}>
+    <div class={["settings-backdrop", { closing: closing() }]} onClick={(e) => e.target === e.currentTarget && dismiss()}>
+      <div ref={dialog} class={["settings-dialog", { closing: closing() }]} role="dialog" aria-modal="true" aria-label="Settings" tabindex="-1">
+        <button type="button" class="icon-button settings-close" aria-label="Close settings" title="Close (Esc)" onClick={dismiss}>
           <CloseIcon />
         </button>
         <SettingsPage agents={props.agents} section={props.section} />

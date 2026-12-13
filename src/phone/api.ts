@@ -19,6 +19,7 @@ export interface Familiar {
   provider: string;
   acceptsFiles?: boolean;
   home?: { name: string; online: boolean };
+  chatId?: string | null;
   recent?: Pick<Message, "role" | "text" | "status" | "createdAt">;
   model: string | null;
   avatar: Avatar;

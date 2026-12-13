@@ -9,9 +9,9 @@ import { Meter, planName } from "./UsagePage";
 
 const AcpRegistry = lazy(() => import("./AcpRegistry"));
 
-export function accountState(status: ProviderStatus | undefined): "loading" | "ok" | "unknown" | "off" {
+export function accountState(status: ProviderStatus | undefined): "loading" | "ok" | "unknown" | "idle" | "off" {
   if (!status) return "loading";
-  if (!status.installed || status.signedIn === false) return "off";
+  if (!status.installed || status.signedIn === false) return "idle";
   return status.signedIn ? "ok" : "unknown";
 }
 
@@ -35,7 +35,7 @@ function LocalModels(props: { provider: "ollama" | "lmstudio"; refresh: number }
   const state = () => catalog() === undefined ? "Checking…" : catalog() === null ? "Unavailable" : catalog()?.length ? "Ready" : "No models";
   return (
     <div class="list-row settings-row">
-      <span class="status-dot" data-state={catalog() === undefined ? "loading" : catalog() === null ? "off" : catalog()?.length ? "ok" : "unknown"} aria-hidden="true" />
+      <span class="status-dot" data-state={catalog() === undefined ? "loading" : catalog() === null ? "off" : catalog()?.length ? "ok" : "idle"} aria-hidden="true" />
       <ProviderLogo provider={props.provider} />
       <div class="list-main">
         <div class="model-heading">

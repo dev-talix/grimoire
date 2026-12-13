@@ -144,6 +144,5 @@
 }
 
 .agent-form .template-entry {
-  align-self: center;
-  margin-top: -6px;
+  flex-shrink: 0;
 }

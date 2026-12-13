@@ -9,8 +9,10 @@ import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.net.ConnectivityManager;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
 import android.webkit.GeolocationPermissions;
@@ -29,6 +31,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.activity.ComponentActivity;
+import androidx.activity.OnBackPressedCallback;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.core.graphics.Insets;
@@ -80,6 +83,8 @@ public final class MainActivity extends ComponentActivity {
     private String openTab;
     private boolean opening;
     private boolean destroyed;
+    private boolean canGoBack;
+    private OnBackPressedCallback backCallback;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -139,6 +144,30 @@ public final class MainActivity extends ComponentActivity {
         setContentView(root);
         WindowCompat.getInsetsController(getWindow(), root).setAppearanceLightStatusBars(!night);
         WindowCompat.getInsetsController(getWindow(), root).setAppearanceLightNavigationBars(!night);
+
+        // Only intercept Back when the page reports a dismissible conversation, review, or sheet;
+        // leaving this disabled on root screens allows Android's native predictive back-to-home preview.
+        backCallback = new OnBackPressedCallback(false) {
+            @Override
+            public void handleOnBackPressed() {
+                WebView current = web;
+                if (current == null || !ready) {
+                    setEnabled(false);
+                    getOnBackPressedDispatcher().onBackPressed();
+                    setEnabled(canGoBack);
+                    return;
+                }
+                current.evaluateJavascript("typeof window.grimoireBack==='function'&&window.grimoireBack()", value -> {
+                    if (!"true".equals(value) && !destroyed) {
+                        setEnabled(false);
+                        getOnBackPressedDispatcher().onBackPressed();
+                        setEnabled(canGoBack);
+                    }
+                });
+            }
+        };
+        getOnBackPressedDispatcher().addCallback(this, backCallback);
+
         web.loadUrl(START);
     }
 
@@ -153,6 +182,7 @@ public final class MainActivity extends ComponentActivity {
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         settings.setSupportMultipleWindows(false);
         settings.setJavaScriptCanOpenWindowsAutomatically(false);
+        settings.setTextZoom(Math.round(getResources().getConfiguration().fontScale * 100f));
         CookieManager.getInstance().setAcceptCookie(false);
         CookieManager.getInstance().setAcceptThirdPartyCookies(view, false);
         WebView.setWebContentsDebuggingEnabled((getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0);
@@ -196,6 +226,8 @@ public final class MainActivity extends ComponentActivity {
                 speaking.silence();
                 ready = false;
                 opening = false;
+                canGoBack = false;
+                if (backCallback != null) backCallback.setEnabled(false);
             }
 
             @Override
@@ -381,6 +413,23 @@ public final class MainActivity extends ComponentActivity {
             case "push":
                 PushService.register(this, permissions, reply);
                 break;
+            case "haptic": {
+                String style = text(message, "style");
+                runOnUiThread(() -> {
+                    if (web != null) performHaptic(web, style);
+                });
+                reply.ok("null");
+                break;
+            }
+            case "nav": {
+                boolean next = message.optBoolean("canGoBack", false);
+                runOnUiThread(() -> {
+                    canGoBack = next;
+                    if (backCallback != null) backCallback.setEnabled(next);
+                });
+                reply.ok("null");
+                break;
+            }
             default:
                 reply.fail("Unknown action: " + action);
         }
@@ -403,6 +452,20 @@ public final class MainActivity extends ComponentActivity {
                 reply.fail("Couldn't read the connection status on this phone.");
             }
         });
+    }
+
+    private static void performHaptic(WebView view, String style) {
+        int constant = HapticFeedbackConstants.KEYBOARD_TAP;
+        if ("success".equals(style)) {
+            constant = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                    ? HapticFeedbackConstants.CONFIRM : HapticFeedbackConstants.CONTEXT_CLICK;
+        } else if ("warning".equals(style) || "error".equals(style)) {
+            constant = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                    ? HapticFeedbackConstants.REJECT : HapticFeedbackConstants.LONG_PRESS;
+        } else if ("medium".equals(style)) {
+            constant = HapticFeedbackConstants.CONTEXT_CLICK;
+        }
+        view.performHapticFeedback(constant);
     }
 
     private void request(JSONObject message, Reply reply) {

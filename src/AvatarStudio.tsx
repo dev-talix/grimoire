@@ -2,8 +2,13 @@ import { createSignal, For, onCleanup } from "solid-js";
 import BotAvatar, { type Mood } from "./BotAvatar";
 import { EYES, PALETTE, SHAPES, isHexColor, randomAvatar, type Avatar, type PartOption } from "./avatar";
 import { ShuffleIcon } from "./icons";
+import { rovingRadioKey } from "./roving";
 
 type PartKey = "shape" | "eyes";
+
+function radioMove(e: KeyboardEvent, index: number, total: number, onSelect: (next: number) => void, group: HTMLElement) {
+  rovingRadioKey(e, index, total, onSelect, group, '[role="radio"], input[type="color"]');
+}
 
 function PartRow<K extends PartKey>(props: {
   title: string;
@@ -12,12 +17,13 @@ function PartRow<K extends PartKey>(props: {
   avatar: Avatar;
   onChange: (avatar: Avatar) => void;
 }) {
+  let groupEl!: HTMLDivElement;
   return (
-    <div class="studio-row" role="radiogroup" aria-label={props.title}>
+    <div ref={groupEl} class="studio-row" role="radiogroup" aria-label={props.title}>
       <span class="studio-label">{props.title}</span>
-      <div class="studio-options">
+      <div class={["studio-options", { "shape-grid": props.part === "shape" }]}>
         <For each={props.options}>
-          {(option) => {
+          {(option, index) => {
             const variant = (): Avatar => ({ ...props.avatar, [props.part]: option.value });
             const selected = () => props.avatar[props.part] === option.value;
             return (
@@ -26,9 +32,19 @@ function PartRow<K extends PartKey>(props: {
                 role="radio"
                 class={["studio-option", { selected: selected() }]}
                 aria-checked={selected() ? "true" : "false"}
+                tabindex={selected() ? 0 : -1}
                 aria-label={`${props.title}: ${option.label}`}
                 title={option.label}
                 onClick={() => props.onChange(variant())}
+                onKeyDown={(e) =>
+                  radioMove(
+                    e,
+                    index(),
+                    props.options.length,
+                    (next) => props.onChange({ ...props.avatar, [props.part]: props.options[next].value }),
+                    groupEl,
+                  )
+                }
               >
                 <BotAvatar avatar={variant()} size={28} alive={false} />
               </button>
@@ -49,6 +65,7 @@ export default function AvatarStudio(props: { avatar: Avatar; name: string; onCh
   const previewMood = () => PREVIEW_MOODS[step()];
   const custom = () => !PALETTE.some((p) => p.value === props.avatar.color);
   const setColor = (color: string) => isHexColor(color) && props.onChange({ ...props.avatar, color: color.toLowerCase() });
+  let colorGroup!: HTMLDivElement;
 
   return (
     <div class="studio">
@@ -61,22 +78,37 @@ export default function AvatarStudio(props: { avatar: Avatar; name: string; onCh
       <div class="studio-controls">
         <PartRow title="Shape" part="shape" options={SHAPES} avatar={props.avatar} onChange={props.onChange} />
         <PartRow title="Eyes" part="eyes" options={EYES} avatar={props.avatar} onChange={props.onChange} />
-        <div class="studio-row" role="radiogroup" aria-label="Color">
+        <div ref={colorGroup} class="studio-row" role="radiogroup" aria-label="Color">
           <span class="studio-label">Color</span>
           <div class="studio-options swatches">
             <For each={PALETTE}>
-              {(swatch) => (
-                <button
-                  type="button"
-                  role="radio"
-                  class={["swatch", { selected: props.avatar.color === swatch.value }]}
-                  aria-checked={props.avatar.color === swatch.value ? "true" : "false"}
-                  aria-label={`Color: ${swatch.label}`}
-                  title={swatch.label}
-                  style={{ "--swatch": swatch.value }}
-                  onClick={() => setColor(swatch.value)}
-                />
-              )}
+              {(swatch, index) => {
+                const selected = () => props.avatar.color === swatch.value;
+                return (
+                  <button
+                    type="button"
+                    role="radio"
+                    class={["swatch", { selected: selected() }]}
+                    aria-checked={selected() ? "true" : "false"}
+                    tabindex={selected() ? 0 : -1}
+                    aria-label={`Color: ${swatch.label}`}
+                    title={swatch.label}
+                    style={{ "--swatch": swatch.value }}
+                    onClick={() => setColor(swatch.value)}
+                    onKeyDown={(e) =>
+                      radioMove(
+                        e,
+                        index(),
+                        PALETTE.length + 1,
+                        (next) => {
+                          if (next < PALETTE.length) setColor(PALETTE[next].value);
+                        },
+                        colorGroup,
+                      )
+                    }
+                  />
+                );
+              }}
             </For>
             <label
               class={["swatch custom", { selected: custom() }]}
@@ -86,8 +118,20 @@ export default function AvatarStudio(props: { avatar: Avatar; name: string; onCh
               <input
                 type="color"
                 aria-label="Custom color"
+                tabindex={custom() ? 0 : -1}
                 value={props.avatar.color}
                 onInput={(e) => setColor(e.currentTarget.value)}
+                onKeyDown={(e) =>
+                  radioMove(
+                    e,
+                    PALETTE.length,
+                    PALETTE.length + 1,
+                    (next) => {
+                      if (next < PALETTE.length) setColor(PALETTE[next].value);
+                    },
+                    colorGroup,
+                  )
+                }
               />
             </label>
           </div>

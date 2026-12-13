@@ -3,6 +3,8 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+  max-height: 76px;
+  overflow-y: auto;
   margin: 0;
   padding: 12px 12px 0;
   list-style: none;
