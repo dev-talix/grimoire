@@ -1,66 +1,249 @@
-import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, onSettled, Show } from "solid-js";
+import { renderMarkdown } from "../markdownCore";
 import { api, errorText, type Familiar, type Message } from "./api";
-import { device, keepScreenAwake, native } from "./native";
-import { type AudioPhase, callNumber, canSubmit, encodeFile, messageStatus, smallerPhoto, timeAgo, uploadLimit, voiceAnswer, voiceProgress } from "./logic";
+import { device, haptic, keepScreenAwake, native } from "./native";
+import { type AudioPhase, MAX_MESSAGE_CHARS, type RestoreFileMode, callNumber, canSubmit, displayModel, encodeFile, formatStamp, messageStatus, plainPreview, smallerPhoto, timeAgo, uploadLimit, voiceAnswer, voiceProgress } from "./logic";
 import { FamiliarFace } from "./Face";
 
-export function ChatList(props: { familiars: Familiar[]; busy: string[]; onOpen: (id: string) => void }) {
+export type ChatDraft = { text: string; file: File | null; resized: boolean };
+export type QueuedFailedDraft = ChatDraft & { seq: number };
+export type FailedSend = { drafts: QueuedFailedDraft[]; error: string };
+
+export function ChatList(props: {
+  familiars: Familiar[];
+  loaded?: boolean;
+  offline?: boolean;
+  retrying?: boolean;
+  retryError?: string;
+  onRetry?: () => void;
+  busy: string[];
+  pendingCount: (id: string) => number;
+  onOpen: (id: string) => void;
+}) {
   return (
     <section class="page" aria-label="Chat">
       <h1 class="page-title">Chat</h1>
       <Show when={props.familiars.length === 0}>
-        <div class="empty">
-          <p class="empty-title">No familiars yet</p>
-          <p>Create one on this Mac or turn on Linked chat for this phone in your Mac’s Phone settings.</p>
-        </div>
+        <Show
+          when={props.loaded !== false}
+          fallback={
+            <Show
+              when={props.offline}
+              fallback={<p class="hint" role="status">Checking your Mac…</p>}
+            >
+              <div class="card brief-offline" role="status">
+                <p class="card-detail">Familiars load when your Mac is back.</p>
+                <Show when={props.retryError}>
+                  <p class="error-box" role="alert">{props.retryError}</p>
+                </Show>
+                <button type="button" class="ghost" disabled={props.retrying} onClick={() => props.onRetry?.()}>
+                  {props.retrying ? "Retrying…" : "Try again"}
+                </button>
+              </div>
+            </Show>
+          }
+        >
+          <div class="empty">
+            <p class="empty-title">No familiars yet</p>
+            <p>Create one on this Mac or turn on Linked chat for this phone in your Mac’s Phone settings.</p>
+          </div>
+        </Show>
       </Show>
-      <ul class="familiars">
-        <For each={[...props.familiars].sort((a, b) => (b.recent?.createdAt ?? 0) - (a.recent?.createdAt ?? 0))}>
-          {(f) => (
-            <li>
-              <button class="familiar-row" disabled={f.home?.online === false} aria-label={`Chat with ${f.name}`} onClick={() => props.onOpen(f.id)} style={{ "--agent": f.avatar.color }}>
-                <FamiliarFace familiar={f} size={44} working={props.busy.includes(f.id)} />
-                <span class="familiar-text">
-                  <span class="row-summary">
-                    <span class="familiar-name">{f.name}</span>
-                    <Show when={f.recent}>{(last) => <span class="hint">{timeAgo(last().createdAt)}</span>}</Show>
+      <Show when={props.familiars.length > 0}>
+        <ul class="familiars familiars-card">
+          <For each={[...props.familiars].sort((a, b) => (b.recent?.createdAt ?? 0) - (a.recent?.createdAt ?? 0))} keyed={(f) => f.id}>
+            {(f) => (
+              <li>
+                <button
+                  class="familiar-row"
+                  data-familiar-id={f().id}
+                  disabled={f().home?.online === false}
+                  aria-label={`Chat with ${f().name}`}
+                  onClick={() => props.onOpen(f().id)}
+                  style={{ "--agent": f().avatar.color }}
+                >
+                  <span class="familiar-avatar-wrap">
+                    <FamiliarFace familiar={f()} size={42} working={props.busy.includes(f().id)} />
                   </span>
-                  <span class="familiar-meta">{f.home && f.home.name + " · "}{f.home?.online === false ? "Offline" : props.busy.includes(f.id) ? "Working…" :
-                    f.recent ? (messageStatus(f.recent.status) ? messageStatus(f.recent.status) + " · " : f.recent.role === "user" ? "You · " : "") + (f.recent.text || "Attachment") : f.model || f.provider}</span>
-                </span>
-                <span class="chevron" aria-hidden="true">
-                  ›
-                </span>
-              </button>
-            </li>
-          )}
-        </For>
-      </ul>
+                  <span class="familiar-text">
+                    <span class="row-summary">
+                      <span class="familiar-name">{f().name}</span>
+                      <Show when={props.pendingCount(f().id) > 0}>
+                        <span class="familiar-pending">{props.pendingCount(f().id)} waiting</span>
+                      </Show>
+                      <Show when={f().recent}>
+                        {(last) => <span class="familiar-time">{timeAgo(last().createdAt)}</span>}
+                      </Show>
+                    </span>
+                    <span class="familiar-meta">
+                      {f().home && f().home!.name + " · "}
+                      {f().home?.online === false
+                        ? "Offline"
+                        : props.busy.includes(f().id)
+                          ? "Working…"
+                          : f().recent
+                            ? (messageStatus(f().recent!.status) ? messageStatus(f().recent!.status) + " · " : f().recent!.role === "user" ? "You · " : "") +
+                              (plainPreview(f().recent!.text) || (f().recent!.text.trim() ? "Code snippet" : "Attachment"))
+                            : displayModel(f().model, f().provider)}
+                    </span>
+                  </span>
+                  <span class="chevron" aria-hidden="true">
+                    ›
+                  </span>
+                </button>
+              </li>
+            )}
+          </For>
+        </ul>
+      </Show>
     </section>
   );
 }
 
 const VISIBLE_ROLES = new Set<Message["role"]>(["user", "assistant", "error"]);
 
-export function Conversation(props: { familiar: Familiar; canStop: boolean; active: boolean; historyError: string; retry: () => void; messages: Message[]; busy: boolean; onBack: () => void; onSent: (m: Message) => void }) {
-  const [text, setText] = createSignal("");
+function sameDay(a: number, b: number) {
+  const x = new Date(a);
+  const y = new Date(b);
+  return x.getFullYear() === y.getFullYear() && x.getMonth() === y.getMonth() && x.getDate() === y.getDate();
+}
+
+export function Conversation(props: {
+  familiar: Familiar;
+  canStop: boolean;
+  active: boolean;
+  offline: boolean;
+  pendingCount: number;
+  onOpenInbox: () => void;
+  historyError: string;
+  historyLoaded: boolean;
+  animateEnter?: boolean;
+  liveIds?: Set<number>;
+  seenIds?: Set<number>;
+  retry: () => void;
+  messages: Message[];
+  busy: boolean;
+  draft: ChatDraft;
+  failedSend?: FailedSend;
+  onClearFailedSend?: () => void;
+  onRestoreFailedSend?: (fileMode?: RestoreFileMode) => void;
+  claimSendSeq?: () => number;
+  onSendFailed?: (submitted: QueuedFailedDraft, error: string) => void;
+  onDraftChange: (patch: Partial<ChatDraft>) => void;
+  initialScroll?: number;
+  onScrollChange?: (top: number) => void;
+  swipeProgress?: number;
+  swipePhase?: "idle" | "dragging" | "committing" | "cancelling";
+  onBack: () => void;
+  onSent: (m: Message) => void;
+}) {
   const [sending, setSending] = createSignal(false);
   const [error, setError] = createSignal("");
-  const [file, setFile] = createSignal<File | null>(null);
   const [resizing, setResizing] = createSignal(false);
-  const [resized, setResized] = createSignal(false);
   const [stopPrompt, setStopPrompt] = createSignal(false);
   const [audio, setAudio] = createSignal<AudioPhase>("idle");
   const [handsFree, setHandsFree] = createSignal(false);
   const [explain, setExplain] = createSignal(false);
   const [awaiting, setAwaiting] = createSignal<number | null>(null);
+  const [entering, setEntering] = createSignal(
+    (props.animateEnter ?? true) && !window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+  );
+  const [pendingSubmission, setPendingSubmission] = createSignal<ChatDraft | null>(null);
+  const text = () => pendingSubmission()?.text ?? props.draft.text;
+  const file = () => pendingSubmission()?.file ?? props.draft.file;
+  const resized = () => pendingSubmission()?.resized ?? props.draft.resized;
+  const setText = (next: string | ((current: string) => string)) =>
+    props.onDraftChange({ text: typeof next === "function" ? next(props.draft.text) : next });
+  const setFile = (next: File | null) => props.onDraftChange({ file: next });
+  const setResized = (next: boolean) => props.onDraftChange({ resized: next });
+
   const recording = () => audio() === "listening" || audio() === "finishing";
   let version = 0;
   let disposed = false;
   let picker!: HTMLInputElement;
+  let textareaEl!: HTMLTextAreaElement;
   let list!: HTMLDivElement;
-  let stick = true;
-  const shown = () => props.messages.filter((m) => VISIBLE_ROLES.has(m.role) && (m.text || m.attachments?.length || m.status !== "done"));
+  let stick = props.initialScroll === undefined;
+  let initialRestored = false;
+  let seededHistory = false;
+  const knownIds = new Set<number>();
+  const freshIds = new Set<number>();
+
+  const supportsFieldSizing = typeof CSS !== "undefined" && typeof CSS.supports === "function" && CSS.supports("field-sizing", "content");
+
+  const syncComposerHeight = () => {
+    if (!textareaEl) return;
+    if (supportsFieldSizing) {
+      textareaEl.style.height = "";
+      return;
+    }
+    textareaEl.style.height = "";
+    if (!text()) return;
+    const borders = textareaEl.offsetHeight - textareaEl.clientHeight;
+    textareaEl.style.height = "0px";
+    textareaEl.style.minHeight = "0px";
+    const needed = Math.max(44, Math.min(textareaEl.scrollHeight + borders, 160));
+    textareaEl.style.minHeight = "";
+    textareaEl.style.height = `${needed}px`;
+  };
+
+  const shown = createMemo(() =>
+    props.messages.filter((m) => VISIBLE_ROLES.has(m.role) && (m.text || m.attachments?.length || m.status !== "done")),
+  );
+  // Seed initial history once the history fetch completes (even if empty), so only genuinely live messages animate.
+  createEffect(
+    () => [props.historyLoaded, shown().length] as const,
+    ([loaded]) => {
+      if (!seededHistory && loaded) {
+        seededHistory = true;
+        for (const item of shown()) {
+          if (!freshIds.has(item.id) && !props.liveIds?.has(item.id)) knownIds.add(item.id);
+        }
+        if (!initialRestored && list && props.initialScroll !== undefined) {
+          initialRestored = true;
+          requestAnimationFrame(() => {
+            if (list) list.scrollTop = props.initialScroll!;
+          });
+        }
+      }
+    },
+  );
+  const goBack = () => {
+    if (props.swipePhase === "committing") return;
+    haptic("light");
+    props.onBack();
+  };
+  // Key rows by primitive message ID so streaming deltas update text in place without remounting or replaying bubble animations.
+  const shownIds = createMemo(() => shown().map((m) => m.id));
+  const byId = createMemo(() => new Map(shown().map((m, idx) => [m.id, { m, idx }])));
+
+  onSettled(() => {
+    const enterTimer = window.setTimeout(() => setEntering(false), 210);
+    requestAnimationFrame(syncComposerHeight);
+    let ro: ResizeObserver | undefined;
+    if (textareaEl && !supportsFieldSizing) {
+      ro = new ResizeObserver(() => syncComposerHeight());
+      ro.observe(textareaEl);
+    }
+    const onResize = () => syncComposerHeight();
+    window.addEventListener("resize", onResize);
+    document.addEventListener("visibilitychange", onResize);
+    if (list && props.initialScroll !== undefined) {
+      requestAnimationFrame(() => {
+        if (list) list.scrollTop = props.initialScroll!;
+      });
+    }
+    return () => {
+      clearTimeout(enterTimer);
+      ro?.disconnect();
+      window.removeEventListener("resize", onResize);
+      document.removeEventListener("visibilitychange", onResize);
+    };
+  });
+
+  createEffect(text, () => {
+    requestAnimationFrame(syncComposerHeight);
+  });
 
   // Stay at the bottom as replies stream in, unless the person scrolled up to read.
   createEffect(
@@ -109,7 +292,9 @@ export function Conversation(props: { familiar: Familiar; canStop: boolean; acti
     setError(errorText(e));
   };
 
+  let filePickToken = 0;
   const selectFile = async (selected: File) => {
+    const pick = ++filePickToken;
     setExplain(false);
     setFile(null);
     setError("");
@@ -120,41 +305,70 @@ export function Conversation(props: { familiar: Familiar; canStop: boolean; acti
     }
     setResizing(true);
     try {
-      setFile(await smallerPhoto(selected));
+      const smaller = await smallerPhoto(selected);
+      if (disposed || pick !== filePickToken) return;
+      setFile(smaller);
       setResized(true);
     } catch (e) {
-      setError(errorText(e));
+      if (!disposed && pick === filePickToken) setError(errorText(e));
     } finally {
-      setResizing(false);
+      if (!disposed && pick === filePickToken) setResizing(false);
     }
   };
 
   const send = async (dictated?: string) => {
-    const body = (dictated ?? text()).trim();
-    const selected = file();
+    const isDictated = dictated !== undefined;
+    const rawText = isDictated ? dictated : props.draft.text;
+    const body = rawText.trim();
+    const selected = isDictated ? null : props.draft.file;
+    const wasResized = isDictated ? false : props.draft.resized;
     if ((!body && !selected) || sending() || resizing() || !props.active) return;
-    if (!canSubmit(audio(), handsFree(), dictated !== undefined, !!selected)) return;
+    if (!canSubmit(audio(), handsFree(), isDictated, !!selected)) return;
     const id = ++version;
+    const seq = props.claimSendSeq?.() ?? id;
+    filePickToken++;
     const agent = props.familiar.id;
     setSending(true);
     setError("");
+    let claimedDraft = false;
     try {
       const upload = selected ? await encodeFile(selected) : undefined;
-      if (id !== version) return;
+      if (id !== version || disposed) return;
+      // Keep the in-flight submission local to this mounted conversation and clear the shared
+      // editable draft immediately so resets, hands-free turns, and chat switches never leave stale text.
+      claimedDraft = true;
+      setPendingSubmission({ text: rawText, file: selected, resized: wasResized });
+      if (!isDictated) {
+        props.onDraftChange({ text: "", file: null, resized: false });
+      }
       const sent = await api.post(agent, body, upload);
       if (disposed) return;
+      setPendingSubmission(null);
+      haptic("light");
+      freshIds.add(sent.id);
       props.onSent(sent);
-      setText("");
-      setFile(null);
+      if (textareaEl) textareaEl.style.height = "";
       stick = true;
       if (id === version && handsFree()) {
         setAudio("waiting");
         setAwaiting(sent.id);
       }
     } catch (e) {
-      if (id === version) failed(e);
+      const errMsg = errorText(e);
+      const leaving = disposed || props.swipePhase === "committing";
+      if (claimedDraft) {
+        const submitted: QueuedFailedDraft = { text: rawText, file: selected, resized: wasResized, seq };
+        if (!leaving) setPendingSubmission(null);
+        // Always route claimed submission failures through App's epoch-aware recovery handler
+        // so untouched recovered drafts sweep cleanly on reset and queued failures never overwrite each other.
+        props.onSendFailed?.(submitted, errMsg);
+      }
+      if (id === version && !leaving) {
+        quiet();
+        if (!claimedDraft) setError(errMsg);
+      }
     } finally {
-      setSending(false);
+      if (!disposed) setSending(false);
     }
   };
 
@@ -170,9 +384,12 @@ export function Conversation(props: { familiar: Familiar; canStop: boolean; acti
       if (id !== version || document.hidden) return;
       setAudio("idle");
       if (!words) return quiet();
-      setText((current) => [current.trimEnd(), words].filter(Boolean).join(" "));
-      if (continuous && props.active && !props.busy) await send(words);
-      else quiet();
+      if (continuous && props.active && !props.busy) {
+        await send(words);
+      } else {
+        setText((current) => [current.trimEnd(), words].filter(Boolean).join(" "));
+        quiet();
+      }
     } catch (e) {
       if (id === version) failed(e);
     }
@@ -223,37 +440,72 @@ export function Conversation(props: { familiar: Familiar; canStop: boolean; acti
   const stop = async () => {
     quiet();
     setStopPrompt(false);
+    haptic("warning");
     try { await api.stop(props.familiar.id); }
     catch (e) { setError(errorText(e)); }
   };
 
   const fine = window.matchMedia("(pointer: fine)").matches;
 
+  const swipeStyle = () => ({
+    "--agent": props.familiar.avatar.color,
+    "--swipe-x": String(props.swipeProgress ?? 0),
+  });
+
   return (
-    <section class="conversation" aria-label={`Chat with ${props.familiar.name}`} style={{ "--agent": props.familiar.avatar.color }}>
+    <section
+      class={[
+        "conversation",
+        {
+          entering: entering() && (props.swipePhase ?? "idle") === "idle",
+          dragging: props.swipePhase === "dragging",
+          committing: props.swipePhase === "committing",
+          cancelling: props.swipePhase === "cancelling",
+        },
+      ]}
+      onAnimationEnd={() => setEntering(false)}
+      aria-label={`Chat with ${props.familiar.name}`}
+      style={swipeStyle()}
+    >
       <div class="conversation-head">
-        <button class="icon-button" aria-label="All familiars" onClick={props.onBack}>
+        <button class="icon-button" aria-label="All familiars" onClick={goBack}>
           <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M12.5 4.5 7 10l5.5 5.5" />
           </svg>
         </button>
-        <FamiliarFace familiar={props.familiar} size={28} working={props.busy} />
+        <FamiliarFace familiar={props.familiar} size={30} working={props.busy} />
         <div class="conversation-title">
           <h1>{props.familiar.name}</h1>
-          <p>{props.familiar.home && props.familiar.home.name + " · "}{props.familiar.home?.online === false ? "Offline" : props.busy ? "Working…" : props.familiar.model || props.familiar.provider}</p>
+          <p>
+            {props.familiar.home && props.familiar.home.name + " · "}
+            {props.offline
+              ? "Offline · Retrying"
+              : props.familiar.home?.online === false
+                ? "Offline"
+                : props.busy
+                  ? "Working…"
+                  : displayModel(props.familiar.model, props.familiar.provider)}
+          </p>
         </div>
         <Show when={props.busy && props.canStop}>
-          <button class="ghost danger" disabled={!props.active} onClick={() => setStopPrompt(true)}>Stop</button>
+          <button class="ghost danger head-action" disabled={!props.active} onClick={() => setStopPrompt(true)}>Stop</button>
         </Show>
         <Show when={native && !props.busy && !handsFree() && audio() === "idle"}>
-          <button class="ghost" disabled={!props.active || sending() || resizing() || !!text().trim() || !!file()} onClick={() => setExplain(!explain())}>Voice chat</button>
+          <button class="ghost head-action" disabled={!props.active || sending() || resizing() || !!text().trim() || !!file()} onClick={() => setExplain(!explain())}>Voice chat</button>
         </Show>
       </div>
+      <Show when={props.pendingCount > 0}>
+        <button class="conversation-banner" onClick={props.onOpenInbox}>
+          <span>{props.familiar.name} has {props.pendingCount === 1 ? "a request" : `${props.pendingCount} requests`} waiting</span>
+          <span class="conversation-banner-action">Review ›</span>
+        </button>
+      </Show>
       <div
         class="messages"
         ref={list}
         onScroll={() => {
           stick = list.scrollHeight - list.scrollTop - list.clientHeight < 60;
+          props.onScrollChange?.(list.scrollTop);
         }}
       >
         <Show when={props.historyError}>
@@ -261,22 +513,64 @@ export function Conversation(props: { familiar: Familiar; canStop: boolean; acti
           <button class="ghost" onClick={props.retry}>Reload chat</button>
         </Show>
         <Show when={shown().length === 0 && !props.historyError}>
-          <p class="messages-empty">Say hello to {props.familiar.name}.</p>
+          <Show
+            when={props.historyLoaded}
+            fallback={<p class="messages-empty" role="status">Loading messages…</p>}
+          >
+            <p class="messages-empty">Say hello to {props.familiar.name}.</p>
+          </Show>
         </Show>
-        <For each={shown()}>
-          {(m) => (
-            <div class={["bubble", m.role, { streaming: m.status === "streaming" }]}>
-              <For each={m.attachments}>{(a) => <p class="file-name">{a.name} · {Math.ceil(a.size / 1024)} KB</p>}</For>
-              {m.text || (m.status === "streaming" ? "…" : "")}
-              <Show when={messageStatus(m.status)}>{(status) => <p class="hint">{status()}</p>}</Show>
-              <Show when={native && m.role === "assistant" && m.status === "done" && m.text && audio() === "idle" && !handsFree()}>
-                <Show when={callNumber(m.text)}>
-                  {(number) => <a class="dial-number" href={`tel:${number()}`}>Open Phone for {number()}</a>}
-                </Show>
-                <button class="read-aloud" disabled={!props.active || sending()} onClick={() => void speak(m.text)}>Read aloud</button>
+        <For each={shownIds()}>
+          {(id) => {
+            const entry = () => byId().get(id);
+            const m = () => entry()!.m;
+            const prev = () => {
+              const idx = entry()?.idx ?? 0;
+              return idx > 0 ? shown()[idx - 1] : undefined;
+            };
+            const showStamp = () => {
+              const p = prev();
+              return !p || m().createdAt - p.createdAt > 15 * 60_000 || !sameDay(m().createdAt, p.createdAt);
+            };
+            const renderedHtml = createMemo(() =>
+              m().role === "assistant" && m().status !== "streaming" && m().text
+                ? renderMarkdown(m().text, { externalLinks: true })
+                : "",
+            );
+            const fromLive = !!props.liveIds?.has(id);
+            if (fromLive) props.liveIds?.delete(id);
+            const fresh = freshIds.has(id) || fromLive || (seededHistory && !knownIds.has(id) && !props.seenIds?.has(id));
+            knownIds.add(id);
+            return (
+              <Show when={entry()}>
+                <>
+                  <Show when={showStamp()}>
+                    <div class="message-stamp">{formatStamp(m().createdAt)}</div>
+                  </Show>
+                  <div class={["bubble", m().role, { streaming: m().status === "streaming", fresh }]}>
+                    <For each={m().attachments}>{(a) => <p class="file-name">{a.name} · {Math.ceil(a.size / 1024)} KB</p>}</For>
+                    <Show
+                      when={m().role === "assistant" && m().status !== "streaming" && m().text}
+                      fallback={
+                        <div class="bubble-plain">
+                          {m().text || (m().status === "streaming" ? "…" : "")}
+                        </div>
+                      }
+                    >
+                      <div class="bubble-md" innerHTML={renderedHtml()} />
+                    </Show>
+                    <Show when={messageStatus(m().status)}>{(status) => <p class="hint">{status()}</p>}</Show>
+                    <Show when={native && m().role === "assistant" && m().status === "done" && m().text && audio() === "idle" && !handsFree()}>
+                      <Show when={callNumber(m().text)}>
+                        {(number) => <a class="dial-number" href={`tel:${number()}`}>Open Phone for {number()}</a>}
+                      </Show>
+                      <button class="read-aloud" disabled={!props.active || sending()} onClick={() => void speak(m().text)}>Read aloud</button>
+                    </Show>
+                  </div>
+                </>
               </Show>
-            </div>
-          )}
+            );
+          }}
         </For>
       </div>
       <div class="composer-tools">
@@ -309,15 +603,64 @@ export function Conversation(props: { familiar: Familiar; canStop: boolean; acti
         <Show when={resizing()}><p class="hint" role="status">Making a smaller copy…</p></Show>
         <Show when={file()}>{(selected) => (
           <div class="speech-controls"><span class="file-name">{selected().name}{resized() ? " · Smaller JPEG copy" : ""}</span>
-            <button class="ghost" disabled={sending()} onClick={() => setFile(null)}>Remove</button>
+            <button type="button" class="ghost" disabled={sending()} onClick={() => { filePickToken++; setFile(null); }}>Remove</button>
           </div>
         )}</Show>
-      <Show when={error()}>
-        <p class="error-box composer-error" role="alert">
-          {error()}
-        </p>
-      </Show>
+        <Show when={props.failedSend?.drafts[0]}>
+          {(head) => {
+            const count = () => props.failedSend?.drafts.length ?? 1;
+            const fileConflict = () => !!(file() && head().file);
+            const hasFailedText = () => head().text.trim().length > 0;
+            const suffix = () => (count() > 1 ? ` (1 of ${count()})` : "");
+            return (
+              <div class="speech-controls" role="status">
+                <span>
+                  {!hasFailedText() && head().file
+                    ? `Previous attachment (${head().file!.name}) didn't send.${suffix()}`
+                    : fileConflict()
+                      ? `Previous message (${head().file!.name}) didn't send.${suffix()}`
+                      : `Previous message didn't send.${suffix()}`}
+                </span>
+                <Show when={fileConflict() && hasFailedText()}>
+                  <button
+                    type="button"
+                    class="ghost"
+                    disabled={resizing() || sending()}
+                    onClick={() => props.onRestoreFailedSend?.("text-only")}
+                  >
+                    Restore text
+                  </button>
+                </Show>
+                <button
+                  type="button"
+                  class="ghost"
+                  disabled={resizing() || sending()}
+                  onClick={() => {
+                    filePickToken++;
+                    props.onRestoreFailedSend?.(fileConflict() ? "replace" : "keep");
+                  }}
+                >
+                  {fileConflict()
+                    ? "Replace file"
+                    : !hasFailedText() && head().file
+                      ? "Restore file"
+                      : count() > 1
+                        ? `Restore 1 of ${count()}`
+                        : "Restore"}
+                </button>
+                <button type="button" class="ghost" onClick={() => props.onClearFailedSend?.()}>Dismiss</button>
+              </div>
+            );
+          }}
+        </Show>
       </div>
+      <Show when={error() || props.failedSend?.error}>
+        {(msg) => (
+          <p class="error-box composer-error" role="alert">
+            {msg()}
+          </p>
+        )}
+      </Show>
       <form
         class="composer"
         onSubmit={(e) => {
@@ -338,17 +681,18 @@ export function Conversation(props: { familiar: Familiar; canStop: boolean; acti
           </button>
         </Show>
         <textarea
+          ref={textareaEl}
           disabled={sending() || resizing() || handsFree() || recording()}
-          maxlength={20000}
+          maxlength={MAX_MESSAGE_CHARS}
           rows={1}
           aria-label={`Message ${props.familiar.name}`}
-          placeholder={`Message ${props.familiar.name}`}
+          placeholder={props.familiar.name.length > 18 ? "Message" : `Message ${props.familiar.name}`}
           value={text()}
           onInput={(e) => {
             setExplain(false);
+            if (error()) setError("");
             setText(e.currentTarget.value);
-            e.currentTarget.style.height = "auto";
-            e.currentTarget.style.height = `${Math.min(e.currentTarget.scrollHeight, 160)}px`;
+            syncComposerHeight();
           }}
           onKeyDown={(e) => {
             if (fine && e.key === "Enter" && !e.shiftKey && !e.isComposing) {

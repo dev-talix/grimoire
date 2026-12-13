@@ -1,4 +1,4 @@
-import { createMemo, createSignal, flush, For, Match, Show, Switch } from "solid-js";
+import { createEffect, createMemo, createSignal, flush, For, Match, onSettled, Show, Switch } from "solid-js";
 import BotAvatar from "./BotAvatar";
 import {
   api,
@@ -15,7 +15,7 @@ import {
   type RoomMessageEvent,
 } from "./api";
 import { inkFor } from "./avatar";
-import { PlusIcon, RoomIcon, SendIcon, StopIcon, TrashIcon } from "./icons";
+import { ChevronIcon, PlusIcon, RoomIcon, SendIcon, StopIcon, TrashIcon } from "./icons";
 import { openLinks, renderMarkdown } from "./markdown";
 import {
   appendRoomChunk,
@@ -28,7 +28,7 @@ import {
   upsertRoomMessage,
 } from "./roomState";
 import { classifyTool } from "./timeline";
-import { EmptyState, Sheet } from "./ui";
+import { EmptyState, Sheet, useSheetClose } from "./ui";
 import "./chat.css";
 import "./rooms.css";
 
@@ -55,6 +55,33 @@ export default function RoomsPage(props: { agents: Agent[]; onOpenAgent: (id: st
   });
   const agentById = (id: string | null) => props.agents.find((a) => a.id === id);
   const open = () => rooms().find((r) => r.id === openId());
+  let roomListBody!: HTMLDivElement;
+
+  const updateRoomScroll = () => {
+    if (!roomListBody) return;
+    const moreLeft = roomListBody.scrollLeft > 4;
+    const moreRight = roomListBody.scrollWidth - roomListBody.scrollLeft - roomListBody.clientWidth > 4;
+    roomListBody.toggleAttribute("data-more-left", moreLeft);
+    roomListBody.toggleAttribute("data-more-right", moreRight);
+  };
+
+  onSettled(() => {
+    updateRoomScroll();
+    const ro = new ResizeObserver(updateRoomScroll);
+    if (roomListBody) ro.observe(roomListBody);
+    return () => ro.disconnect();
+  });
+
+  createEffect(
+    () => [openId(), rooms().length],
+    () => {
+      requestAnimationFrame(() => {
+        const active = roomListBody?.querySelector<HTMLElement>(".room-row.active");
+        active?.scrollIntoView({ inline: "nearest", block: "nearest" });
+        updateRoomScroll();
+      });
+    },
+  );
 
   return (
     <section class="rooms" data-slot="page">
@@ -65,7 +92,7 @@ export default function RoomsPage(props: { agents: Agent[]; onOpenAgent: (id: st
             <PlusIcon />
           </button>
         </header>
-        <div class="room-list-body">
+        <div class="room-list-body" ref={roomListBody} onScroll={updateRoomScroll}>
           <For each={rooms()}>
             {(room) => (
               <button
@@ -184,15 +211,22 @@ function NewRoom(props: { agents: Agent[]; onClose: () => void; onCreated: (room
         </Show>
         <div class="form-actions">
           <span class="spacer" />
-          <button type="button" class="ghost" onClick={props.onClose}>
-            Cancel
-          </button>
+          <CancelRoomButton fallback={props.onClose} />
           <button type="submit" class="primary" disabled={saving() || picked().length < 2}>
             Create room
           </button>
         </div>
       </form>
     </Sheet>
+  );
+}
+
+function CancelRoomButton(props: { fallback: () => void }) {
+  const close = useSheetClose(props.fallback);
+  return (
+    <button type="button" class="ghost" onClick={close}>
+      Cancel
+    </button>
   );
 }
 
@@ -213,15 +247,32 @@ function RoomThread(props: { room: Room; agents: Agent[]; onOpenAgent: (id: stri
   const agentById = (id: string | null) => props.agents.find((a) => a.id === id);
   const nameOf = (id: string) => members().find((m) => m.agentId === id)?.name ?? agentById(id)?.name ?? "A familiar";
 
+  let pinned = true;
   const atBottom = () => !log || log.scrollHeight - log.scrollTop - log.clientHeight < 80;
+  const pinToBottom = () => {
+    if (!log) return;
+    log.scrollTop = log.scrollHeight;
+    pinned = true;
+  };
   const follow = (update: () => void) => {
     const stick = atBottom();
     update();
     if (stick && log) {
       flush();
-      log.scrollTop = log.scrollHeight;
+      pinToBottom();
     }
   };
+
+  onSettled(() => {
+    if (!log) return;
+    const ro = new ResizeObserver(() => {
+      if (pinned) pinToBottom();
+    });
+    ro.observe(log);
+    const column = log.firstElementChild;
+    if (column) ro.observe(column);
+    return () => ro.disconnect();
+  });
 
   onMountAsync(async (keep) => {
     keep(
@@ -247,7 +298,8 @@ function RoomThread(props: { room: Room; agents: Agent[]; onOpenAgent: (id: stri
       setSpeaking(thread.speaking);
       setQueue(thread.queue);
       setHasOlder(thread.hasOlder);
-      if (log) log.scrollTop = log.scrollHeight;
+      flush();
+      pinToBottom();
     } catch {
       setGone(true);
     }
@@ -308,30 +360,55 @@ function RoomThread(props: { room: Room; agents: Agent[]; onOpenAgent: (id: stri
           <h2 data-tauri-drag-region>{props.room.title}</h2>
           <span class="room-head-count">{members().length} familiars</span>
         </div>
-        <div class="room-members" role="list" aria-label="Familiars in this room">
+        <ul class="room-members" aria-label="Familiars in this room">
           <For each={members()}>
             {(m) => {
               const agent = () => agentById(m.agentId);
-              const state = () => (speaking() === m.agentId ? "speaking" : queue().includes(m.agentId) ? "waiting" : "");
+              const queueIndex = () => queue().indexOf(m.agentId);
+              const state = () => (speaking() === m.agentId ? "speaking" : queueIndex() >= 0 ? "waiting" : "");
+              const stateLabel = () =>
+                state() === "speaking" ? "Replying" : queueIndex() === 0 ? "Next" : queueIndex() > 0 ? `Queued #${queueIndex() + 1}` : "";
+              const accessibleLabel = () =>
+                state() === "speaking"
+                  ? `${m.name}, replying now — click to mention`
+                  : queueIndex() === 0
+                    ? `${m.name}, up next — click to mention`
+                    : queueIndex() > 0
+                      ? `${m.name}, queued #${queueIndex() + 1} — click to mention`
+                      : `Mention ${m.name}`;
               return (
-                <button
-                  role="listitem"
-                  class={["room-member", state()]}
-                  title={state() === "speaking" ? `${m.name} has the floor` : state() === "waiting" ? `${m.name} is waiting for the floor` : `Mention ${m.name}`}
-                  onClick={() => insertMention(m.name)}
-                >
-                  <Show when={agent()}>{(a) => <BotAvatar avatar={a().avatar} size={24} working={state() === "speaking"} />}</Show>
-                  <span>{m.name}</span>
-                </button>
+                <li class="room-member-item">
+                  <button
+                    type="button"
+                    class={["room-member", state()]}
+                    aria-label={accessibleLabel()}
+                    title={accessibleLabel()}
+                    onClick={() => insertMention(m.name)}
+                  >
+                    <Show when={agent()}>{(a) => <BotAvatar avatar={a().avatar} size={22} working={state() === "speaking"} />}</Show>
+                    <span class="room-member-name">{m.name}</span>
+                    <Show when={stateLabel()}>
+                      <span class="room-member-state">{stateLabel()}</span>
+                    </Show>
+                  </button>
+                </li>
               );
             }}
           </For>
-        </div>
+        </ul>
         <button class="icon-button" aria-label="Delete room" title="Delete room" onClick={remove}>
           <TrashIcon />
         </button>
       </header>
-      <div class="timeline" ref={log} role="log" aria-label={`Messages in ${props.room.title}`}>
+      <div
+        class="timeline"
+        ref={log}
+        role="log"
+        aria-label={`Messages in ${props.room.title}`}
+        onScroll={() => {
+          pinned = atBottom();
+        }}
+      >
         <div class="timeline-column">
           <Show when={gone()}>
             <p class="room-note">This room was deleted.</p>
@@ -403,7 +480,7 @@ function RoomThread(props: { room: Room; agents: Agent[]; onOpenAgent: (id: stri
             onSelect={(e) => setCaret(e.currentTarget.selectionStart)}
             onKeyDown={(e) => {
               const list = suggestions();
-              if (list.length && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+              if (list.length && !e.metaKey && !e.ctrlKey && !e.altKey && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
                 e.preventDefault();
                 setPicked((n) => n + (e.key === "ArrowDown" ? 1 : list.length - 1));
                 return;
@@ -450,7 +527,6 @@ function Mentions(props: { text: string; members: RoomMember[] }) {
 function RoomRow(props: { message: RoomMessage; members: RoomMember[]; agent?: Agent; target?: Agent }) {
   const m = () => props.message;
   const name = () => m().name ?? "A familiar who left";
-  const color = () => props.agent?.avatar.color ?? "var(--muted)";
   return (
     <Switch>
       <Match when={m().kind === "user"}>
@@ -465,9 +541,7 @@ function RoomRow(props: { message: RoomMessage; members: RoomMember[]; agent?: A
       </Match>
       <Match when={m().kind === "tool"}>
         <p class="room-tool" data-message-id={m().id}>
-          <span class="room-tool-who" style={{ color: color() }}>
-            {name()}
-          </span>{" "}
+          <span class="room-tool-who">{name()}</span>{" "}
           {classifyTool(m().text).label}
         </p>
       </Match>
@@ -531,8 +605,13 @@ function ReplyRow(props: { message: RoomMessage; agent?: Agent; name: string }) 
           <div class="md" innerHTML={html()} onClick={openLinks} />
         </Show>
         <Show when={m().hasPrompt && !streaming()}>
-          <button class="mini-link room-prompt-toggle" aria-expanded={showing() ? "true" : "false"} onClick={() => void togglePrompt()}>
-            {showing() ? "Hide what it was sent" : `What ${props.name} was sent`}
+          <button
+            class={["mini-link", "room-prompt-toggle", { open: showing() }]}
+            aria-expanded={showing() ? "true" : "false"}
+            onClick={() => void togglePrompt()}
+          >
+            <ChevronIcon />
+            <span>{showing() ? "Hide prompt" : "View prompt"}</span>
           </button>
           <Show when={showing()}>
             <pre class="room-prompt">{prompt()}</pre>

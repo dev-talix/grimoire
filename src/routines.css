@@ -38,16 +38,28 @@
   text-underline-offset: 2px;
 }
 
-.routine-row.paused .list-title,
+.routine-row.paused .list-title {
+  color: var(--muted);
+}
+
 .routine-row.paused .list-sub {
-  color: var(--faint);
+  color: var(--muted);
 }
 
 .routine-next {
   flex-shrink: 0;
-  font-size: 12.5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text) 5%, transparent);
+  font-size: 12px;
+  font-weight: 500;
   color: var(--muted);
   white-space: nowrap;
+}
+
+.routine-row.paused .routine-next {
+  background: color-mix(in srgb, var(--warning) 13%, transparent);
+  color: var(--warning);
 }
 
 .routine-row .list-actions {

@@ -230,7 +230,7 @@ export const RoomIcon = () => (
 );
 
 export const TalkIcon = () => (
-  <Icon size={14}>
+  <Icon>
     <path d="M2.5 3.5h7a1 1 0 0 1 1 1v3.5a1 1 0 0 1-1 1H6L3.5 11V9h-1a1 1 0 0 1-1-1V4.5a1 1 0 0 1 1-1z" />
     <path d="M12.5 6.5h1a1 1 0 0 1 1 1V11a1 1 0 0 1-1 1h-1v2L10 12H8" />
   </Icon>

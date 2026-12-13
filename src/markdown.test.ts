@@ -32,3 +32,10 @@ test("shows images as their alt text and never loads them", () => {
   expect(html).toContain("a &lt;b&gt;cat&lt;/b&gt;");
   expect(html).not.toContain('" onerror');
 });
+
+test("keeps CLI flags unbroken in mobile fenced code blocks while preserving exact text", () => {
+  const html = renderMarkdown("```sh\nbun run build && git status --short\n```", { externalLinks: true });
+  expect(html).toContain('<span class="code-nowrap">--short</span>');
+  const plain = html.replace(/<[^>]+>/g, "").replace(/&amp;/g, "&").trim();
+  expect(plain).toBe("bun run build && git status --short");
+});

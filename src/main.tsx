@@ -1,12 +1,12 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { render } from "@solidjs/web";
 import "@fontsource-variable/newsreader";
+import "./styles.css";
+import "./familiars/index.css";
 import App from "./App";
 import Dock from "./Dock";
 import QuickAsk from "./QuickAsk";
 import { startThemes } from "./themeStore";
-import "./styles.css";
-import "./familiars/index.css";
 
 startThemes();
 

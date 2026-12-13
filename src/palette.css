@@ -7,7 +7,9 @@
   align-items: flex-start;
   padding: 72px 24px 24px;
   background: var(--overlay);
-  animation: fade 140ms ease-out;
+  backdrop-filter: blur(8px) saturate(1.15);
+  -webkit-backdrop-filter: blur(8px) saturate(1.15);
+  animation: fade var(--dur-fast) ease-out;
 }
 
 .palette {

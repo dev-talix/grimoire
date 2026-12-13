@@ -64,8 +64,8 @@ html.quick-window #root {
   position: absolute;
   left: 9px;
   right: 9px;
-  bottom: -9px;
-  height: 3px;
+  bottom: 2px;
+  height: 2.5px;
   border-radius: 3px;
   background: var(--agent);
 }

@@ -925,13 +925,18 @@ impl Companion {
             });
             (m.agent_id, preview)
         }).collect();
-        let mut familiars: Vec<Value> = self.db.list_agents()?.iter().map(|agent| {
-            let mut item = familiar_value(agent);
+        let mut familiars: Vec<Value> = Vec::new();
+        for agent in self.db.list_agents()? {
+            let mut item = familiar_value(&agent);
+            item["chatId"] = match crate::chats::current(&self.db, &agent.id)? {
+                Some(chat_id) => Value::String(chat_id),
+                None => Value::Null,
+            };
             if let Some(preview) = recent.get(&agent.id) {
                 item["recent"] = preview.clone();
             }
-            item
-        }).collect();
+            familiars.push(item);
+        }
         let mut here: Vec<String> = self.actions.busy().into_iter().filter(|id| !link::is_remote(id)).collect();
         if linked {
             let busy = link::remote_busy();
@@ -1867,5 +1872,28 @@ mod tests {
         assert_eq!(relayed("chat", r#"{"agentId":"ada","switched":true}"#), Some(json!({ "agentId": "ada" })));
         assert_eq!(relayed("chat", r#"{"agentId":"ada","switched":false}"#), None);
         assert_eq!(relayed("chat", r#"{"agentId":"peer:m:a","switched":true}"#), None);
+    }
+
+    #[tokio::test]
+    async fn familiars_include_current_chat_id_and_reflect_switches() {
+        let s = setup();
+        familiar(&s.db, "ada");
+        let (address, token) = paired(&s).await;
+
+        let (status, body) = call(&address, "GET", "/api/familiars", Some(&token), None).await;
+        assert_eq!(status, 200);
+        let first: Value = serde_json::from_str(&body).unwrap();
+        assert!(first["familiars"][0]["chatId"].is_null());
+
+        s.db.insert_message("ada", "user", "hello", "done").unwrap();
+        let (_, body) = call(&address, "GET", "/api/familiars", Some(&token), None).await;
+        let second: Value = serde_json::from_str(&body).unwrap();
+        let chat1 = second["familiars"][0]["chatId"].as_str().expect("chatId after first message").to_string();
+
+        let next = crate::chats::start(&s.db, "ada").unwrap();
+        let (_, body) = call(&address, "GET", "/api/familiars", Some(&token), None).await;
+        let third: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(third["familiars"][0]["chatId"].as_str(), Some(next.id.as_str()));
+        assert_ne!(chat1, next.id);
     }
 }

@@ -47,11 +47,12 @@
 .memory-entry {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 8px;
+  gap: 8px;
+  padding: 10px 12px;
   border: 1px solid var(--line);
   border-radius: var(--radius-control);
   background: var(--surface);
+  transition: border-color var(--dur-fast) ease, box-shadow var(--dur-fast) ease;
 }
 
 .field .memory-entry-text {
@@ -75,16 +76,17 @@
   flex-wrap: wrap;
   gap: 8px;
   font-size: 12px;
-  color: var(--faint);
+  color: var(--muted);
 }
 
 .field .memory-entry-meta select {
-  padding: 2px 6px;
+  height: 26px;
+  padding: 0 26px 0 8px;
   font-size: 12px;
 }
 
 .field .memory-entry-meta .memory-entry-project {
-  height: 24px;
+  height: 26px;
   width: 160px;
   padding: 0 8px;
   font-size: 12px;

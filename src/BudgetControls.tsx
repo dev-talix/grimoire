@@ -113,25 +113,30 @@ export function PlanGuardSetting() {
   return (
     <>
       <div class="list plan-guard-list">
-        <div class="list-row">
+        <div class="list-row settings-row plan-guard-row">
           <div class="list-main">
-            <label class="list-title plan-guard" for="plan-guard-percent">
-              Pause rituals when a plan limit passes
+            <label class="list-title" for="plan-guard-percent">
+              Pause rituals near a plan limit
+            </label>
+            <p class="settings-detail">Rituals skip when a plan limit passes this threshold. Your own messages and spells still run.</p>
+          </div>
+          <div class="plan-guard-controls">
+            <div class="plan-guard-suffix">
               <input
                 id="plan-guard-percent"
                 type="number"
                 min="1"
                 max="100"
+                aria-label="Plan limit percentage threshold"
                 value={percent()}
                 disabled={!guard().enabled}
                 onInput={(e) => setPercent(e.currentTarget.value)}
                 onChange={commitPercent}
               />
-              %
-            </label>
-            <p class="settings-detail">Rituals skip and say why in their list. Your own messages and spells still run.</p>
+              <span aria-hidden="true">%</span>
+            </div>
+            <Toggle label="Pause rituals near a plan limit" checked={guard().enabled} onChange={(enabled) => void save({ ...guard(), enabled })} />
           </div>
-          <Toggle label="Pause rituals near a plan limit" checked={guard().enabled} onChange={(enabled) => void save({ ...guard(), enabled })} />
         </div>
       </div>
       <Show when={error()}>

@@ -39,7 +39,7 @@
 .crumb-link {
   min-width: 0;
   padding: 2px 6px;
-  margin-left: -6px;
+  margin: 0 -6px;
   border-radius: 6px;
   color: var(--muted);
   overflow: hidden;
@@ -49,6 +49,17 @@
 
 .crumb-link:hover {
   background: color-mix(in srgb, var(--text) 6%, transparent);
+  color: var(--text);
+}
+
+.crumb-folder {
+  width: 24px;
+  height: 24px;
+  margin-left: -2px;
+  color: var(--muted);
+}
+
+.crumb-folder:hover {
   color: var(--text);
 }
 
@@ -62,13 +73,13 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 16px 20px 8px;
+  padding: 20px 24px 28px;
 }
 
 .timeline-column {
   display: flex;
   flex-direction: column;
-  max-width: 720px;
+  max-width: 740px;
   min-height: 100%;
   margin: 0 auto;
 }
@@ -78,8 +89,6 @@
   padding-bottom: 18px;
   user-select: text;
   cursor: auto;
-  content-visibility: auto;
-  contain-intrinsic-size: auto 40px;
 }
 
 .row.user {
@@ -109,9 +118,9 @@
   align-items: center;
   gap: 10px;
   min-height: 22px;
-  margin-top: 4px;
-  font-size: 11.5px;
-  color: var(--faint);
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--muted);
 }
 
 .meta.end {
@@ -231,6 +240,12 @@
   padding: 1px 5px;
   border-radius: 5px;
   background: color-mix(in srgb, var(--text) 7%, transparent);
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+.md :not(pre) > code.code-short {
+  white-space: nowrap;
 }
 
 .md a {
@@ -386,17 +401,18 @@
 
 .composer-dock {
   flex-shrink: 0;
-  padding: 4px 20px 16px;
+  padding: 6px 24px 18px;
+  background: linear-gradient(to bottom, transparent, var(--bg) 18%);
 }
 
 .composer-error {
-  max-width: 760px;
+  max-width: 740px;
   margin: 0 auto 8px;
 }
 
 /* A linked familiar's Mac is offline, so nothing can be sent. */
 .composer-notice {
-  max-width: 760px;
+  max-width: 740px;
   margin: 0 auto 8px;
   padding: 8px 12px;
   border: 1px dashed var(--line);
@@ -407,23 +423,26 @@
 
 .composer-card {
   position: relative;
-  max-width: 760px;
+  max-width: 740px;
   margin: 0 auto;
   border: 1px solid var(--line);
-  border-radius: 20px;
+  border-radius: 18px;
   background: var(--surface);
-  transition: border-color 140ms ease;
+  box-shadow: var(--shadow-card);
+  transition: border-color var(--dur-fast) ease, box-shadow var(--dur-fast) ease;
 }
 
 .composer-card:focus-within {
-  border-color: color-mix(in srgb, var(--agent) 55%, var(--line));
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
 }
 
 .composer-card textarea {
   display: block;
   width: 100%;
   max-height: 240px;
-  padding: 14px 16px 6px;
+  padding: 14px 16px 0;
+  margin-bottom: 6px;
   border: 0;
   outline: none;
   resize: none;
@@ -522,7 +541,7 @@
 
 .round-button.stop {
   background: var(--danger);
-  color: #ffffff;
+  color: var(--danger-ink);
 }
 
 .round-button.stop svg rect {
@@ -540,6 +559,7 @@
   z-index: 5;
   width: 340px;
   max-height: min(460px, 70vh);
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
   padding: 6px;
@@ -558,7 +578,8 @@
 }
 
 .picker-section {
-  padding: 8px 10px 4px;
+  flex-shrink: 0;
+  padding: 6px 10px 4px;
   font-size: 11.5px;
   font-weight: 600;
   color: var(--faint);
@@ -567,26 +588,32 @@
 .picker-list {
   overflow-y: auto;
   min-height: 0;
+  scroll-snap-type: y proximity;
 }
 
 .picker-item {
   justify-content: space-between;
   gap: 10px;
   width: 100%;
-  padding: 7px 10px;
+  padding: 6px 10px;
   border-radius: 8px;
   text-align: left;
+  scroll-snap-align: start;
 }
 
-.picker-item:hover,
-.picker-item:focus-visible {
+.picker-item:hover {
   background: color-mix(in srgb, var(--text) 6%, transparent);
-  outline: none;
+}
+
+.picker-item:focus-visible {
+  background: color-mix(in srgb, var(--accent) 5%, transparent);
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 
 .picker-item svg {
   flex-shrink: 0;
-  color: var(--agent);
+  color: var(--accent);
 }
 
 .picker-text {
@@ -616,10 +643,11 @@
 }
 
 .effort-row {
+  flex-shrink: 0;
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
-  padding: 2px 6px 6px;
+  padding: 2px 6px 4px;
 }
 
 .effort-row button {
@@ -635,9 +663,11 @@
 }
 
 .effort-row button.on {
-  border-color: var(--agent);
-  background: color-mix(in srgb, var(--agent) 14%, var(--surface));
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, var(--surface));
   color: var(--text);
+  font-weight: 600;
+  box-shadow: inset 0 0 0 1px var(--accent);
 }
 
 /* Familiars talking behind the scenes: a row that opens the side conversation in place. */

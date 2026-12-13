@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { Draft, InboxItem } from "../api";
 import type { Message } from "./api";
-import { callNumber, canSubmit, encodeFile, messageStatus, scaledPhoto, voiceAnswer, voiceProgress, applyChatEvent, backoff, draftAlert, inboxAlert, mergeHistory, pendingDrafts, phoneOptions, replyAlert, sortInbox, titleText } from "./logic";
+import { callNumber, canSubmit, encodeFile, insertFailedDraft, mergeRestoredDraft, messageStatus, plainPreview, recentDragVelocity, reconcileDraftSegments, scaledPhoto, sheetDismissMotion, voiceAnswer, voiceProgress, applyChatEvent, backoff, draftAlert, inboxAlert, mergeHistory, pendingDrafts, phoneOptions, replyAlert, sortInbox, titleText } from "./logic";
 
 const msg = (id: number, text: string, extra: Partial<Message> = {}): Message => ({
   id,
@@ -209,4 +209,201 @@ test("a labeled international call target opens only a plain number", () => {
     "tel:+12125550103", "+12125550103%23", "+12125550103 ext 2", "+1234567890123456"]) {
     expect(callNumber(input === "+12125550103" ? input : "Call: " + input)).toBeNull();
   }
+});
+
+describe("plainPreview", () => {
+  test("preserves literal punctuation, underscores, negative numbers, links, and code blocks", () => {
+    expect(plainPreview("-12% change since yesterday")).toBe("-12% change since yesterday");
+    expect(plainPreview("Run `log_in --dry_run` before deploy.")).toBe("Run log_in --dry_run before deploy.");
+    expect(plainPreview("See [release notes](https://example.com/notes).")).toBe("See release notes.");
+    expect(plainPreview("Openings: Tuesday at **9:30** and Thursday at **2:00**.")).toBe("Openings: Tuesday at 9:30 and Thursday at 2:00.");
+    expect(plainPreview("```sh\nbun run build\n```")).toBe("bun run build");
+    expect(plainPreview("```\n   \n```")).toBe("Code snippet");
+  });
+});
+
+describe("sheetDismissMotion", () => {
+  test("recentDragVelocity decays after pause, ignores <3px lift tremors, and catches reversals", () => {
+    const samples = [
+      { y: 100, t: 0 },
+      { y: 160, t: 40 },
+      { y: 215, t: 80 },
+    ];
+    expect(recentDragVelocity(samples, 85)).toBeCloseTo(115 / 80, 2);
+    expect(recentDragVelocity(samples, 200)).toBe(0);
+    expect(recentDragVelocity([{ y: 200, t: 0 }, { y: 150, t: 40 }], 45)).toBeLessThan(0);
+    // 1px capacitive lift tremor at the end of a fast downward swipe must keep downward velocity.
+    const tremor = [
+      { y: 0, t: 0 },
+      { y: 40, t: 25 },
+      { y: 80, t: 50 },
+      { y: 79, t: 58 },
+    ];
+    expect(recentDragVelocity(tremor, 60)).toBeGreaterThan(1.0);
+    // Small sub-3px finger-lift tremors after a pause must report 0 (no false fling or cancel).
+    const pausedDownTremor = [
+      { y: 0, t: 0 },
+      { y: 110, t: 100 },
+      { y: 110, t: 300 },
+      { y: 112, t: 308 },
+    ];
+    const pausedUpTremor = [
+      { y: 0, t: 0 },
+      { y: 110, t: 100 },
+      { y: 110, t: 300 },
+      { y: 107.5, t: 308 },
+    ];
+    expect(recentDragVelocity(pausedDownTremor, 310)).toBe(0);
+    expect(recentDragVelocity(pausedUpTremor, 310)).toBe(0);
+    // Drag down 80px then reverse upward 30px within 85ms: must report negative upward speed, not downward fling.
+    const reversed = [
+      { y: 0, t: 0 },
+      { y: 80, t: 55 },
+      { y: 50, t: 85 },
+    ];
+    expect(recentDragVelocity(reversed, 85)).toBeCloseTo(-1, 2);
+  });
+
+  test("paused releases ease-in from rest and moving/short fast releases match initial physical speed", () => {
+    const paused = sheetDismissMotion(205, 0);
+    expect(paused.flung).toBe(false);
+    expect(paused.easing).toBe("cubic-bezier(0.32, 0, 0.67, 0)");
+
+    for (const [dist, v] of [
+      [205, 0.4],
+      [205, 1.4],
+      [205, 2.5],
+      [80, 4.0],
+      [80, 6.0],
+      [40, 6.0],
+      [20, 6.0],
+    ] as const) {
+      const m = sheetDismissMotion(dist, v);
+      expect(m.flung).toBe(true);
+      const match = /^cubic-bezier\(0\.2, ([\d.]+), 0\.3, 1\)$/.exec(m.easing);
+      expect(match).not.toBeNull();
+      const y1 = Number(match![1]);
+      const initialPhysicalSpeed = (y1 / 0.2) * (dist / m.duration);
+      expect(Math.abs(initialPhysicalSpeed - v)).toBeLessThan(0.05);
+    }
+  });
+});
+
+describe("mergeRestoredDraft", () => {
+  test("preserves exact chronological order across multiple restores and handles attachments", () => {
+    const fileA = new File(["a"], "a.txt", { type: "text/plain" });
+    const fileB = new File(["b"], "b.txt", { type: "text/plain" });
+
+    // Restore A (seq 1) then B (seq 2) into current draft C -> must produce exact A\nB\nC.
+    const first = mergeRestoredDraft(
+      { text: "C", file: null, resized: false },
+      { text: "A", file: fileA, resized: true, seq: 1 },
+    );
+    expect(first.ok).toBe(true);
+    if (!first.ok) throw new Error("expected ok");
+    expect(first.draft).toEqual({ text: "A\nC", file: fileA, resized: true });
+
+    const second = mergeRestoredDraft(
+      first.draft,
+      { text: "B", file: fileB, resized: false, seq: 2 },
+      { segments: first.segments },
+    );
+    expect(second.ok).toBe(true);
+    if (!second.ok) throw new Error("expected ok");
+    expect(second.draft).toEqual({ text: "A\nB\nC", file: fileA, resized: true });
+
+    // Explicit replace swaps attachment while preserving exact chronological text order.
+    const replaced = mergeRestoredDraft(
+      { text: "New thought", file: fileB, resized: false },
+      { text: "Failed send", file: fileA, resized: true, seq: 1 },
+      { fileMode: "replace" },
+    );
+    expect(replaced.ok).toBe(true);
+    if (!replaced.ok) throw new Error("expected ok");
+    expect(replaced.draft).toEqual({ text: "Failed send\nNew thought", file: fileA, resized: true });
+
+    // text-only restores failed text without replacing the composer's current attachment.
+    const textOnly = mergeRestoredDraft(
+      { text: "New thought", file: fileB, resized: false },
+      { text: "Failed send", file: fileA, resized: true, seq: 1 },
+      { fileMode: "text-only" },
+    );
+    expect(textOnly.ok).toBe(true);
+    if (!textOnly.ok) throw new Error("expected ok");
+    expect(textOnly.draft).toEqual({ text: "Failed send\nNew thought", file: fileB, resized: false });
+  });
+
+  test("preserves chronological seq order for auto-restored A->B, reverse B->A restores, and edits inside either segment", () => {
+    const queued = insertFailedDraft(
+      insertFailedDraft([], { text: "B", file: null, resized: false, seq: 2 }),
+      { text: "A", file: null, resized: false, seq: 1 },
+    );
+    expect(queued.map((q) => q.text)).toEqual(["A", "B"]);
+
+    // Case 1: A (seq 1) auto-restores into an empty composer, then B (seq 2) fails and is restored -> A\nB (never B\nA).
+    const autoRestoredA = mergeRestoredDraft(
+      { text: "A", file: null, resized: false },
+      { text: "B", file: null, resized: false, seq: 2 },
+      { segments: [{ seq: 1, text: "A" }] },
+    );
+    expect(autoRestoredA.ok).toBe(true);
+    if (!autoRestoredA.ok) throw new Error("expected ok");
+    expect(autoRestoredA.draft.text).toBe("A\nB");
+
+    // Case 2: B (seq 2) fails and is restored into C BEFORE A (seq 1) fails -> restoring A lands before B (A\nB\nC).
+    const bIntoC = mergeRestoredDraft(
+      { text: "C", file: null, resized: false },
+      { text: "B", file: null, resized: false, seq: 2 },
+    );
+    expect(bIntoC.ok).toBe(true);
+    if (!bIntoC.ok) throw new Error("expected ok");
+    expect(bIntoC.draft.text).toBe("B\nC");
+    const aAfterB = mergeRestoredDraft(
+      bIntoC.draft,
+      { text: "A", file: null, resized: false, seq: 1 },
+      { segments: bIntoC.segments },
+    );
+    expect(aAfterB.ok).toBe(true);
+    if (!aAfterB.ok) throw new Error("expected ok");
+    expect(aAfterB.draft.text).toBe("A\nB\nC");
+
+    // Case 3: Edit suffix C -> C! after restoring A -> restoring B gives A\nB\nC!.
+    const afterA = mergeRestoredDraft(
+      { text: "C", file: null, resized: false },
+      queued[0],
+    );
+    expect(afterA.ok).toBe(true);
+    if (!afterA.ok) throw new Error("expected ok");
+    const editedSuffix = reconcileDraftSegments("A\nC!", afterA.segments);
+    const afterB = mergeRestoredDraft(
+      { text: "A\nC!", file: null, resized: false },
+      queued[1],
+      { segments: editedSuffix },
+    );
+    expect(afterB.ok).toBe(true);
+    if (!afterB.ok) throw new Error("expected ok");
+    expect(afterB.draft.text).toBe("A\nB\nC!");
+
+    // Case 4: Edit restored prefix A -> A fixed while suffix C stays intact -> restoring B gives A fixed\nB\nC!
+    const editedPrefix = reconcileDraftSegments("A fixed\nC", afterA.segments);
+    const afterBEditedPrefix = mergeRestoredDraft(
+      { text: "A fixed\nC", file: null, resized: false },
+      queued[1],
+      { segments: editedPrefix },
+    );
+    expect(afterBEditedPrefix.ok).toBe(true);
+    if (!afterBEditedPrefix.ok) throw new Error("expected ok");
+    expect(afterBEditedPrefix.draft.text).toBe("A fixed\nB\nC");
+  });
+
+  test("refuses to merge drafts that would exceed the 20,000-character message limit", () => {
+    const big = "x".repeat(10_000);
+    const merged = mergeRestoredDraft(
+      { text: big, file: null, resized: false },
+      { text: big, file: null, resized: false },
+    );
+    expect(merged.ok).toBe(false);
+    if (merged.ok) throw new Error("expected refusal");
+    expect(merged.error).toContain("20,000");
+  });
 });

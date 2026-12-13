@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, onCleanup, onSettled, Show } from "solid-js";
+import { createMemo, createSignal, flush, For, onCleanup, onSettled, Show } from "solid-js";
 import { relativeTime, type ChatInfo } from "./api";
 import { CheckIcon, ComposeIcon, EditIcon, SearchIcon, TrashIcon } from "./icons";
 import "./chats.css";
@@ -11,8 +11,8 @@ export default function ChatsMenu(props: {
   busy: boolean;
   onOpen: (chat: ChatInfo) => void;
   onNew: () => void;
-  onRename: (chat: ChatInfo, title: string) => Promise<void>;
-  onDelete: (chat: ChatInfo) => Promise<void>;
+  onRename: (chat: ChatInfo, title: string) => Promise<boolean>;
+  onDelete: (chat: ChatInfo) => Promise<boolean>;
   onClose: () => void;
 }) {
   const [filter, setFilter] = createSignal("");
@@ -28,33 +28,87 @@ export default function ChatsMenu(props: {
     return props.chats.filter((chat) => words.every((word) => chatTitle(chat).toLowerCase().includes(word)));
   });
 
-  // Arrow keys move between the filter box and the rows; Escape closes before anything under the menu.
-  const stops = () => Array.from(panel.querySelectorAll<HTMLElement>("[data-nav]"));
+  // Arrow keys move between the filter box and enabled rows; Escape closes only while focus is inside the menu.
+  const stops = () => Array.from(panel.querySelectorAll<HTMLElement>("[data-nav]:not(:disabled)"));
+  const isInside = (node: Node | null) =>
+    !!node && (panel.contains(node) || !!(node as Element).closest?.("[data-chats-trigger]"));
+  const onFocusIn = (e: FocusEvent) => {
+    if (!isInside(e.target as Node | null)) props.onClose();
+  };
+  const closeAndRestore = () => {
+    const trigger = document.querySelector<HTMLElement>("[data-chats-trigger]");
+    props.onClose();
+    queueMicrotask(() => trigger?.focus());
+  };
+  const restoreRowFocus = (chatId: string | null) => {
+    flush();
+    const row = chatId ? panel.querySelector<HTMLElement>(`[data-chat-id="${CSS.escape(chatId)}"]`) : null;
+    (row && !row.hasAttribute("disabled") ? row : panel.querySelector<HTMLInputElement>("input"))?.focus();
+  };
   const onKey = (e: KeyboardEvent) => {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const active = document.activeElement;
+    if (!isInside(active)) {
+      if (e.key === "Escape" || e.key === "Tab") props.onClose();
+      return;
+    }
     if (e.key === "Escape") {
       e.stopPropagation();
       e.preventDefault();
-      if (renaming()) setRenaming(null);
-      else props.onClose();
+      const wasRenaming = renaming();
+      if (wasRenaming) {
+        setRenaming(null);
+        restoreRowFocus(wasRenaming);
+      } else {
+        closeAndRestore();
+      }
       return;
     }
     if ((e.key !== "ArrowDown" && e.key !== "ArrowUp") || renaming()) return;
     const list = stops();
-    const at = list.indexOf(document.activeElement as HTMLElement);
-    const next = e.key === "ArrowDown" ? Math.min(at + 1, list.length - 1) : Math.max(at - 1, 0);
+    if (!list.length) return;
+    const activeEl = active instanceof HTMLElement ? active : null;
+    const anchor = activeEl?.closest(".chats-row")?.querySelector<HTMLElement>("[data-nav]") ?? activeEl;
+    const at = anchor ? list.indexOf(anchor) : -1;
+    let next: number;
+    if (at !== -1) {
+      next = e.key === "ArrowDown" ? Math.min(at + 1, list.length - 1) : Math.max(at - 1, 0);
+    } else if (anchor && panel.contains(anchor)) {
+      const isAfter = (el: HTMLElement) => !!(anchor.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING);
+      if (e.key === "ArrowDown") {
+        const idx = list.findIndex(isAfter);
+        next = idx === -1 ? list.length - 1 : idx;
+      } else {
+        let idx = -1;
+        for (let i = list.length - 1; i >= 0; i--) {
+          if (!isAfter(list[i]) && list[i] !== anchor) {
+            idx = i;
+            break;
+          }
+        }
+        next = idx === -1 ? 0 : idx;
+      }
+    } else {
+      next = e.key === "ArrowDown" ? 0 : list.length - 1;
+    }
     e.preventDefault();
     list[next]?.focus();
   };
   const onPointer = (e: PointerEvent) => {
-    if (!panel.contains(e.target as Node) && !(e.target as Element).closest?.("[data-chats-trigger]")) props.onClose();
+    if (!isInside(e.target as Node | null)) props.onClose();
   };
   onSettled(() => {
+    const listenTimer = setTimeout(() => {
+      document.addEventListener("pointerdown", onPointer);
+      document.addEventListener("focusin", onFocusIn, true);
+    });
     document.addEventListener("keydown", onKey, true);
-    document.addEventListener("pointerdown", onPointer);
     panel.querySelector<HTMLInputElement>("input")?.focus();
     return () => {
+      clearTimeout(listenTimer);
       document.removeEventListener("keydown", onKey, true);
       document.removeEventListener("pointerdown", onPointer);
+      document.removeEventListener("focusin", onFocusIn, true);
     };
   });
 
@@ -62,7 +116,13 @@ export default function ChatsMenu(props: {
     if (confirming() === chat.id) {
       clearTimeout(confirmTimer);
       setConfirming(null);
-      void props.onDelete(chat);
+      const list = shown();
+      const idx = list.findIndex((c) => c.id === chat.id);
+      const candidates = [...list.slice(idx + 1), ...list.slice(0, idx).reverse()];
+      const neighbor = candidates.find((c) => !props.busy || c.current)?.id ?? null;
+      void props.onDelete(chat).then((ok) => {
+        restoreRowFocus(ok ? neighbor : chat.id);
+      });
       return;
     }
     setConfirming(chat.id);
@@ -81,7 +141,10 @@ export default function ChatsMenu(props: {
           value={filter()}
           onInput={(e) => setFilter(e.currentTarget.value)}
           onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.isComposing && shown()[0]) props.onOpen(shown()[0]);
+            if (e.key === "Enter" && !e.isComposing) {
+              const first = shown().find((chat) => !props.busy || chat.current);
+              if (first) props.onOpen(first);
+            }
           }}
         />
       </label>
@@ -103,6 +166,7 @@ export default function ChatsMenu(props: {
                         type="button"
                         class="picker-item"
                         data-nav
+                        data-chat-id={chat.id}
                         aria-current={chat.current ? "true" : undefined}
                         disabled={props.busy && !chat.current}
                         onClick={() => props.onOpen(chat)}
@@ -150,7 +214,11 @@ export default function ChatsMenu(props: {
                     onKeyDown={(e) => {
                       if (e.key === "Enter" && !e.isComposing) {
                         const title = e.currentTarget.value;
-                        void props.onRename(chat, title).then(() => setRenaming(null));
+                        void props.onRename(chat, title).then((ok) => {
+                          if (!ok) return;
+                          setRenaming(null);
+                          restoreRowFocus(chat.id);
+                        });
                       }
                     }}
                     onBlur={() => setRenaming(null)}

@@ -1,8 +1,8 @@
 import { createEffect, createMemo, createSignal, createStore, For, onCleanup, onSettled, Show } from "solid-js";
 import { api, errorText, type Agent, type ThemeEntry } from "./api";
-import { mix, modesOf, palette, ROLE_LABELS, ROLES, seeds, type Colors, type Mode, type Role, type ThemeFile } from "./theme";
+import { contrast, dangerInk, mix, mixSrgb, modesOf, palette, pickTokens, ROLE_LABELS, ROLES, seeds, type Colors, type Mode, type Role, type ThemeFile } from "./theme";
 import { activeTheme, previewMode, previewTheme, themes } from "./themeStore";
-import { Segmented, Sheet } from "./ui";
+import { rovingRadioKey, Segmented, Sheet, useSheetClose } from "./ui";
 import { Shield } from "./Shield";
 import { ExportButton } from "./ImportExport";
 import "./themes.css";
@@ -74,6 +74,8 @@ export function ThemePicker(props: { mode: "system" | "light" | "dark"; agents: 
     return modes.length === 1 ? { name: theme!.name, mode: modes[0] } : null;
   };
 
+  let themeGrid!: HTMLDivElement;
+
   return (
     <>
       <Show when={singleMode()}>
@@ -83,18 +85,22 @@ export function ThemePicker(props: { mode: "system" | "light" | "dark"; agents: 
           </p>
         )}
       </Show>
-      <div class="theme-grid" role="radiogroup" aria-label="Theme">
-        <For each={themes()?.themes ?? []}>
-          {(entry) => {
-            const colors = createMemo(() => palette(entry.theme, modeFor(entry.theme, onScreen())));
-            const selected = () => themes()?.active === entry.id;
+      <div ref={themeGrid} class="theme-grid" role="radiogroup" aria-label="Theme">
+        <For each={themes()?.themes ?? []} keyed={(e) => e.id}>
+          {(entry, index) => {
+            const list = () => themes()?.themes ?? [];
+            const colors = createMemo(() => palette(entry().theme, modeFor(entry().theme, onScreen())));
+            const selected = () => themes()?.active === entry().id;
+            const hasSelected = () => list().some((t) => t.id === themes()?.active);
             return (
               <button
                 type="button"
                 role="radio"
                 aria-checked={selected() ? "true" : "false"}
+                tabindex={selected() || (!hasSelected() && index() === 0) ? 0 : -1}
                 class={["theme-card", { selected: selected() }]}
-                onClick={() => choose(entry)}
+                onClick={() => choose(entry())}
+                onKeyDown={(e) => rovingRadioKey(e, index(), list().length, (next) => choose(list()[next]), themeGrid)}
               >
                 <span class="theme-thumb" style={{ background: colors().canvas, "border-color": colors().border }} aria-hidden="true">
                   <span class="theme-thumb-side" style={{ background: colors().sidebar, "border-color": colors().border }} />
@@ -105,8 +111,8 @@ export function ThemePicker(props: { mode: "system" | "light" | "dark"; agents: 
                     <b style={{ background: colors().accent }} />
                   </span>
                 </span>
-                <span class="theme-name">{entry.theme.name}</span>
-                <Show when={entry.theme.createdBy}>{(by) => <span class="theme-by">Made by {nameOf(by())}</span>}</Show>
+                <span class="theme-name">{entry().theme.name}</span>
+                <Show when={entry().theme.createdBy}>{(by) => <span class="theme-by">Made by {nameOf(by())}</span>}</Show>
               </button>
             );
           }}
@@ -180,6 +186,7 @@ function draftFrom(theme: ThemeFile): ThemeFile {
 }
 
 function ThemeEditor(props: { id: string | null; theme: ThemeFile; startMode: Mode; onClose: () => void }) {
+  const closeSheet = useSheetClose(props.onClose);
   const [draft, setDraft] = createStore<ThemeFile>(draftFrom(props.theme));
   const [mode, setMode] = createSignal<Mode>(props.startMode);
   const [error, setError] = createSignal("");
@@ -236,7 +243,7 @@ function ThemeEditor(props: { id: string | null; theme: ThemeFile; startMode: Mo
     try {
       const saved = await api.saveTheme(props.id, JSON.parse(JSON.stringify(draft)));
       await api.setTheme(saved.id);
-      props.onClose();
+      closeSheet();
     } catch (err) {
       setError(errorText(err));
     } finally {
@@ -252,7 +259,7 @@ function ThemeEditor(props: { id: string | null; theme: ThemeFile; startMode: Mo
     }
     try {
       await api.deleteTheme(props.id!);
-      props.onClose();
+      closeSheet();
     } catch (err) {
       setError(errorText(err));
     }
@@ -260,116 +267,190 @@ function ThemeEditor(props: { id: string | null; theme: ThemeFile; startMode: Mo
 
   return (
     <form class="theme-editor" onSubmit={save}>
-      <h1>{props.id ? "Edit theme" : "New theme"}</h1>
-      <label class="field">
-        <span>Name</span>
-        <input
-          ref={nameField}
-          value={draft.name}
-          maxlength={60}
-          required
-          onInput={(e) =>
-            setDraft((d) => {
-              d.name = e.currentTarget.value;
-            })
-          }
-        />
-      </label>
+      <div class="theme-editor-head">
+        <h1>{props.id ? "Edit theme" : "New theme"}</h1>
+      </div>
+      <div class="theme-editor-body">
+        <label class="field">
+          <span>Name</span>
+          <input
+            ref={nameField}
+            value={draft.name}
+            maxlength={60}
+            required
+            onInput={(e) =>
+              setDraft((d) => {
+                d.name = e.currentTarget.value;
+              })
+            }
+          />
+        </label>
 
-      <div class="theme-editor-mode">
-        <Segmented
-          label="Appearance"
-          value={mode()}
-          options={MODES.map((m) => ({ value: m, label: m === "dark" ? "Dark" : "Light" }))}
-          onChange={setMode}
-        />
-        <Show when={has(mode()) && modesOf(draft).length === 2}>
-          <button type="button" class="ghost small" onClick={removeMode}>
-            Remove {mode()} version
-          </button>
+        <div class="theme-editor-mode">
+          <Segmented
+            label="Appearance"
+            value={mode()}
+            options={MODES.map((m) => ({ value: m, label: m === "dark" ? "Dark" : "Light" }))}
+            onChange={setMode}
+          />
+          <Show when={has(mode()) && modesOf(draft).length === 2}>
+            <button type="button" class="ghost small" onClick={removeMode}>
+              Remove {mode()} version
+            </button>
+          </Show>
+        </div>
+
+        <Show
+          when={shown()}
+          fallback={
+            <div class="theme-missing">
+              <p class="hint">This theme has no {mode()} version, so Grimoire stays {modesOf(draft)[0]} while it is on.</p>
+              <button type="button" class="ghost small" onClick={addMode}>
+                Add a {mode()} version
+              </button>
+            </div>
+          }
+        >
+          {(colors) => {
+            const c = () => colors();
+            const checks = () => {
+              const dInk = dangerInk(c().danger);
+              const aPick = pickTokens(c().accent, c().accentForeground);
+              const dPick = pickTokens(c().danger, dInk);
+              return [
+                { label: "Text", ratio: Math.min(contrast(c().text, c().canvas), contrast(c().text, c().surface)) },
+                { label: "Sidebar", ratio: Math.min(contrast(c().text, c().sidebar), contrast(c().textMuted, c().sidebar)) },
+                { label: "Active row", ratio: contrast(c().textMuted, mixSrgb(c().canvas, c().accent, 0.12)) },
+                { label: "Messages", ratio: contrast(c().text, c().userBubble) },
+                { label: "Secondary", ratio: contrast(c().textMuted, c().surface) },
+                { label: "Hints", ratio: contrast(c().textFaint, c().surface) },
+                { label: "Accent links", ratio: Math.min(contrast(c().accent, c().canvas), contrast(c().accent, c().surface)) },
+                { label: "Tinted accent", ratio: contrast(mixSrgb(c().text, c().accent, 0.58), mixSrgb(c().surface, c().accent, 0.08)) },
+                { label: "Buttons", ratio: Math.min(contrast(c().accentForeground, c().accent), contrast(dInk, c().danger)) },
+                { label: "Button badges", ratio: Math.min(contrast(aPick.ink, aPick.bgHex), contrast(dPick.ink, dPick.bgHex)) },
+                { label: "Error box", ratio: contrast(c().danger, c().dangerSurface) },
+                {
+                  label: "Status badges",
+                  ratio: Math.min(
+                    contrast(c().success, mixSrgb(c().surface, c().success, 0.15)),
+                    contrast(c().warning, mixSrgb(c().surface, c().warning, 0.15)),
+                    contrast(c().danger, mixSrgb(c().surface, c().danger, 0.15)),
+                  ),
+                },
+              ];
+            };
+            const lowest = () => checks().reduce((min, item) => (item.ratio < min.ratio ? item : min), checks()[0]);
+            const lowContrast = () => lowest().ratio < 4.5;
+            return (
+              <>
+                <div
+                  class="theme-preview"
+                  style={{
+                    background: c().canvas,
+                    color: c().text,
+                    "border-color": c().border,
+                  }}
+                >
+                  <div class="theme-preview-card" style={{ background: c().surface, "border-color": c().border }}>
+                    <div class="theme-preview-head">
+                      <strong>Preview</strong>
+                      <span
+                        class="theme-preview-pill"
+                        style={{
+                          background: `color-mix(in srgb, ${c().success} 15%, ${c().surface})`,
+                          color: c().success,
+                        }}
+                      >
+                        Ready
+                      </span>
+                    </div>
+                    <p style={{ color: c().textMuted }}>Secondary labels, hints, and timestamps sit on cards like this.</p>
+                  </div>
+                  <div class="theme-preview-bar">
+                    <span class="theme-preview-btn" style={{ background: c().accent, color: c().accentForeground }}>
+                      Primary action
+                    </span>
+                    <span
+                      class={["theme-contrast-chip", { warn: lowContrast() }]}
+                      title={checks().map((item) => `${item.label}: ${item.ratio.toFixed(1)}:1`).join(" · ")}
+                    >
+                      {lowContrast()
+                        ? `Low ${lowest().label.toLowerCase()} contrast · ${lowest().ratio.toFixed(1)}:1`
+                        : `Contrast OK · ${lowest().ratio.toFixed(1)}:1`}
+                    </span>
+                  </div>
+                </div>
+                <div class="theme-roles">
+                  <For each={ROLES}>
+                    {(role) => {
+                      const value = () => colors()[role];
+                      const auto = () => !own(role);
+                      return (
+                        <div class="theme-role">
+                          <input
+                            type="color"
+                            class="theme-color"
+                            aria-label={ROLE_LABELS[role]}
+                            value={value().slice(0, 7)}
+                            onInput={(e) => setRole(role, e.currentTarget.value)}
+                          />
+                          <span class="theme-role-label">{ROLE_LABELS[role]}</span>
+                          <input
+                            class="theme-hex"
+                            aria-label={`${ROLE_LABELS[role]} hex`}
+                            value={value()}
+                            spellcheck={false}
+                            onChange={(e) => {
+                              const hex = e.currentTarget.value.trim();
+                              if (HEX.test(hex)) setRole(role, hex);
+                              else e.currentTarget.value = value();
+                            }}
+                          />
+                          <Show
+                            when={!auto() && !SEEDS.includes(role)}
+                            fallback={<span class="theme-auto">{auto() ? "Auto" : ""}</span>}
+                          >
+                            <button type="button" class="theme-reset" title="Go back to the automatic color" onClick={() => setRole(role, undefined)}>
+                              Reset
+                            </button>
+                          </Show>
+                        </div>
+                      );
+                    }}
+                  </For>
+                </div>
+              </>
+            );
+          }}
+        </Show>
+
+        <label class="field">
+          <span>Custom CSS</span>
+          <textarea
+            class="theme-css"
+            rows={4}
+            spellcheck={false}
+            value={draft.css ?? ""}
+            placeholder={'[data-slot="sidebar"] { border-right-width: 2px; }'}
+            onInput={(e) =>
+              setDraft((d) => {
+                d.css = e.currentTarget.value;
+              })
+            }
+          />
+        </label>
+        <p class="hint">
+          Applies after Grimoire's styles. Stable hooks: <code>[data-slot]</code> on the sidebar, page, chat, messages, and composer, plus the
+          variables <code>--font-ui</code> and <code>--font-display</code>.
+        </p>
+
+        <Show when={error()}>
+          <p class="error-box" role="alert">
+            {error()}
+          </p>
         </Show>
       </div>
-
-      <Show
-        when={shown()}
-        fallback={
-          <div class="theme-missing">
-            <p class="hint">This theme has no {mode()} version, so Grimoire stays {modesOf(draft)[0]} while it is on.</p>
-            <button type="button" class="ghost small" onClick={addMode}>
-              Add a {mode()} version
-            </button>
-          </div>
-        }
-      >
-        {(colors) => (
-          <div class="theme-roles">
-            <For each={ROLES}>
-              {(role) => {
-                const value = () => colors()[role];
-                const auto = () => !own(role);
-                return (
-                  <div class="theme-role">
-                    <input
-                      type="color"
-                      class="theme-color"
-                      aria-label={ROLE_LABELS[role]}
-                      value={value().slice(0, 7)}
-                      onInput={(e) => setRole(role, e.currentTarget.value)}
-                    />
-                    <span class="theme-role-label">{ROLE_LABELS[role]}</span>
-                    <input
-                      class="theme-hex"
-                      aria-label={`${ROLE_LABELS[role]} hex`}
-                      value={value()}
-                      spellcheck={false}
-                      onChange={(e) => {
-                        const hex = e.currentTarget.value.trim();
-                        if (HEX.test(hex)) setRole(role, hex);
-                        else e.currentTarget.value = value();
-                      }}
-                    />
-                    <Show
-                      when={!auto() && !SEEDS.includes(role)}
-                      fallback={<span class="theme-auto">{auto() ? "Auto" : ""}</span>}
-                    >
-                      <button type="button" class="theme-reset" title="Go back to the automatic color" onClick={() => setRole(role, undefined)}>
-                        Reset
-                      </button>
-                    </Show>
-                  </div>
-                );
-              }}
-            </For>
-          </div>
-        )}
-      </Show>
-
-      <label class="field">
-        <span>Custom CSS</span>
-        <textarea
-          class="theme-css"
-          rows={5}
-          spellcheck={false}
-          value={draft.css ?? ""}
-          placeholder={'[data-slot="sidebar"] { border-right-width: 2px; }'}
-          onInput={(e) =>
-            setDraft((d) => {
-              d.css = e.currentTarget.value;
-            })
-          }
-        />
-      </label>
-      <p class="hint">
-        Applies after Grimoire's styles. Stable hooks: <code>[data-slot]</code> on the sidebar, page, chat, messages, and composer, plus the
-        variables <code>--font-ui</code> and <code>--font-display</code>.
-      </p>
-
-      <Show when={error()}>
-        <p class="error-box" role="alert">
-          {error()}
-        </p>
-      </Show>
-      <div class="form-actions">
+      <div class="form-actions theme-editor-footer">
         <Show when={props.id}>
           <button type="button" class="ghost danger" onClick={() => void remove()}>
             {confirmDelete() ? "Click again to delete" : "Delete theme"}
@@ -377,7 +458,7 @@ function ThemeEditor(props: { id: string | null; theme: ThemeFile; startMode: Mo
           <ExportButton kind="theme" id={props.id!} onError={setError} />
         </Show>
         <span class="spacer" />
-        <button type="button" class="ghost" onClick={() => props.onClose()}>
+        <button type="button" class="ghost" onClick={closeSheet}>
           Cancel
         </button>
         <button class="primary" type="submit" disabled={saving() || !draft.name.trim()}>

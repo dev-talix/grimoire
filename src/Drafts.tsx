@@ -51,11 +51,17 @@ export function createDrafts() {
   return { all: drafts, waiting, loaded, error: loadError, reload: load };
 }
 
-/** While the Inbox shows drafts, the corner panel steps aside so each draft has one place on screen. */
-export function showDraftsInInbox() {
+let openInboxDrafts: (() => void) | null = null;
+
+/** While the Inbox shows drafts, the corner panel routes clicks to Inbox's Drafts filter so each draft has one place on screen. */
+export function showDraftsInInbox(onSelectDrafts?: () => void) {
   onSettled(() => {
     setInboxShowing((n) => n + 1);
-    return () => setInboxShowing((n) => n - 1);
+    if (onSelectDrafts) openInboxDrafts = onSelectDrafts;
+    return () => {
+      setInboxShowing((n) => n - 1);
+      if (openInboxDrafts === onSelectDrafts) openInboxDrafts = null;
+    };
   });
 }
 
@@ -222,7 +228,7 @@ export function DraftCard(props: { draft: Draft; agent?: Agent; inline?: boolean
             <p class="inbox-detail">{props.draft.note}</p>
           </Show>
         </div>
-        <Show when={open()} fallback={<p class="draft-preview">{edit(props.draft).body}</p>}>
+        <Show when={open()} fallback={<p class="draft-preview">{edit(props.draft).body.replace(/\n{2,}/g, "\n").trim()}</p>}>
           {fields()}
         </Show>
         <p class="inbox-meta">
@@ -269,9 +275,9 @@ export default function Drafts(props: { agents: Agent[]; store: ReturnType<typeo
   const agentOf = (draft: Draft) => props.agents.find((a) => a.id === draft.agentId);
 
   return (
-    <Show when={drafts().length > 0 && !inboxShowing()}>
+    <Show when={drafts().length > 0}>
       <div class="drafts" role="region" aria-label="Drafts from familiars">
-        <Show when={open()}>
+        <Show when={open() && !inboxShowing()}>
           <div class="drafts-panel">
             <div class="drafts-head">
               <span class="drafts-heading">{recent() ? "Recent drafts" : "Drafts to send"}</span>
@@ -318,7 +324,11 @@ export default function Drafts(props: { agents: Agent[]; store: ReturnType<typeo
             </div>
           </div>
         </Show>
-        <button class={["nav-item", { active: open() }]} aria-expanded={open() ? "true" : "false"} onClick={() => setOpen((o) => !o)}>
+        <button
+          class={["nav-item", { active: open() && !inboxShowing() }]}
+          aria-expanded={!inboxShowing() ? (open() ? "true" : "false") : undefined}
+          onClick={() => (inboxShowing() ? openInboxDrafts?.() : setOpen((o) => !o))}
+        >
           <ComposeIcon /> {waiting().length ? `${waiting().length} ${waiting().length === 1 ? "draft" : "drafts"} to send` : "Drafts"}
         </button>
       </div>

@@ -1,4 +1,4 @@
-import { createSignal, For, onSettled, Show } from "solid-js";
+import { createContext, createSignal, For, onSettled, Show, useContext } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import BotAvatar from "./BotAvatar";
 import { hostState, type Agent } from "./api";
@@ -47,18 +47,95 @@ export function EmptyState(props: { title: string; body: string; action?: JSX.El
   );
 }
 
+const FOCUSABLE =
+  'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
+
+/** Keeps Tab cycling inside a modal container and restores focus to the trigger when it closes. */
+export function useFocusTrap(container: () => HTMLElement | undefined) {
+  const opener = document.activeElement as HTMLElement | null;
+  onSettled(() => {
+    const root = container();
+    if (!root) return;
+    if (!root.contains(document.activeElement)) {
+      const first = root.querySelector<HTMLElement>(FOCUSABLE);
+      (first ?? root).focus({ preventScroll: true });
+    }
+    const onTab = (e: KeyboardEvent) => {
+      if (e.key !== "Tab") return;
+      const items = [...root.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) => el.offsetParent !== null);
+      if (!items.length) {
+        e.preventDefault();
+        root.focus();
+        return;
+      }
+      const first = items[0];
+      const last = items[items.length - 1];
+      if (e.shiftKey && (document.activeElement === first || !root.contains(document.activeElement))) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    root.addEventListener("keydown", onTab);
+    return () => {
+      root.removeEventListener("keydown", onTab);
+      if (opener?.isConnected) opener.focus({ preventScroll: true });
+    };
+  });
+}
+
+const SheetCloseContext = createContext<(() => void) | null>(null);
+
+/** Returns the enclosing Sheet's animated dismiss callback, falling back to the given onClose. */
+export function useSheetClose(fallback?: () => void) {
+  const ctx = useContext(SheetCloseContext);
+  return () => {
+    if (ctx) ctx();
+    else fallback?.();
+  };
+}
+
 export function Sheet(props: { label: string; onClose: () => void; children: JSX.Element; wide?: boolean }) {
-  const onKey = (e: KeyboardEvent) => e.key === "Escape" && props.onClose();
+  let sheet!: HTMLDivElement;
+  const [closing, setClosing] = createSignal(false);
+  let closeTimer: number | undefined;
+  const dismiss = () => {
+    if (closing()) return;
+    setClosing(true);
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      props.onClose();
+      return;
+    }
+    closeTimer = window.setTimeout(() => props.onClose(), 140);
+  };
+  useFocusTrap(() => sheet);
+  const onKey = (e: KeyboardEvent) => {
+    if (e.key === "Escape" && !e.defaultPrevented) {
+      e.preventDefault();
+      e.stopPropagation();
+      dismiss();
+    }
+  };
   onSettled(() => {
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    return () => {
+      clearTimeout(closeTimer);
+      window.removeEventListener("keydown", onKey);
+    };
   });
   return (
-    <div class="sheet-backdrop" onClick={(e) => e.target === e.currentTarget && props.onClose()}>
-      <div class={["sheet", { narrow: !props.wide }]} role="dialog" aria-modal="true" aria-label={props.label}>
-        {props.children}
+    <SheetCloseContext value={dismiss}>
+      <div class={["sheet-backdrop", { closing: closing() }]} onClick={(e) => e.target === e.currentTarget && dismiss()}>
+        <div ref={sheet} class={["sheet", { narrow: !props.wide, closing: closing() }]} role="dialog" aria-modal="true" aria-label={props.label} tabindex="-1">
+          <button type="button" class="icon-button sheet-close" aria-label={`Close ${props.label.toLowerCase()}`} title="Close (Esc)" onClick={dismiss}>
+            <CloseIcon />
+          </button>
+          {props.children}
+        </div>
       </div>
-    </div>
+    </SheetCloseContext>
   );
 }
 
@@ -121,6 +198,7 @@ export function SidePanel(props: { label: string; onClose: () => void; children:
     handle.addEventListener("pointercancel", stop);
   };
   const resizeKey = (e: KeyboardEvent) => {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
     const step = e.shiftKey ? 64 : 16;
     if (e.key === "ArrowLeft") resize(width() + step);
     else if (e.key === "ArrowRight") resize(width() - step);
@@ -176,27 +254,56 @@ export function SidePanel(props: { label: string; onClose: () => void; children:
   );
 }
 
+export { rovingRadioKey } from "./roving";
+
 export function Segmented<T extends string>(props: {
   label: string;
   value: T;
   options: { value: T; label: string; disabled?: boolean }[];
   onChange: (value: T) => void;
 }) {
+  let groupEl!: HTMLDivElement;
+  const move = (e: KeyboardEvent, currentIndex: number) => {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const enabled = props.options.map((o, i) => ({ o, i })).filter(({ o }) => !o.disabled);
+    if (enabled.length < 2) return;
+    const pos = enabled.findIndex(({ i }) => i === currentIndex);
+    if (pos < 0) return;
+    let targetPos: number | null = null;
+    if (e.key === "ArrowRight" || e.key === "ArrowDown") targetPos = (pos + 1) % enabled.length;
+    else if (e.key === "ArrowLeft" || e.key === "ArrowUp") targetPos = (pos - 1 + enabled.length) % enabled.length;
+    else if (e.key === "Home") targetPos = 0;
+    else if (e.key === "End") targetPos = enabled.length - 1;
+    if (targetPos === null) return;
+    e.preventDefault();
+    const next = enabled[targetPos];
+    props.onChange(next.o.value);
+    const radios = groupEl.querySelectorAll<HTMLButtonElement>('[role="radio"]');
+    radios[next.i]?.focus();
+  };
+  const firstEnabled = () => props.options.findIndex((o) => !o.disabled);
+  const hasSelected = () => props.options.some((o) => !o.disabled && o.value === props.value);
   return (
-    <div class="segmented" role="radiogroup" aria-label={props.label}>
+    <div ref={groupEl} class="segmented" role="radiogroup" aria-label={props.label}>
       <For each={props.options}>
-        {(option) => (
-          <button
-            type="button"
-            role="radio"
-            aria-checked={props.value === option.value ? "true" : "false"}
-            class={{ on: props.value === option.value }}
-            disabled={option.disabled}
-            onClick={() => props.onChange(option.value)}
-          >
-            {option.label}
-          </button>
-        )}
+        {(option, index) => {
+          const checked = () => props.value === option.value;
+          const tabbable = () => !option.disabled && (checked() || (!hasSelected() && index() === firstEnabled()));
+          return (
+            <button
+              type="button"
+              role="radio"
+              aria-checked={checked() ? "true" : "false"}
+              tabindex={tabbable() ? 0 : -1}
+              class={{ on: checked() }}
+              disabled={option.disabled}
+              onClick={() => props.onChange(option.value)}
+              onKeyDown={(e) => move(e, index())}
+            >
+              {option.label}
+            </button>
+          );
+        }}
       </For>
     </div>
   );

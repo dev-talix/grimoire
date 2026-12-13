@@ -19,6 +19,14 @@ const actions: Partial<Record<Source, string>> = {
 
 const dateLabel = (at: number) => new Date(at).toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" });
 const shortTime = (at: number) => new Date(at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+const formatScheduleTime = (hhmm: string) => {
+  const match = /^(\d{1,2}):(\d{2})$/.exec(hhmm.trim());
+  if (!match) return hhmm;
+  const hour = Number(match[1]);
+  const minute = Number(match[2]);
+  if (hour > 23 || minute > 59) return hhmm;
+  return new Date(2000, 0, 1, hour, minute).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+};
 const dayPart = (at: number) => {
   const hour = new Date(at).getHours();
   return hour < 12 ? "morning" : hour < 18 ? "afternoon" : "evening";
@@ -181,7 +189,7 @@ export default function DailyBrief(props: {
       <Show when={!journal() && error()}><button class="ghost small" onClick={() => void run(reload)}>Try again</button></Show>
       <Show when={journal()?.preferences.time || (today() && !active() && latest()?.sections.some((s) => !completed(s)))}>
         <div class="daily-note">
-          <Show when={journal()?.preferences.time}>{(t) => <span><ClockIcon /> Daily at {t()} on this Mac</span>}</Show>
+          <Show when={journal()?.preferences.time}>{(t) => <span><ClockIcon /> Daily at {formatScheduleTime(t())} on this Mac</span>}</Show>
           <Show when={today() && !active() && latest()?.sections.some((s) => !completed(s))}>
             <button class="daily-link" onClick={() => open(latest()!.id)}>Some sources need attention <ChevronIcon /></button>
           </Show>

@@ -1,15 +1,17 @@
 /* Settings, Skills: the library, adding a skill, and viewing one's files. */
 
 .skills > .settings-detail {
-  margin: 0 0 4px;
+  margin: 0 0 6px;
 }
 
 .skill-row {
   flex-wrap: wrap;
+  align-items: flex-start;
 }
 
 .skill-row .list-main {
-  flex-basis: 200px;
+  flex-basis: 220px;
+  gap: 3px;
 }
 
 .skill-open {
@@ -23,34 +25,40 @@
   cursor: pointer;
 }
 
+.skill-open:active:not(:disabled) {
+  transform: none;
+}
+
 .skill-open .skill-description {
   white-space: normal;
   color: var(--text);
 }
 
 .skill-row .list-actions {
-  gap: 6px;
+  gap: 8px;
 }
 
 .skill-add {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 14px;
+  padding: 16px;
 }
 
 .skill-add-form {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 10px;
+  gap: 12px;
 }
 
 .skill-add-form .field {
   width: 100%;
 }
 
-.skill-add-form textarea {
-  font: 12px/1.5 var(--mono);
+.skill-add-form .field textarea {
+  font: 12px/1.55 var(--mono);
+  min-height: 152px;
 }
 
 .skill-sheet {

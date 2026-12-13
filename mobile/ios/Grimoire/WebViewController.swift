@@ -6,6 +6,7 @@ import WebKit
 final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDelegate {
     let bridge = Bridge()
     private var webView: WKWebView!
+    private var edgeBack: UIScreenEdgePanGestureRecognizer!
 
     private static let externalSchemes: Set<String> = ["http", "https", "mailto", "tel", "sms", "slack"]
     // phone.html's theme colors.
@@ -43,7 +44,44 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
     override func viewDidLoad() {
         super.viewDidLoad()
         bridge.attach(webView, presenter: self)
+        // Interactive left-edge swipe only engages when a conversation, review, or sheet can pop,
+        // driving 1:1 CSS translation in the page so the underlying list reveals beneath the finger.
+        let recognizer = UIScreenEdgePanGestureRecognizer(target: self, action: #selector(handleEdgeBack(_:)))
+        recognizer.edges = .left
+        recognizer.isEnabled = false
+        webView.addGestureRecognizer(recognizer)
+        edgeBack = recognizer
+        bridge.onCanGoBackChange = { [weak self] canGoBack in
+            self?.edgeBack?.isEnabled = canGoBack
+        }
         webView.load(URLRequest(url: AppContent.start))
+    }
+
+    @objc private func handleEdgeBack(_ gesture: UIScreenEdgePanGestureRecognizer) {
+        let width = max(view.bounds.width, 1)
+        let tx = max(0, gesture.translation(in: view).x)
+        let vx = gesture.velocity(in: view).x
+        let progress = min(1, tx / width)
+        switch gesture.state {
+        case .began, .changed:
+            sendSwipe(progress: progress, phase: "move")
+        case .ended:
+            let shouldPop = progress > 0.32 || (tx > 28 && vx > 380)
+            sendSwipe(progress: shouldPop ? 1 : 0, phase: shouldPop ? "commit" : "cancel")
+        case .cancelled, .failed:
+            sendSwipe(progress: 0, phase: "cancel")
+        default:
+            break
+        }
+    }
+
+    private func sendSwipe(progress: CGFloat, phase: String) {
+        webView.callAsyncJavaScript(
+            "if (typeof window.grimoireSwipe === 'function') window.grimoireSwipe(progress, phase);",
+            arguments: ["progress": Double(progress), "phase": phase],
+            in: nil,
+            in: .page
+        )
     }
 
     // MARK: Navigation

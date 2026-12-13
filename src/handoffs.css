@@ -7,8 +7,8 @@
 .handoff {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 12px 14px;
+  gap: 8px;
+  padding: 15px 16px;
 }
 
 .handoff + .handoff {
@@ -46,26 +46,26 @@
 
 .handoff-status {
   flex-shrink: 0;
-  padding: 1px 8px;
-  border-radius: 6px;
+  padding: 2px 9px;
+  border-radius: 999px;
   background: color-mix(in srgb, var(--text) 7%, transparent);
   color: var(--muted);
-  font-size: 11.5px;
-  font-weight: 500;
+  font-size: 12px;
+  font-weight: 600;
 }
 
 .handoff-status.accepted {
-  background: color-mix(in srgb, var(--accent) 16%, transparent);
-  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 13%, transparent);
+  color: color-mix(in srgb, var(--accent) 58%, var(--text));
 }
 
 .handoff-status.done {
-  background: color-mix(in srgb, var(--success) 16%, transparent);
+  background: color-mix(in srgb, var(--success) 13%, transparent);
   color: var(--success);
 }
 
 .handoff-status.failed {
-  background: color-mix(in srgb, var(--danger) 14%, transparent);
+  background: color-mix(in srgb, var(--danger) 13%, transparent);
   color: var(--danger);
 }
 
@@ -83,8 +83,9 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  margin-top: 2px;
   font-size: 12px;
-  color: var(--faint);
+  color: var(--muted);
 }
 
 .handoff .row.side {

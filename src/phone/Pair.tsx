@@ -62,55 +62,78 @@ export default function Pair(props: { onPaired: () => void }) {
   return (
     <div class="pair">
       <form class="pair-card" onSubmit={submit}>
-        <p class="wordmark">Grimoire</p>
-        <h1>Pair this phone</h1>
-        <p class="pair-lead">On your Mac, open Settings, choose Phone and select <strong>Show a pairing code</strong>.</p>
-        <Show when={native}>
-          <button class={scanned() || manual() ? "ghost wide scan" : "primary wide"} type="button" disabled={pairing()} onClick={() => void scan()}>
-            <svg width="22" height="22" viewBox="0 0 22 22" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
-              <path d="M2 7V2h5m8 0h5v5M2 15v5h5m8 0h5v-5M5 11h12" />
+        <div class="pair-brand">
+          <span class="pair-seal" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 3l2.2 6.8L21 12l-6.8 2.2L12 21l-2.2-6.8L3 12l6.8-2.2z" />
             </svg>
-            {scanned() ? "Scan again" : "Scan QR code"}
-          </button>
-          <Show when={!manual()}>
-            <Show when={!scanned()}>
-              <button type="button" class="ghost wide" disabled={pairing()} onClick={() => { setManual(true); setError(""); }}>
-                Enter Tailscale details
-              </button>
-            </Show>
-            <Show when={scanned()?.lan && scanned()?.origin}>
-              <RouteChoice mode={mode()} disabled={pairing()} select={setMode} />
-            </Show>
-            <p class="row-note" role="status">{!scanned() || mode() === "auto"
-              ? "Grimoire uses your local network first and tries Tailscale when you're away."
-              : mode() === "lan" ? "Local network only. Keep both devices on the same network."
-              : "Tailscale only. Connect both devices to the same Tailscale network."}</p>
-          </Show>
-        </Show>
-        <Show when={manual()}>
+          </span>
+          <p class="wordmark">Grimoire</p>
+        </div>
+        <div class="pair-header">
+          <h1>Pair this phone</h1>
+          <p class="pair-lead">On your Mac, open Settings, choose Phone and select <strong>Show a pairing code</strong>.</p>
+        </div>
+        <div class="card pair-surface">
           <Show when={native}>
+            <button class={scanned() || manual() ? "ghost wide scan" : "primary wide scan"} type="button" disabled={pairing()} onClick={() => void scan()}>
+              <svg width="20" height="20" viewBox="0 0 22 22" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                <path d="M2 7V2h5m8 0h5v5M2 15v5h5m8 0h5v-5M5 11h12" />
+              </svg>
+              {scanned() ? "Scan again" : "Scan QR code"}
+            </button>
+            <Show when={!manual()}>
+              <Show when={!scanned()}>
+                <button type="button" class="ghost wide" disabled={pairing()} onClick={() => { setManual(true); setError(""); }}>
+                  Enter Tailscale details
+                </button>
+              </Show>
+              <Show when={scanned()?.lan && scanned()?.origin}>
+                <RouteChoice mode={mode()} disabled={pairing()} select={setMode} />
+              </Show>
+              <p class="row-note" role="status">{!scanned() || mode() === "auto"
+                ? "Grimoire uses your local network first and tries Tailscale when you're away."
+                : mode() === "lan" ? "Local network only. Keep both devices on the same network."
+                : "Tailscale only. Connect both devices to the same Tailscale network."}</p>
+            </Show>
+          </Show>
+          <Show when={manual()}>
+            <Show when={native}>
+              <label class="field">
+                <span>Mac address on Tailscale</span>
+                <input type="text" inputmode="url" autocomplete="off" autocapitalize="none" spellcheck={false}
+                  placeholder="100.101.102.103" value={origin()} onInput={(e) => setOrigin(e.currentTarget.value)} />
+              </label>
+            </Show>
             <label class="field">
-              <span>Mac address on Tailscale</span>
-              <input type="text" inputmode="url" autocomplete="off" autocapitalize="none" spellcheck={false}
-                placeholder="100.101.102.103" value={origin()} onInput={(e) => setOrigin(e.currentTarget.value)} />
+              <span>Pairing code</span>
+              <input
+                class="code-input"
+                inputmode="text"
+                autocomplete="one-time-code"
+                autocapitalize="characters"
+                spellcheck={false}
+                maxlength={8}
+                placeholder="8-character code"
+                value={code()}
+                onInput={(e) => setCode(e.currentTarget.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 8))}
+              />
             </label>
           </Show>
-          <label class="field">
-            <span>Code</span>
-            <input class="code-input" inputmode="text" autocomplete="one-time-code" autocapitalize="characters"
-              spellcheck={false} maxlength={8} placeholder="8 characters" value={code()}
-              onInput={(e) => setCode(e.currentTarget.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 8))} />
-          </label>
-        </Show>
-        <Show when={manual() || scanned()}>
-          <label class="field">
-            <span>Name for this phone</span>
-            <input maxlength={60} placeholder="My phone" value={name()} onInput={(e) => setName(e.currentTarget.value)} />
-          </label>
-          <button type="submit" class="primary wide" disabled={!ready()}>{pairing() ? "Pairing…" : "Pair"}</button>
-        </Show>
-        <Show when={error()}><p class="error-box" role="alert">{error()}</p></Show>
-        <p class="pair-note">{manual() ? "For manual pairing, turn on Tailscale on both devices. " : ""}Your agents and their accounts stay on your Mac.</p>
+          <Show when={manual() || scanned()}>
+            <label class="field">
+              <span>Name for this phone</span>
+              <input maxlength={60} placeholder="My phone" value={name()} onInput={(e) => setName(e.currentTarget.value)} />
+            </label>
+            <button type="submit" class="primary wide" disabled={!ready()}>
+              {pairing() ? "Pairing…" : "Pair"}
+            </button>
+          </Show>
+          <Show when={error()}>
+            <p class="error-box" role="alert">{error()}</p>
+          </Show>
+        </div>
+        <p class="pair-note">{manual() ? "For manual pairing, turn on Tailscale on both devices. " : ""}Your familiars and accounts stay on your Mac.</p>
       </form>
     </div>
   );

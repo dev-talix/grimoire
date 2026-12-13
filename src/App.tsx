@@ -200,15 +200,21 @@ export default function App() {
 
   const onKey = (e: KeyboardEvent) => {
     if (!e.metaKey || e.altKey || e.ctrlKey) return;
+    if (e.key === ",") {
+      e.preventDefault();
+      setSettings((open) => (open ? null : "general"));
+      return;
+    }
     if (e.key === "k") {
       e.preventDefault();
       setPalette((open) => !open);
-    } else if (e.key === "n") {
+      return;
+    }
+    // Keep background navigation shortcuts inert while a modal dialog owns focus.
+    if (document.querySelector('[aria-modal="true"]')) return;
+    if (e.key === "n") {
       e.preventDefault();
       summon();
-    } else if (e.key === ",") {
-      e.preventDefault();
-      setSettings((open) => (open ? null : "general"));
     } else if (/^[1-9]$/.test(e.key)) {
       const agent = ordered()[Number(e.key) - 1];
       if (agent) {
