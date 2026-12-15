@@ -134,6 +134,7 @@ export interface PairingCode {
 export interface PairedPhone {
   shareBrief: boolean;
   linkedChat: boolean;
+  summon: boolean;
   id: string;
   name: string;
   createdAt: number;
@@ -943,6 +944,7 @@ export const api = {
   companionStatus: () => invoke<CompanionStatus>("companion_status"),
   companionStartPairing: (local: boolean) => invoke<PhonePairingCode>("companion_start_pairing", { local }),
   companionSetLocal: (enabled: boolean) => invoke<void>("companion_set_local", { enabled }),
+  companionSummon: (phoneId: string, enabled: boolean) => invoke<void>("companion_summon", { phoneId, enabled }),
   companionLinkedChat: (phoneId: string, enabled: boolean) => invoke<void>("companion_linked_chat", { phoneId, enabled }),
   companionShareBrief: (phoneId: string, enabled: boolean) => invoke<void>("companion_share_brief", { phoneId, enabled }),
   companionRemove: (phoneId: string) => invoke<void>("companion_remove", { phoneId }),

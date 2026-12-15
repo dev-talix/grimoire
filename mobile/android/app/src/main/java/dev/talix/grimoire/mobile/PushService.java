@@ -31,6 +31,7 @@ public final class PushService extends FirebaseMessagingService {
     static volatile boolean inForeground;
     static final String CHANNEL = "alerts";
     static final String EXTRA_TAB = "tab";
+    static final String EXTRA_DEVICE = "deviceId";
 
     /** Asks for notification permission, then returns {platform, token} for this install. */
     // getToken is deprecated in favor of FID registration; the Mac side expects a registration token.
@@ -83,7 +84,9 @@ public final class PushService extends FirebaseMessagingService {
 
         Intent open = new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         if (tab != null) open.putExtra(EXTRA_TAB, tab);
-        int request = tab == null ? 0 : tab.hashCode();
+        String deviceId = data.get(EXTRA_DEVICE);
+        if (deviceId != null) open.putExtra(EXTRA_DEVICE, deviceId);
+        int request = java.util.Objects.hash(tab, deviceId);
         PendingIntent tap = PendingIntent.getActivity(this, request, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
 
         channel(this);

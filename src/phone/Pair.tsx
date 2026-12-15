@@ -1,6 +1,6 @@
-import { createSignal, Show } from "solid-js";
-import { api, errorText } from "./api";
-import { device, native } from "./native";
+import { createSignal, onCleanup, Show } from "solid-js";
+import { companion, errorText } from "./api";
+import { device, native, onBack, setCanGoBack } from "./native";
 import { macAddress, parsePairing, type Pairing, type Mode } from "./pairing";
 
 export function RouteChoice(props: { mode: Mode; disabled: boolean; select: (mode: Mode) => void }) {
@@ -16,7 +16,8 @@ export function RouteChoice(props: { mode: Mode; disabled: boolean; select: (mod
   );
 }
 
-export default function Pair(props: { onPaired: () => void }) {
+export default function Pair(props: { onPaired: (id?: string) => void; onCancel?: () => void }) {
+  const api = companion();
   const [code, setCode] = createSignal("");
   const [name, setName] = createSignal(native ? "My phone" : "");
   const [origin, setOrigin] = createSignal("");
@@ -25,6 +26,13 @@ export default function Pair(props: { onPaired: () => void }) {
   const [mode, setMode] = createSignal<Mode>("auto");
   const [error, setError] = createSignal("");
   const [pairing, setPairing] = createSignal(false);
+  if (props.onCancel) {
+    setCanGoBack(true);
+    onCleanup(onBack(() => {
+      if (!pairing()) props.onCancel?.();
+      return true;
+    }));
+  }
   const ready = () => name().trim().length > 0 && !pairing() && (!!scanned() ||
     (manual() && code().length === 8 && (!native || origin().trim().length > 0)));
 
@@ -50,9 +58,9 @@ export default function Pair(props: { onPaired: () => void }) {
     setError("");
     try {
       const qr = scanned();
-      if (qr) await api.pair(qr.code, name().trim(), qr.origin, qr.lan, mode());
-      else await api.pair(code(), name().trim(), native ? macAddress(origin(), true) : undefined, undefined, "tailscale");
-      props.onPaired();
+      const id = qr ? await api.pair(qr.code, name().trim(), qr.origin, qr.lan, mode())
+        : await api.pair(code(), name().trim(), native ? macAddress(origin(), true) : undefined, undefined, "tailscale");
+      props.onPaired(id);
     } catch (err) {
       setError(errorText(err));
       setPairing(false);
@@ -71,7 +79,7 @@ export default function Pair(props: { onPaired: () => void }) {
           <p class="wordmark">Grimoire</p>
         </div>
         <div class="pair-header">
-          <h1>Pair this phone</h1>
+          <h1>{props.onCancel ? "Pair another Mac" : "Pair this phone"}</h1>
           <p class="pair-lead">On your Mac, open Settings, choose Phone and select <strong>Show a pairing code</strong>.</p>
         </div>
         <div class="card pair-surface">
@@ -133,6 +141,9 @@ export default function Pair(props: { onPaired: () => void }) {
             <p class="error-box" role="alert">{error()}</p>
           </Show>
         </div>
+        <Show when={props.onCancel}>
+          <button type="button" class="ghost wide" disabled={pairing()} onClick={props.onCancel}>Cancel</button>
+        </Show>
         <p class="pair-note">{manual() ? "For manual pairing, turn on Tailscale on both devices. " : ""}Your familiars and accounts stay on your Mac.</p>
       </form>
     </div>

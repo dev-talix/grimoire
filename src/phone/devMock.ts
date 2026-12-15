@@ -225,7 +225,19 @@ export async function handle(method: string, rawUrl: string, auth: string | unde
   } });
   if (method === "GET" && path === "/api/inbox") return ok(inbox);
   if (method === "GET" && path === "/api/drafts") return ok(drafts);
+  if (method === "POST" && path === "/api/familiars") {
+    const name = String(input.name ?? "").trim();
+    if (!name || name.length > 60) return fail(400, "Check the name.");
+    const made: Familiar = {
+      id: crypto.randomUUID(), name, provider: String(input.provider), model: null, acceptsFiles: true,
+      avatar: { shape: "spark", eyes: "dot", color: "#6a48e0" },
+    };
+    familiars.push(made);
+    emit({ kind: "familiars" });
+    return ok(made);
+  }
   if (method === "GET" && path === "/api/familiars") return ok({
+    installId: "studio", summon: [{ name: "Studio Mac" }],
     familiars: familiars.map((f) => ({ ...f, recent: messages.filter((m) => m.agentId === f.id).at(-1) })), busy: [...busy],
   });
   if (method === "GET" && path === "/api/events") {

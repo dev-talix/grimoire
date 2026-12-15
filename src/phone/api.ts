@@ -1,3 +1,4 @@
+import { createContext, useContext } from "solid-js";
 import type { Draft, DraftEdits, InboxItem, Attachment, Message as DesktopMessage } from "../api";
 import type { Avatar } from "../avatar";
 import { device, native, type Registration } from "./native";
@@ -49,9 +50,6 @@ export const clearToken = () => storage()?.removeItem(TOKEN_KEY);
 /** Raised for a 401, after the token is cleared, so the app can go back to pairing. */
 export class Unauthorized extends Error {}
 
-let onUnauthorized: () => void = () => {};
-export const whenUnauthorized = (fn: () => void) => (onUnauthorized = fn);
-
 async function browserRequest(method: "GET" | "POST", path: string, body?: unknown, signal?: AbortSignal) {
   const headers: Record<string, string> = {};
   const saved = token();
@@ -61,57 +59,73 @@ async function browserRequest(method: "GET" | "POST", path: string, body?: unkno
   return { status: res.status, body: await res.json().catch(() => ({})) };
 }
 
-let session = 0;
-export const endSession = () => {
-  session++;
-  if (!native) clearToken();
-};
+export type Profile = { id: string; name: string };
+export type Target = { name: string; peerId?: string; online?: boolean };
+export type Summon = { name: string; provider: "codex" | "claude"; peerId?: string };
 
-async function call<T>(method: "GET" | "POST", path: string, body?: unknown, signal?: AbortSignal, pairing?: { origin?: string; lan?: Lan; mode?: Mode }): Promise<T> {
-  const current = session;
-  const res = native
-    ? await device<{ status: number; body: unknown }>("request", { method, path, body, ...pairing })
-    : await browserRequest(method, path, body, signal);
-  if (current !== session || signal?.aborted) throw new Unauthorized("This session ended.");
-  if (res.status === 401 && path !== "/api/pair") {
-    endSession();
-    onUnauthorized();
-    throw new Unauthorized("This phone is no longer paired.");
+export function companion(profileId?: string, onUnauthorized = () => {}) {
+  let ended = false;
+  const endSession = () => {
+    ended = true;
+    if (!native) clearToken();
+  };
+
+  async function call<T>(method: "GET" | "POST", path: string, body?: unknown, signal?: AbortSignal, pairing?: { origin?: string; lan?: Lan; mode?: Mode }): Promise<T> {
+    if (ended) throw new Unauthorized("This session ended.");
+    const res = native
+      ? await device<{ status: number; body: unknown }>("request", { method, path, body, profileId, ...pairing })
+      : await browserRequest(method, path, body, signal);
+    if (ended || signal?.aborted) throw new Unauthorized("This session ended.");
+    if (res.status === 401 && path !== "/api/pair") {
+      endSession();
+      onUnauthorized();
+      throw new Unauthorized("This phone is no longer paired.");
+    }
+    const data = res.body;
+    if (res.status < 200 || res.status >= 300) {
+      const reason = (data as { error?: unknown })?.error;
+      throw new Error(typeof reason === "string" ? reason : `Request failed (${res.status}).`);
+    }
+    return data as T;
   }
-  const data = res.body;
-  if (res.status < 200 || res.status >= 300) {
-    const reason = (data as { error?: unknown })?.error;
-    throw new Error(typeof reason === "string" ? reason : `Request failed (${res.status}).`);
-  }
-  return data as T;
+
+  const id = encodeURIComponent;
+
+  return {
+    endSession,
+    pair: async (code: string, name: string, origin?: string, lan?: Lan, mode?: Mode) => {
+      const paired = await call<{ profileId?: string; token?: string; deviceId: string; mac: string }>("POST", "/api/pair", { code, name }, undefined, { origin, lan, mode });
+      if (!native && paired.token) saveToken(paired.token);
+      return paired.profileId;
+    },
+    today: () => call<Today>("GET", "/api/today"),
+    pushStatus: () => call<PushStatus>("GET", "/api/push"),
+    push: (registration: Registration | null) => call<PushStatus>("POST", "/api/push", { registration }),
+    hello: () => call<{ mac: string; device: string; deviceId?: string; version: string; companionVersion?: number }>("GET", "/api/hello"),
+    unpair: () => call<object>("POST", "/api/unpair"),
+    inbox: () => call<InboxItem[]>("GET", "/api/inbox"),
+    // Ids go in the body: approval ids come from the CLIs and may hold any character.
+    answer: (item: InboxItem, answer: string) => call<object>("POST", "/api/inbox/answer", { id: item.id, kind: item.kind, answer }),
+    dismiss: (item: InboxItem) => call<object>("POST", "/api/inbox/dismiss", { id: item.id }),
+    drafts: () => call<Draft[]>("GET", "/api/drafts"),
+    send: (draftId: string, edits: DraftEdits) => call<Draft>("POST", `/api/drafts/${id(draftId)}/send`, edits),
+    discard: (draftId: string) => call<Draft>("POST", `/api/drafts/${id(draftId)}/discard`),
+    familiars: () => call<{ familiars: Familiar[]; busy: string[]; installId?: string; summon?: Target[] }>("GET", "/api/familiars"),
+    summon: (input: Summon) => call<Familiar>("POST", "/api/familiars", input),
+    messages: (agentId: string) => call<Message[]>("GET", `/api/familiars/${id(agentId)}/messages?limit=50`),
+    post: (agentId: string, text: string, attachment?: Upload) => call<Message>("POST", `/api/familiars/${id(agentId)}/messages`, { text, attachment }),
+    stop: (agentId: string) => call<object>("POST", `/api/familiars/${id(agentId)}/stop`, {}),
+    events: (after: number | null, signal?: AbortSignal) =>
+      call<EventBatch>("GET", after === null ? "/api/events" : `/api/events?after=${after}&wait=25`, undefined, signal),
+  };
 }
 
-const id = encodeURIComponent;
-
-export const api = {
-  pair: async (code: string, name: string, origin?: string, lan?: Lan, mode?: Mode) => {
-    const paired = await call<{ token?: string; deviceId: string; mac: string }>("POST", "/api/pair", { code, name }, undefined, { origin, lan, mode });
-    if (!native && paired.token) saveToken(paired.token);
-  },
-  today: () => call<Today>("GET", "/api/today"),
-  pushStatus: () => call<PushStatus>("GET", "/api/push"),
-  push: (registration: Registration | null) => call<PushStatus>("POST", "/api/push", { registration }),
-  hello: () => call<{ mac: string; device: string; version: string; companionVersion?: number }>("GET", "/api/hello"),
-  unpair: () => call<object>("POST", "/api/unpair"),
-  inbox: () => call<InboxItem[]>("GET", "/api/inbox"),
-  // Ids go in the body: approval ids come from the CLIs and may hold any character.
-  answer: (item: InboxItem, answer: string) => call<object>("POST", "/api/inbox/answer", { id: item.id, kind: item.kind, answer }),
-  dismiss: (item: InboxItem) => call<object>("POST", "/api/inbox/dismiss", { id: item.id }),
-  drafts: () => call<Draft[]>("GET", "/api/drafts"),
-  send: (draftId: string, edits: DraftEdits) => call<Draft>("POST", `/api/drafts/${id(draftId)}/send`, edits),
-  discard: (draftId: string) => call<Draft>("POST", `/api/drafts/${id(draftId)}/discard`),
-  familiars: () => call<{ familiars: Familiar[]; busy: string[] }>("GET", "/api/familiars"),
-  messages: (agentId: string) => call<Message[]>("GET", `/api/familiars/${id(agentId)}/messages?limit=50`),
-  post: (agentId: string, text: string, attachment?: Upload) => call<Message>("POST", `/api/familiars/${id(agentId)}/messages`, { text, attachment }),
-  stop: (agentId: string) => call<object>("POST", `/api/familiars/${id(agentId)}/stop`, {}),
-  events: (after: number | null, signal?: AbortSignal) =>
-    call<EventBatch>("GET", after === null ? "/api/events" : `/api/events?after=${after}&wait=25`, undefined, signal),
-};
+export const MacApi = createContext<ReturnType<typeof companion>>();
+export function useMac() {
+  const api = useContext(MacApi);
+  if (!api) throw new Error("Missing paired Mac.");
+  return api;
+}
 
 export function errorText(error: unknown): string {
   return error instanceof Error ? error.message : typeof error === "string" ? error : "Something went wrong.";

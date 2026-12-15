@@ -68,6 +68,28 @@ public class PairingRecordTest {
     }
 
     @Test
+    public void keepsTheMacNameThroughEncodingAndModeChanges() {
+        PairingRecord named = new PairingRecord(TS, Collections.singletonList(LAN1), PIN, "auto", TOKEN, "Studio Mac");
+        PairingRecord decoded = PairingRecord.decodeV2(PairingRecord.encodeV2(named));
+        assertNotNull(decoded);
+        assertEquals("Studio Mac", decoded.name);
+        assertEquals("Studio Mac", decoded.withMode("lan").withPreferredLanOrigin(LAN2).name);
+
+        // Pairings saved before names decode as "Mac".
+        PairingRecord older = PairingRecord.decodeV2("mode=auto\ntoken=" + TOKEN + "\ntailscale=" + TS + "\n");
+        assertNotNull(older);
+        assertEquals("Mac", older.name);
+        assertEquals("Mac", PairingRecord.decodeV1(TS + "\n" + TOKEN).name);
+
+        // A name can't smuggle in another field.
+        PairingRecord sneaky = new PairingRecord(TS, null, null, "auto", TOKEN, "Evil\ntailscale=http://100.64.0.9:47621");
+        PairingRecord reread = PairingRecord.decodeV2(PairingRecord.encodeV2(sneaky));
+        assertNotNull(reread);
+        assertEquals(TS, reread.tailscaleOrigin);
+        assertNull(PairingRecord.decodeV2("mode=auto\ntoken=" + TOKEN + "\nname=a\nname=b\ntailscale=" + TS + "\n"));
+    }
+
+    @Test
     public void promotesVerifiedLanOriginToFront() {
         PairingRecord record = new PairingRecord(TS, Collections.singletonList(LAN1), PIN, "auto", TOKEN);
         PairingRecord promoted = record.withPreferredLanOrigin(LAN2);

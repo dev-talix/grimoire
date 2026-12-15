@@ -51,6 +51,9 @@ const CSP: &str = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src
 /// What a paired phone may do here. The app runs it through the runtime and the approval gate.
 pub trait Actions: Send + Sync {
     fn busy(&self) -> Vec<String>;
+    fn summon(&self, _input: link::NewFamiliar, _peer: Option<String>) -> BoxFuture<'_, Result<Value, String>> {
+        Box::pin(async { Err("Familiars can't be summoned from here.".into()) })
+    }
     fn send(&self, agent_id: &str, text: String, source: &str) -> Result<Message, String>;
     /// Sends a message with staged files, as the composer does.
     fn send_with(&self, _agent_id: &str, _text: String, _source: &str, _staged: crate::attachments::Staged) -> Result<Message, String> {
@@ -96,6 +99,8 @@ pub struct Phone {
     pub share_brief: bool,
     #[serde(default)]
     pub linked_chat: bool,
+    #[serde(default)]
+    pub summon: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -506,7 +511,7 @@ impl Companion {
         if let Err(e) = self.secrets.set(&token_key(&id), &token) {
             return (500, error(&format!("Couldn't save the phone's token in the Keychain: {e}")));
         }
-        phones.push(Phone { id: id.clone(), name, created_at: now_ms(), last_seen: Some(now_ms()), share_brief: false, linked_chat: false });
+        phones.push(Phone { id: id.clone(), name, created_at: now_ms(), last_seen: Some(now_ms()), share_brief: false, linked_chat: false, summon: false });
         if let Err(e) = self.save_phones(&phones) {
             let _ = self.secrets.delete(&token_key(&id));
             return (500, error(&e));
@@ -774,7 +779,7 @@ impl Companion {
         let name = self.mark_seen(&phone).unwrap_or_else(|| "your phone".into());
         let parts: Vec<&str> = head.path["/api/".len()..].split('/').collect();
         let result = match (head.method.as_str(), parts.as_slice()) {
-            ("GET", ["hello"]) => Ok(json!({ "mac": self.mac, "device": name, "version": env!("CARGO_PKG_VERSION"), "companionVersion": 2 })),
+            ("GET", ["hello"]) => Ok(json!({ "mac": self.mac, "device": name, "deviceId": phone, "version": env!("CARGO_PKG_VERSION"), "companionVersion": 2 })),
             ("POST", ["unpair"]) => self.remove(&phone).await.map(|_| json!({})),
             ("GET", ["push"]) => self.push_settings(&phone, None),
             ("POST", ["push"]) => self.push_settings(&phone, Some(&request.body)),
@@ -785,7 +790,8 @@ impl Companion {
             ("GET", ["drafts"]) => crate::drafts::list(&self.db).and_then(to_value),
             ("POST", ["drafts", id, "send"]) => self.send_draft(id, &request.body),
             ("POST", ["drafts", id, "discard"]) => self.known_id(id).and_then(|_| self.actions.close_draft(id, false, None)).and_then(to_value),
-            ("GET", ["familiars"]) => self.familiars(self.linked_chat(&phone)),
+            ("GET", ["familiars"]) => self.familiars(&phone),
+            ("POST", ["familiars"]) => self.summon(&phone, &request.body).await,
             ("GET" | "POST", ["familiars", id, "messages"]) if id.starts_with("peer:") || id.starts_with("peer%") => {
                 // encodeURIComponent escapes colons. Parse both segments before constructing a peer URL.
                 let id = id.replace("%3A", ":").replace("%3a", ":");
@@ -917,7 +923,47 @@ impl Companion {
         Ok(reply)
     }
 
-    fn familiars(&self, linked: bool) -> Result<Value, String> {
+    fn paired_phone(&self, id: &str) -> Result<Phone, String> {
+        self.phones()?.into_iter().find(|p| p.id == id).ok_or_else(|| "This phone is no longer paired.".into())
+    }
+
+    async fn summon(&self, id: &str, body: &[u8]) -> Result<Value, String> {
+        use crate::db::{Access, Avatar, Provider};
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Summon {
+            name: String,
+            provider: Provider,
+            peer_id: Option<String>,
+        }
+        let request: Summon = serde_json::from_slice(body).map_err(|_| "Check the name and provider.")?;
+        let phone = self.paired_phone(id)?;
+        if !phone.summon {
+            return Err("Enable Summon in Phone settings on your Mac.".into());
+        }
+        if let Some(peer) = &request.peer_id {
+            if !phone.linked_chat || !link::valid_id(peer) {
+                return Err("Enable Linked chat for this phone on your Mac.".into());
+            }
+        }
+        if !matches!(request.provider, Provider::Claude | Provider::Codex) {
+            return Err("Choose Claude or Codex.".into());
+        }
+        let name = crate::clean_name(&request.name)?;
+        let input = link::NewFamiliar {
+            avatar: Avatar::for_seed(&name), name, provider: request.provider,
+            model: None, effort: None, workspace: None, access: Access::Workspace,
+        };
+        let linked = request.peer_id.is_some();
+        let made = self.actions.summon(input, request.peer_id).await?;
+        if linked && !self.linked_chat(id) {
+            return Err("Created the familiar. Linked chat was turned off, so check the list on your Mac.".into());
+        }
+        Ok(made)
+    }
+
+    fn familiars(&self, id: &str) -> Result<Value, String> {
+        let phone = self.paired_phone(id)?;
         let recent: HashMap<_, _> = self.db.last_messages()?.into_iter().map(|m| {
             let preview = json!({
                 "role": m.role, "text": m.text.chars().take(140).collect::<String>(),
@@ -938,7 +984,7 @@ impl Companion {
             familiars.push(item);
         }
         let mut here: Vec<String> = self.actions.busy().into_iter().filter(|id| !link::is_remote(id)).collect();
-        if linked {
+        if phone.linked_chat {
             let busy = link::remote_busy();
             for agent in link::remote_familiars() {
                 if let Some(item) = linked_familiar(&agent) {
@@ -947,7 +993,18 @@ impl Companion {
                 }
             }
         }
-        Ok(json!({ "familiars": familiars, "busy": here }))
+        let mut targets = Vec::new();
+        if phone.summon {
+            targets.push(json!({"name": self.mac}));
+            if phone.linked_chat {
+                if let Ok(status) = link::link_status() {
+                    for peer in status.peers {
+                        targets.push(json!({"name": peer.name, "peerId": peer.id, "online": peer.online}));
+                    }
+                }
+            }
+        }
+        Ok(json!({ "familiars": familiars, "busy": here, "summon": targets, "installId": link::current().map(|l| l.install_id().to_owned()) }))
     }
 
     fn messages(&self, id: &str, query: &str) -> Result<Value, String> {
@@ -1032,6 +1089,18 @@ pub(crate) struct AppActions {
 }
 
 impl Actions for AppActions {
+    fn summon(&self, input: link::NewFamiliar, peer: Option<String>) -> BoxFuture<'_, Result<Value, String>> {
+        Box::pin(async move {
+            if let Some(peer) = peer {
+                let made = link::create(&peer, input).await.map_err(|_| "Check the familiar list and the linked Mac before trying again.")?;
+                return linked_familiar(&made).ok_or_else(|| "Check the familiar list on the linked Mac.".into());
+            }
+            let made = crate::new_agent(&self.db, input.into()).await.map_err(|_| "Couldn't create the familiar. Check Grimoire on your Mac.")?;
+            let _ = tauri::Emitter::emit(&self.app, "agents_changed", ());
+            Ok(familiar_value(&made.agent))
+        })
+    }
+
     fn busy(&self) -> Vec<String> {
         self.runtime.busy_agents()
     }
@@ -1223,6 +1292,11 @@ pub fn companion_linked_chat(phone_id: String, enabled: bool) -> Result<(), Stri
 }
 
 #[tauri::command]
+pub fn companion_summon(phone_id: String, enabled: bool) -> Result<(), String> {
+    running()?.update_phone(&phone_id, "familiars", |phone| phone.summon = enabled)
+}
+
+#[tauri::command]
 pub async fn companion_remove(phone_id: String) -> Result<(), String> {
     running()?.remove(&phone_id).await
 }
@@ -1248,6 +1322,12 @@ mod tests {
     }
 
     impl Actions for FakeActions {
+        fn summon(&self, input: link::NewFamiliar, peer: Option<String>) -> BoxFuture<'_, Result<Value, String>> {
+            assert_eq!(input.access, Access::Workspace);
+            assert!(input.workspace.is_none() && input.model.is_none());
+            Box::pin(async move { Ok(json!({"name": input.name, "peer": peer})) })
+        }
+
         fn busy(&self) -> Vec<String> {
             vec!["ada".into(), "peer:mac:remote".into()]
         }
@@ -1518,6 +1598,7 @@ mod tests {
         assert_eq!(status, 200);
         let hello = serde_json::from_str::<Value>(&body).unwrap();
         assert_eq!(hello["device"], "Pocket");
+        assert_eq!(hello["deviceId"], phones[0].id);
         assert_eq!(hello["companionVersion"], 2);
 
         // The code is used up.
@@ -1586,6 +1667,35 @@ mod tests {
         s.companion.start_pairing().await.unwrap();
         assert_eq!(call(&address, "POST", "/api/unpair", Some(&token), None).await.0, 200);
         assert_eq!(call(&address, "GET", "/api/hello", Some(&token), None).await.0, 401);
+    }
+
+    #[tokio::test]
+    async fn summoning_needs_per_phone_consent_and_a_separate_grant_for_linked_macs() {
+        let s = setup();
+        let (address, token) = paired(&s).await;
+        let (_, other) = paired(&s).await;
+        let id = s.companion.phones().unwrap()[0].id.clone();
+        let valid = json!({"name":" Ada ", "provider":"claude"});
+        let post = |body| call(&address, "POST", "/api/familiars", Some(&token), Some(body));
+        assert_eq!(post(valid.clone()).await.0, 400);
+        s.companion.update_phone(&id, "familiars", |p| p.summon = true).unwrap();
+        let list = call(&address, "GET", "/api/familiars", Some(&token), None).await.1;
+        assert_eq!(serde_json::from_str::<Value>(&list).unwrap()["summon"], json!([{"name":"Studio"}]));
+        assert_eq!(call(&address, "POST", "/api/familiars", Some(&other), Some(valid.clone())).await.0, 400);
+        for (field, value) in [("workspace","~/secret"), ("host","me@pi"), ("access","full"), ("provider","acp"), ("name","  ")] {
+            let mut invalid = valid.clone();
+            invalid[field] = json!(value);
+            assert_eq!(post(invalid).await.0, 400);
+        }
+        let (status, body) = post(valid.clone()).await;
+        assert_eq!(status, 200);
+        assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["name"], "Ada");
+        let linked = json!({"name":"Oak","provider":"codex","peerId":"work"});
+        assert_eq!(post(linked.clone()).await.0, 400);
+        s.companion.update_phone(&id, "familiars", |p| p.linked_chat = true).unwrap();
+        assert_eq!(post(linked.clone()).await.0, 200);
+        s.companion.update_phone(&id, "familiars", |p| p.summon = false).unwrap();
+        assert_eq!(post(linked).await.0, 400);
     }
 
     #[tokio::test]

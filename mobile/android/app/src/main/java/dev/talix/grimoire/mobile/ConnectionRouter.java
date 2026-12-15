@@ -77,7 +77,11 @@ final class ConnectionRouter {
         }
     }
 
-    record RawResponse(int status, Object body, String extractedToken) {}
+    record RawResponse(int status, Object body, String extractedToken, String extractedMac) {
+        RawResponse(int status, Object body, String extractedToken) {
+            this(status, body, extractedToken, null);
+        }
+    }
 
     record PairLanInput(List<String> origins, String pin) {}
 
@@ -177,6 +181,18 @@ final class ConnectionRouter {
 
     synchronized boolean paired() {
         return current() != null;
+    }
+
+    /** The paired Mac's display name, or null when unpaired. */
+    synchronized String macName() {
+        PairingRecord now = current();
+        return now == null ? null : now.name;
+    }
+
+    synchronized boolean matches(String origin, String pin) {
+        PairingRecord now = current();
+        return now != null && ((pin != null && pin.equals(now.lanPin))
+                || (origin != null && origin.equals(now.tailscaleOrigin)));
     }
 
     synchronized void forget() {
@@ -455,7 +471,8 @@ final class ConnectionRouter {
                         throw new Refused("This phone's pairing changed while pairing.");
                     }
                     try {
-                        PairingRecord next = new PairingRecord(tailscaleOrigin, orderedLan, lanPin, mode, newToken);
+                        PairingRecord next = new PairingRecord(
+                                tailscaleOrigin, orderedLan, lanPin, mode, newToken, result.extractedMac());
                         store.save(next);
                         pairing = next;
                         loaded = true;

@@ -1,7 +1,7 @@
 import { createEffect, createSignal, For, onCleanup, onSettled, Show } from "solid-js";
 import { RouteChoice } from "./Pair";
 import type { Mode, Routes } from "./pairing";
-import { api, errorText, type PushStatus } from "./api";
+import { useMac, errorText, type Profile, type PushStatus } from "./api";
 import { recentDragVelocity, sheetDismissMotion } from "./logic";
 import { device, haptic, native, type Registration } from "./native";
 
@@ -109,6 +109,10 @@ export function Toast(props: { text: string; onOpen: () => void }) {
 }
 
 export function Settings(props: {
+  macs: Profile[];
+  current: string;
+  onSelect: (id: string) => void;
+  onAdd: () => void;
   routes?: Routes;
   changeMode: (mode: Mode) => Promise<void>;
   supported: boolean | undefined;
@@ -121,6 +125,7 @@ export function Settings(props: {
   onClose: () => void;
   registerDismiss?: (fn: () => void) => void;
 }) {
+  const api = useMac();
   const [error, setError] = createSignal("");
   const [status, setStatus] = createSignal<PushStatus | null>(null);
   const [saving, setSaving] = createSignal(false);
@@ -338,6 +343,20 @@ export function Settings(props: {
             </button>
           </div>
         </div>
+        <Show when={native && props.current}>
+          <section class="sheet-card">
+            <Show when={props.macs.length > 1}>
+              <label class="field">
+                <span>Active Mac</span>
+                <select value={props.current} disabled={saving() || leaving()} onChange={e => props.onSelect(e.currentTarget.value)}>
+                  <For each={props.macs}>{m => <option value={m.id}>{m.name}</option>}</For>
+                </select>
+              </label>
+              <p class="row-note">Today, Inbox and Drafts follow this Mac. Chat lists all your Macs.</p>
+            </Show>
+            <button type="button" disabled={saving() || leaving()} class="ghost wide" onClick={props.onAdd}>Pair another Mac</button>
+          </section>
+        </Show>
         <Show when={props.routes}>{(routes) => (
           <section class="sheet-row">
             <p class="row-title">{props.offline ? "Trying to reconnect" : routeName(routes()) || "Connecting"}</p>
@@ -397,12 +416,12 @@ export function Settings(props: {
           <div class="sheet-card-copy">
             <p class="row-title">Paired with {props.mac || "your Mac"}</p>
             <p class="row-note">{native && props.offline ? "This only clears the phone. Remove it in Phone settings on your Mac to revoke access and alerts." :
-              "Unpairing signs this phone out. You'll need a new code from your Mac to come back."}</p>
+              "Unpairing removes this Mac from your phone. You'll need a new code to reconnect."}</p>
           </div>
           <button class={["ghost danger wide", { confirming: confirmUnpair() }]} disabled={leaving() || saving()} onClick={() => void unpair()}>
             {confirmUnpair()
               ? native && props.offline ? "Tap again to forget this Mac" : "Tap again to unpair"
-              : native && props.offline ? "Forget this Mac" : "Unpair this phone"}
+              : native && props.offline ? "Forget this Mac" : props.macs.length > 1 ? "Unpair this Mac" : "Unpair this phone"}
           </button>
         </section>
         <Show when={error()}>

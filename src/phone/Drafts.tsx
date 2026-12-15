@@ -1,6 +1,6 @@
 import { createSignal, For, onCleanup, Show } from "solid-js";
 import { draftTitle, mailtoUrl, parseRecipients } from "../draftText";
-import { api, errorText, type Draft, type Familiar } from "./api";
+import { useMac, errorText, type Draft, type Familiar } from "./api";
 import { FamiliarFace } from "./Face";
 import { timeAgo } from "./logic";
 import { haptic } from "./native";
@@ -50,6 +50,7 @@ export function DraftList(props: {
   setEdits: (fn: (all: Record<string, DraftEdit>) => void) => void;
   reload: () => Promise<void>;
 }) {
+  const api = useMac();
   const [showRecent, setShowRecent] = createSignal(false);
   const [hint, setHint] = createSignal<{ id: string; text: string; error?: boolean } | null>(null);
   const [busyIds, setBusyIds] = createSignal<Set<string>>(new Set());

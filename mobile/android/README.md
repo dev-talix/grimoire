@@ -37,7 +37,8 @@ A release build needs your own signing config. None is included.
    The service account belongs on the Mac. Turn on alerts in Grimoire on your phone.
 
 The app requests a registration token only when you enable alerts. A notification can open the
-Inbox, Drafts or Chat tab. The app works without Firebase configuration.
+Inbox, Drafts or Chat tab. Its optional `deviceId` identifies the pairing. If several Macs are
+paired and the alert has no ID, the page asks which Mac to open. The app works without Firebase configuration.
 
 ## How the page talks to the app
 
@@ -62,10 +63,10 @@ page that has since reloaded are dropped.
 
 | Action | Fields | Result |
 |---|---|---|
-| `state` | | `{ paired, platform: "android" }` |
-| `connection` | `mode?` (`"auto" \| "lan" \| "tailscale"`) | `{ mode, route: "lan" \| "tailscale" \| null, hasLan, hasTailscale }` (persists `mode` when provided; no credentials) |
-| `request` | `method`, `path`, `body?`, `origin?`, `lan?`, `mode?` | `{ status, body }` |
-| `forget` | | `null`. Clears the pairing on this phone only. |
+| `state` | | `{ paired, platform: "android", profiles: [{ id, name }] }` |
+| `connection` | `profileId?`, `mode?` (`"auto" \| "lan" \| "tailscale"`) | `{ mode, route: "lan" \| "tailscale" \| null, hasLan, hasTailscale }` (persists `mode` when provided; no credentials) |
+| `request` | `profileId?`, `method`, `path`, `body?`, `origin?`, `lan?`, `mode?` | `{ status, body }` |
+| `forget` | `profileId?` | `null`. Removes only this Mac on the phone. |
 | `scan` | | The QR code's raw text |
 | `listen` | | The final transcript, once |
 | `finish` | | `null`. Stops recording so `listen` resolves. |
@@ -83,6 +84,9 @@ with an origin allowlist. There is no `addJavascriptInterface`.
 
 ## Requests to the Mac
 
+- Pairing returns a new `profileId`. Omit it when pairing. Include it on subsequent requests,
+  connection changes and forget actions. With one Mac, the bridge also accepts calls without
+  an id. Unknown ids fail. Unpair a saved Mac before scanning its code again.
 - `method` is `GET` or `POST`. `path` starts with `/api/`, uses URL characters only, and has no
   empty, `.`, or `..` segments. `body`, when present, is a JSON object, and a GET can't have one.
 - `origin`, `lan`, and `mode` are allowed only for `POST /api/pair`:
@@ -110,10 +114,10 @@ with an origin allowlist. There is no `addJavascriptInterface`.
   to a request that started before the pairing changed fails instead of returning, so an old Mac's
   answer or 401 can't touch a newer pairing.
 
-The pairing record (Tailscale origin, LAN origins, certificate pin, mode, and token) is sealed with
-AES-256-GCM under a Keystore key that never leaves the phone, and stored in the app's private
-preferences (`pairing.v2`, with transparent read fallback for legacy `pairing.v1` Tailscale stores).
-Backups and device transfer exclude them.
+Each Mac has a separate encrypted record. The app seals its name, routes, pin, mode and token
+with AES-256-GCM under a Keystore key. The profile id binds the encrypted record to that Mac.
+The app migrates a single `pairing.v1` or `pairing.v2` record on first read. Backups and device
+transfer exclude these records.
 
 Over Tailscale, the Mac serves HTTP inside the encrypted WireGuard tunnel. `MacClient` requires an
 active VPN with a Tailscale address and a route to the Mac, and binds Tailscale connections to that
@@ -134,4 +138,5 @@ VPN network.
 `app/src/test` covers address/pin/NSD/mode validation (`RulesTest`), v1/v2 pairing codecs
 (`PairingRecordTest`), in-memory TLS handshake pinning and wrong-pin rejection (`CertPinningTest`),
 and routing, failover, cooldown, switch-back, modes, NSD recovery, and non-replay POST invariants
-(`ConnectionRouterTest`).
+(`ConnectionRouterTest`). `PairedMacsTest` checks concurrent requests, per-Mac revocation,
+independent routes and how the bridge handles missing or unknown ids.

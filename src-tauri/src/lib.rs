@@ -1076,6 +1076,7 @@ pub fn run() {
             companion::companion_set_local,
             companion::companion_share_brief,
             companion::companion_linked_chat,
+            companion::companion_summon,
             companion::companion_remove,
             link::link_status,
             link::link_start_pairing,

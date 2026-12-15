@@ -298,6 +298,12 @@ final class ConnectionRouter {
         }
     }
 
+    /// Stops this router for good: cancels its requests and probes and stops watching the network.
+    func shutdown() {
+        reset()
+        networkMonitor.stop()
+    }
+
     func recordPairingSucceeded(pairing: Pairing, target: ResolvedTarget) {
         inFlightPreflight?.task.cancel()
         inFlightPreflight = nil
@@ -317,11 +323,6 @@ final class ConnectionRouter {
             activeLanOrigin = nil
         }
         transport.retainOnlyLanPin(pairing.lan?.certPin)
-    }
-
-    func discardUnusedCandidatePin(_ pin: CertPin, activePairingPin: CertPin?) {
-        guard pin != activePairingPin else { return }
-        transport.discardLanPin(pin)
     }
 
     // MARK: Pairing (POST /api/pair)

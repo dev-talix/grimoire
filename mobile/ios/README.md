@@ -56,10 +56,10 @@ argument serialization, never string building.
 
 | Action | Fields | Result |
 |---|---|---|
-| `state` | | `{ paired, platform: "ios" }` |
-| `connection` | `mode?` (`"auto"`, `"lan"`, or `"tailscale"`) | `{ mode, route: "lan" \| "tailscale" \| null, hasLan, hasTailscale }`. Persists `mode` on the active pairing when supplied; never returns credentials. |
-| `request` | `method` (GET or POST), `path` (`/api/...`), `body?` (object), and for `POST /api/pair` only: `origin?` (Tailscale origin or `""`), `lan?` (`{ origins, pin }`), `mode?` | `{ status, body }` |
-| `forget` | | `null` |
+| `state` | | `{ paired, platform: "ios", profiles: [{ id, name }] }`, one entry per paired Mac, oldest first |
+| `connection` | `profileId?`, `mode?` (`"auto"`, `"lan"`, or `"tailscale"`) | `{ mode, route: "lan" \| "tailscale" \| null, hasLan, hasTailscale }`. Persists `mode` on that Mac's pairing when supplied; never returns credentials. |
+| `request` | `method` (GET or POST), `path` (`/api/...`), `body?` (object), `profileId?` (not for `POST /api/pair`), and for `POST /api/pair` only: `origin?` (Tailscale origin or `""`), `lan?` (`{ origins, pin }`), `mode?` | `{ status, body }`. A successful pairing reply's body carries the new Mac's `profileId`. |
+| `forget` | `profileId?` | `null`. Forgets that Mac only. |
 | `scan` | | The QR code's raw text |
 | `listen` | `continuous?` | One final transcript. Voice chat waits up to 12 seconds for speech, then finishes each utterance after a two-second pause. |
 | `finish` | | `null`. Ends the recording so `listen` resolves |
@@ -69,8 +69,13 @@ argument serialization, never string building.
 | `awake` | `on` (boolean) | `null`. Keeps the screen awake for voice, until released or the app leaves the foreground. |
 | `push` | | `{ platform: "ios", token }` |
 
-When a notification is tapped, the app calls `window.grimoireOpen(tab)` once the page has sent a
-message and defines that function.
+The phone can pair with several Macs. Each one has a stable `profileId` that holds no secrets, and
+`name` is the Mac's name from its pairing reply. Unpair a saved Mac before scanning its code again.
+With several Macs, supply a `profileId` for each call. A `profileId` that isn't saved fails without contacting any Mac.
+
+When a notification is tapped, the app calls `window.grimoireOpen(tab, deviceId)` once the page has sent a
+message and defines that function. The optional top-level `deviceId` identifies the pairing.
+If several Macs are paired and the alert has no ID, the page asks which Mac to open.
 
 ### Rules the app enforces
 
@@ -91,12 +96,13 @@ message and defines that function.
     the pinned certificate with unauthenticated `GET /api/health` before use.
   - Routes are preflighted without credentials before `POST`; a `POST` is never retried after
     dispatch. `GET` requests may fail over once across verified routes on transport failure.
-- The token is kept in the Keychain on this device only, sent as a bearer header, and removed from
-  the pairing reply before the page sees it. Legacy Tailscale-only Keychain entries remain valid. A
+- Tokens are kept in the Keychain on this device only, sent as a bearer header, and removed from
+  the pairing reply before the page sees it. A pairing saved by an earlier version stays paired. A
   fresh install starts unpaired.
 - No cookies, cache, proxies, or redirects. A 3xx comes back to the page as its status.
-- A 401, or a successful `POST /api/unpair`, clears the local pairing. A reply that arrives after the
-  pairing changed fails instead of acting, and replies meant for an earlier page load are dropped.
+- A 401, or a successful `POST /api/unpair`, forgets only the Mac that sent it. Each Mac has its own
+  connection routing, so requests to different Macs run side by side. A reply that arrives after its
+  Mac's pairing changed fails instead of acting, and replies meant for an earlier page load are dropped.
 - Dictation runs only on the device. It fails with a clear message when on-device recognition isn't
   available for the language, and stops when the app goes to the background or another app takes the
   microphone. The page never gets direct microphone or camera access.

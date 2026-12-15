@@ -40,6 +40,32 @@ which includes the device provisioning profile.
    still be connected to the paired Mac over Tailscale. Files, Stop and approvals for a linked
    agent stay on its home Mac.
 
+## Use more than one Mac
+
+In the iPhone or Android app, open **Settings > Pair another Mac**. Use a fresh code from the
+second Mac. Each Mac has its own credentials and connection preference. Removing or forgetting
+one Mac leaves the others paired. In a browser each Mac still has its own page.
+
+**Chat** lists the familiars on all paired Macs. If a familiar also appears through a linked Mac,
+the phone prefers the online direct connection when it can identify both copies. Opening a chat
+selects that connection for **Today**, **Inbox** and **Drafts**. To switch without opening a
+chat, choose **Settings > Active Mac**. Linked chats still support text only.
+
+## Summon a familiar
+
+1. On the Mac, open **Settings > Phone**. Turn on **Summon** for the phone. This is off by
+   default. Turn on **Linked chat** as well to allow creation on Macs linked to this one.
+2. On the phone, open **Chat > + Summon**. Enter a name, choose a Mac and select Codex or Claude.
+   The provider must be installed and signed in on that computer to answer messages.
+3. Tap **Summon familiar** to open the new chat. The Mac uses the provider's default model and
+   creates a new folder with workspace access. Edit the familiar on its home Mac for other
+   settings. Set up SSH hosts, including Raspberry Pis, in the desktop app.
+
+If a connection drops while you summon, check the list before retrying. The Mac may have
+already created the familiar. A Mac running an older build won't offer Summon.
+
+## Pairing and connection tips
+
 Manual pairing uses the Tailscale address and eight-character code. Browser pairing also uses
 Tailscale. Older phones keep their existing pairing. To add a missing route, unpair and scan a
 fresh QR code with both networks available. Each code expires after ten minutes, five wrong
@@ -52,7 +78,7 @@ a send can leave the outcome uncertain. Check the chat before sending again.
 
 ## What you can do
 
-- **Chat** shows recent conversations with familiars on the paired Mac. A phone follows each
+- **Chat** shows recent conversations across your paired Macs. A phone follows each
   familiar’s active chat. Switch threads on the Mac. Tap **Stop**, then **Stop turn** to interrupt
   the reply and cancel queued messages. A stopped action may already have made changes.
 - **Files** are available for Claude and Codex running on this Mac. Attach one file up to 4 MiB.
@@ -79,8 +105,10 @@ a send can leave the outcome uncertain. Check the chat before sending again.
   Send in that app. **Mark sent** records your decision in Grimoire.
 - **Alerts** appear in the app while it’s open. To receive alerts while it’s closed, set up the
   [optional push helper](../mobile/push/README.md), build with the matching credentials, then
-  turn on alerts in the phone’s settings. Apple or Firebase gets the device token, a fixed message
-  and the destination tab. No chat text, names or brief contents are included.
+  turn on alerts in the phone’s settings. Apple or Firebase gets the device token, a fixed message,
+  the destination tab and a random ID for this pairing. No chat text, names or brief contents
+  are included. Rebuild the helper on each Mac to route alerts to the right Mac. With multiple
+  pairings, the phone asks which Mac to open for an older alert that has no pairing ID.
 
 ## Build the native apps
 
@@ -120,7 +148,7 @@ All paths are on port 47621. Responses are JSON. Errors are `{ "error": "..." }`
 | `GET /` | | The browser app on Tailscale |
 | `GET /api/health` | | `{}` without credentials |
 | `POST /api/pair` | `{ code, name }` | `{ token, deviceId, mac }` |
-| `GET /api/hello` | | `{ mac, device, version, companionVersion }` |
+| `GET /api/hello` | | `{ mac, device, deviceId, version, companionVersion }` |
 | `POST /api/unpair` | | `{}` |
 | `GET /api/today` | | `{ shared, brief }` |
 | `GET /api/push` | | `{ available, enabled }` |
@@ -131,7 +159,8 @@ All paths are on port 47621. Responses are JSON. Errors are `{ "error": "..." }`
 | `GET /api/drafts` | | `Draft[]` |
 | `POST /api/drafts/:id/send` | `{ to, subject, body }` | `Draft` |
 | `POST /api/drafts/:id/discard` | | `Draft` |
-| `GET /api/familiars` | | `{ familiars: Familiar[], busy: string[] }` |
+| `GET /api/familiars` | | `{ familiars: Familiar[], busy: string[], installId, summon }` |
+| `POST /api/familiars` | `{ name, provider, peerId? }` | The new `Familiar` |
 | `GET /api/familiars/:id/messages?before=&limit=` | | `Message[]`, oldest first |
 | `POST /api/familiars/:id/messages` | `{ text, attachment?: { name, data } }` | `Message` |
 | `POST /api/familiars/:id/stop` | `{}` | `{}` |
@@ -139,6 +168,11 @@ All paths are on port 47621. Responses are JSON. Errors are `{ "error": "..." }`
 
 `companionVersion` is 2 for Macs that support Today, Stop, file uploads and push registration.
 Treat a missing value as version 1. Also check the familiar’s `acceptsFiles` flag before uploading.
+
+`summon` lists allowed destinations as `{ name, peerId?, online? }`. An empty or missing list
+means creation is unavailable. Omit `peerId` for the paired Mac. The server checks permissions
+again on submission. Only `codex` and `claude` are accepted. The phone cannot set an SSH host,
+choose a folder or grant full access.
 
 Inbox ids travel in the body, since approval ids come from the CLIs and may hold any character. `kind` is the item's kind, so a question's answer can never reach an approval. For an approval, `answer` is `once` or `deny`. `Familiar` is `{ id, name, provider, model, avatar, acceptsFiles, home?, recent? }`.
 

@@ -1,5 +1,6 @@
-import { createEffect, createSignal, createStore, onCleanup, onSettled, Show } from "solid-js";
-import { api, endSession, errorText, token, Unauthorized, whenUnauthorized, type Draft, type Familiar, type InboxItem, type Message, type Today } from "./api";
+import { alertMac, type Mac } from "./directory";
+import { createEffect, createSignal, createStore, For, onCleanup, onSettled, Show } from "solid-js";
+import { companion, MacApi, errorText, token, Unauthorized, type Profile, type Target, type Draft, type Familiar, type InboxItem, type Message, type Today } from "./api";
 import { ChatList, Conversation, type ChatDraft, type FailedSend, type QueuedFailedDraft } from "./Chat";
 import { DraftList, type DraftEdit } from "./Drafts";
 import { InboxList } from "./Inbox";
@@ -7,41 +8,110 @@ import { applyChatEvent, backoff, draftAlert, inboxAlert, insertFailedDraft, mer
 import Pair from "./Pair";
 import type { Mode, Routes } from "./pairing";
 import TodayPage from "./Today";
-import { device, haptic, native, onBack, onNotification, onSwipe, setCanGoBack, type SwipePhase } from "./native";
+import { device, haptic, native, onBack, onNotification, onSwipe, setCanGoBack, type AlertDestination, type SwipePhase } from "./native";
 import { Settings, TabBar, Toast, TopBar, type Connection, type Tab } from "./Shell";
 
 export default function App() {
-  const [paired, setPaired] = createSignal<boolean | null>(native ? null : !!token());
+  const fallback = { id: "", name: "" };
+  const [profiles, setProfiles] = createSignal<Profile[] | null>(native ? null : token() ? [fallback] : []);
+  const [macs, setMacs] = createSignal<Mac[]>([]);
+  const [selected, select] = createSignal("");
+  const [adding, setAdding] = createSignal(false);
   const [problem, setProblem] = createSignal("");
-  const readState = () => {
-    setProblem("");
-    void device<{ paired: boolean }>("state").then((state) => setPaired(state.paired), (e) => setProblem(errorText(e)));
+  const [notification, setNotification] = createSignal<AlertDestination>();
+  onCleanup(onNotification(setNotification));
+  const openAlert = (mac: Mac, target: AlertDestination) => {
+    setNotification(undefined);
+    select(mac.id);
+    mac.showTab(target.tab);
   };
-  if (native) readState();
-  whenUnauthorized(() => setPaired(false));
+  createEffect(() => {
+    const target = notification();
+    if (!target || adding() || problem() || !profiles()?.length) return;
+    const mac = alertMac(macs(), profiles() ?? [], target.deviceId);
+    return mac && { mac, target };
+  }, match => {
+    if (match) openAlert(match.mac, match.target);
+  });
+  const current = () => profiles()?.find(p => p.id === selected()) ?? profiles()?.[0];
+  const readState = async (id?: string) => {
+    setProblem("");
+    try {
+      const state = native ? await device<{ paired: boolean; profiles?: Profile[] }>("state") : { paired: !!token() };
+      const saved = state.profiles ?? (state.paired ? [fallback] : []);
+      setProfiles(saved.map(p => profiles()?.find(old => old.id === p.id) ?? p));
+      if (!saved.length) setNotification(undefined);
+      select(id ?? saved[0]?.id ?? "");
+      setAdding(false);
+    } catch (e) {
+      setProblem(errorText(e));
+    }
+  };
+  if (native) void readState();
+  const register = (mac: Mac) => {
+    setMacs(all => [...all, mac]);
+    return () => setMacs(all => all.filter(m => m !== mac));
+  };
+  const cancel = () => setAdding(false);
   return (
-    <Show when={paired() !== null} fallback={
-      <div class="pair"><div class="pair-card">
-        <p class="wordmark">Grimoire</p>
-        <p role="status">{problem() || "Opening your companion…"}</p>
-        <Show when={problem()}><button class="ghost" onClick={readState}>Try again</button></Show>
-      </div></div>
-    }>
-      <Show when={paired()} fallback={<Pair onPaired={() => setPaired(true)} />}>
-        <Home onUnpaired={() => setPaired(false)} />
+    <>
+      <Show when={problem() || profiles() === null}>
+        <div class="pair"><div class="pair-card">
+          <p class="wordmark">Grimoire</p>
+          <p role="status">{problem() || "Opening your companion…"}</p>
+          <Show when={problem()}><button class="ghost" onClick={() => void readState()}>Try again</button></Show>
+        </div></div>
       </Show>
-    </Show>
+      <Show when={!problem() && (adding() || profiles()?.length === 0)}>
+        <Pair onPaired={readState} onCancel={profiles()?.length ? cancel : undefined} />
+      </Show>
+      <Show when={notification() && !adding() && !problem() && profiles()?.length}>
+        <div class="pair"><div class="pair-card">
+          <p class="wordmark">Grimoire</p>
+          <Show when={notification()?.deviceId} fallback={<>
+            <p>Which Mac sent this alert?</p>
+            <For each={macs()}>{mac => <button class="ghost" onClick={() => openAlert(mac, notification()!)}>{mac.name}</button>}</For>
+          </>}>
+            <p role="status">Waiting for the Mac that sent this alert. It may be offline or no longer paired.</p>
+          </Show>
+          <button class="ghost" onClick={() => setNotification(undefined)}>Cancel</button>
+        </div></div>
+      </Show>
+      <For each={profiles() ?? []}>{(profile) => (
+        <Home profile={profile} macs={macs()} register={register}
+          active={!problem() && !adding() && !notification() && current() === profile}
+          select={select} onAdd={() => setAdding(true)}
+          onUnpaired={() => {
+            setProfiles(all => all?.filter(p => p !== profile) ?? []);
+            if (!profiles()?.length) setNotification(undefined);
+          }} />
+      )}</For>
+    </>
   );
 }
 
 const canNotify = () => "Notification" in window && window.isSecureContext;
 
-function Home(props: { onUnpaired: () => void }) {
+function Home(props: {
+  profile: Profile;
+  macs: Mac[];
+  register: (mac: Mac) => () => void;
+  active: boolean;
+  select: (id: string) => void;
+  onAdd: () => void;
+  onUnpaired: () => void;
+}) {
+  const profileId = props.profile.id || undefined;
+  const api = companion(profileId, props.onUnpaired);
+  onCleanup(api.endSession);
+  const [deviceId, setDeviceId] = createSignal<string>();
+  const [installId, setInstallId] = createSignal<string>();
+  const [targets, setTargets] = createSignal<Target[]>();
   const [routes, setRoutes] = createSignal<Routes>();
   const refreshRoute = async (mode?: Mode) => {
-    if (native) setRoutes(await device<Routes>("connection", { mode }));
+    if (native) setRoutes(await device<Routes>("connection", { mode, profileId }));
   };
-  const [mac, setMac] = createSignal("");
+  const [mac, setMac] = createSignal(props.profile.name);
   // Older Macs have the same app version but only serve the original web companion routes.
   const [mobile, setMobile] = createSignal<boolean>();
   const [connection, setConnection] = createSignal<Connection>("connecting");
@@ -225,7 +295,7 @@ function Home(props: { onUnpaired: () => void }) {
   const nameOf = (id: string) => familiars().find((f) => f.id === id)?.name ?? "A familiar";
 
   const alert = (text: string | null, target: Tab, agentId?: string) => {
-    if (!text) return;
+    if (!text || !props.active) return;
     clearTimeout(toastTimer);
     setToast({ text, tab: target, agentId });
     toastTimer = window.setTimeout(() => setToast(null), 5000);
@@ -247,6 +317,7 @@ function Home(props: { onUnpaired: () => void }) {
     const h = await api.hello();
     if (req !== helloRequest) return;
     setMac(h.mac);
+    setDeviceId(h.deviceId);
     setMobile((h.companionVersion ?? 1) >= 2);
   };
   const loadInbox = async () => {
@@ -269,7 +340,7 @@ function Home(props: { onUnpaired: () => void }) {
   };
   const loadFamiliars = async (fromSync = false) => {
     const req = ++familiarsRequest;
-    const { familiars: list, busy: running } = await api.familiars();
+    const { familiars: list, busy: running, summon, installId } = await api.familiars();
     if (req !== familiarsRequest) return;
     const currentOpen = openId();
     const removedName = currentOpen ? familiars().find((f) => f.id === currentOpen)?.name : undefined;
@@ -303,6 +374,8 @@ function Home(props: { onUnpaired: () => void }) {
       }
       knownChatIds.set(f.id, f.chatId);
     }
+    setInstallId(installId);
+    setTargets(summon);
     setFamiliars(list);
     setBusy(running);
     setFamiliarsLoaded(true);
@@ -543,9 +616,9 @@ function Home(props: { onUnpaired: () => void }) {
   });
 
   createEffect(
-    () => inbox().length,
+    () => props.active ? inbox().length : null,
     (n) => {
-      document.title = titleText(n);
+      if (n !== null) document.title = titleText(n);
     },
   );
 
@@ -679,11 +752,11 @@ function Home(props: { onUnpaired: () => void }) {
 
   // Keep native shells informed so iOS edge-swipe and Android predictive Back only intercept when there is a back target.
   createEffect(
-    () => settings() || (tab() === "inbox" && !!reviewReturn()) || inConversation(),
-    (canBack) => setCanGoBack(canBack),
+    () => props.active ? settings() || (tab() === "inbox" && !!reviewReturn()) || inConversation() : null,
+    (canBack) => { if (canBack !== null) setCanGoBack(canBack); },
   );
 
-  onCleanup(onBack(() => {
+  const back = () => {
     if (settings()) {
       if (dismissSettings) dismissSettings();
       else setSettings(false);
@@ -698,9 +771,9 @@ function Home(props: { onUnpaired: () => void }) {
       return true;
     }
     return false;
-  }));
+  };
 
-  onCleanup(onSwipe((progress: number, phase: SwipePhase) => {
+  const swipe = (progress: number, phase: SwipePhase) => {
     if (settings()) {
       if (phase === "commit") {
         if (dismissSettings) dismissSettings();
@@ -726,21 +799,52 @@ function Home(props: { onUnpaired: () => void }) {
         setSwipePhase("idle");
       }, 240);
     }
-  }));
+  };
 
   const unpair = async (localOnly: boolean) => {
-    if (localOnly) await device("forget");
+    if (localOnly) await device("forget", { profileId });
     else await api.unpair().catch((e) => {
       if (!(e instanceof Unauthorized)) throw e;
     });
-    endSession();
+    api.endSession();
     props.onUnpaired();
   };
 
-  onCleanup(onNotification((target) => {
-    setSettings(false);
-    setOpenId(null);
-    switchTab(target, { resetScroll: true });
+  createEffect(() => props.active, (active) => {
+    if (!active) return;
+    const offBack = onBack(back);
+    const offSwipe = onSwipe(swipe);
+    return () => { offBack(); offSwipe(); };
+  });
+
+  const openHere = (id: string) => {
+    props.select(props.profile.id);
+    openChat(id);
+  };
+  onSettled(() => props.register({
+    id: props.profile.id,
+    get name() { return mac() || "Your Mac"; },
+    get installId() { return installId(); },
+    get deviceId() { return deviceId(); },
+    showTab(target) {
+      setSettings(false);
+      openChat(null);
+      switchTab(target, { resetScroll: true });
+    },
+    get online() { return connection() === "online"; },
+    get loaded() { return familiarsLoaded(); },
+    get familiars() { return familiars(); },
+    get targets() { return targets(); },
+    get busy() { return busy(); },
+    pending: pendingFor,
+    open: openHere,
+    async summon(input) {
+      const made = await api.summon(input);
+      // An earlier list request must not remove the new familiar as its chat opens.
+      setFamiliars(list => [...list.filter(f => f.id !== made.id), made]);
+      void retrying(() => loadFamiliars(false));
+      return made.id;
+    },
   }));
 
   const turnOnAlerts = async () => setNotify(await Notification.requestPermission());
@@ -754,6 +858,8 @@ function Home(props: { onUnpaired: () => void }) {
   };
 
   return (
+    <Show when={props.active}>
+    <MacApi value={api}>
     <div
       class={[
         "phone",
@@ -863,15 +969,12 @@ function Home(props: { onUnpaired: () => void }) {
               style={inConversation() ? { "--underlay-scroll": `${chatListOffset()}px` } : undefined}
             >
               <ChatList
-                familiars={familiars()}
-                loaded={familiarsLoaded()}
+                macs={props.macs}
+                current={props.profile.id}
                 offline={connection() === "offline"}
                 retrying={retryingOffline()}
                 retryError={retryError()}
                 onRetry={() => void retryConnection()}
-                busy={busy()}
-                pendingCount={pendingFor}
-                onOpen={openChat}
               />
             </div>
             <Show when={open() && openId() + ":" + chatGeneration()} keyed>
@@ -966,6 +1069,10 @@ function Home(props: { onUnpaired: () => void }) {
       </Show>
       <Show when={settings()}>
         <Settings
+          macs={props.macs}
+          current={props.profile.id}
+          onSelect={(id) => { setSettings(false); props.select(id); }}
+          onAdd={() => { setSettings(false); props.onAdd(); }}
           routes={routes()}
           changeMode={changeMode}
           supported={mobile()}
@@ -982,5 +1089,7 @@ function Home(props: { onUnpaired: () => void }) {
         />
       </Show>
     </div>
+    </MacApi>
+    </Show>
   );
 }

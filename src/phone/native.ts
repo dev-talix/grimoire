@@ -2,6 +2,7 @@ import { createEffect, createMemo } from "solid-js";
 
 type Bridge = { postMessage: (message: string) => void };
 type NativeTab = "inbox" | "drafts" | "chat";
+export type AlertDestination = { tab: NativeTab; deviceId?: string };
 type Action = "state" | "connection" | "request" | "scan" | "listen" | "finish" | "cancel" | "speak" | "silence" | "awake" | "push" | "forget" | "haptic" | "nav";
 export type HapticStyle = "light" | "medium" | "success" | "warning" | "error";
 export type SwipePhase = "move" | "commit" | "cancel";
@@ -12,7 +13,7 @@ declare global {
     Grimoire?: Bridge;
     webkit?: { messageHandlers?: { grimoire?: Bridge } };
     grimoireReply?: (id: number, value: unknown, error: string | null) => void;
-    grimoireOpen?: (tab: NativeTab) => void;
+    grimoireOpen?: (tab: NativeTab, deviceId?: string) => void;
     grimoireBack?: () => boolean;
     grimoireSwipe?: (progress: number, phase: SwipePhase) => void;
   }
@@ -22,8 +23,8 @@ declare global {
 export const native = import.meta.env.MODE === "mobile";
 const pending = new Map<number, (value: unknown, error: string | null) => void>();
 let serial = 0;
-let waiting: NativeTab | undefined;
-let navigate: ((tab: NativeTab) => void) | undefined;
+let waiting: AlertDestination | undefined;
+let navigate: ((target: AlertDestination) => void) | undefined;
 let backHandler: (() => boolean) | undefined;
 let swipeHandler: ((progress: number, phase: SwipePhase) => void) | undefined;
 
@@ -32,10 +33,11 @@ if (native) {
     pending.get(id)?.(value, error);
     pending.delete(id);
   };
-  window.grimoireOpen = (tab) => {
+  window.grimoireOpen = (tab, deviceId) => {
     if (!["chat", "drafts", "inbox"].includes(tab)) return;
-    if (navigate) navigate(tab);
-    else waiting = tab;
+    const target = { tab, deviceId };
+    if (navigate) navigate(target);
+    else waiting = target;
   };
 }
 
@@ -51,11 +53,11 @@ export function keepScreenAwake(active: () => boolean) {
   });
 }
 
-export function onNotification(open: (tab: NativeTab) => void) {
+export function onNotification(open: (target: AlertDestination) => void) {
   navigate = open;
   if (waiting) open(waiting);
   waiting = undefined;
-  return () => { navigate = undefined; };
+  return () => { if (navigate === open) navigate = undefined; };
 }
 
 /** Registers a native Back handler (Android hardware Back & iOS left-edge swipe). Return true if consumed. */

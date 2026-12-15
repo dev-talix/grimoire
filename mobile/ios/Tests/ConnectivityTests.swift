@@ -40,21 +40,29 @@ private func runTest(_ name: String, _ body: () async throws -> Void) async {
 
 // MARK: - Test Doubles
 
+/// The default Mac, as the single-pairing tests see it.
+@MainActor
+private extension PairingStore {
+    var current: Pairing? { defaultId.flatMap { pairing($0) } }
+    var generation: Int { defaultId.flatMap { generation(of: $0) } ?? 0 }
+
+    func updateMode(_ mode: ConnectionMode) throws -> Pairing {
+        try updateMode(mode, for: defaultId ?? "")
+    }
+
+    @discardableResult
+    func rememberLanOrigin(_ origin: LanAddress, matchingPin pin: String) -> Pairing? {
+        rememberLanOrigin(origin, matchingPin: pin, for: defaultId ?? "")
+    }
+}
+
 private final class InMemoryPairingStorage: PairingStorage {
     var data: Data?
-    var saveStatus: OSStatus = errSecSuccess
     var updateStatus: OSStatus = errSecSuccess
-    var saveCount = 0
     var updateCount = 0
     var deleteCount = 0
 
     func load() -> Data? { data }
-
-    func save(_ data: Data) -> OSStatus {
-        saveCount += 1
-        self.data = saveStatus == errSecSuccess ? data : nil
-        return saveStatus
-    }
 
     func update(_ data: Data) -> OSStatus {
         updateCount += 1
@@ -64,9 +72,10 @@ private final class InMemoryPairingStorage: PairingStorage {
         return updateStatus
     }
 
-    func delete() {
+    func delete() -> OSStatus {
         deleteCount += 1
         data = nil
+        return errSecSuccess
     }
 }
 
@@ -134,7 +143,6 @@ private final class MockTransport: TransportClient, @unchecked Sendable {
     private(set) var healthCalls: [String] = []
     private(set) var sendCalls: [RecordedCall] = []
     private(set) var cancelAllCount = 0
-    private(set) var discardedPins: [CertPin] = []
 
     func hasTailscaleTunnelRoute(to address: MacAddress) -> Bool {
         lock.lock()
@@ -211,12 +219,6 @@ private final class MockTransport: TransportClient, @unchecked Sendable {
     }
 
     func retainOnlyLanPin(_ pin: CertPin?) {}
-
-    func discardLanPin(_ pin: CertPin) {
-        lock.lock()
-        discardedPins.append(pin)
-        lock.unlock()
-    }
 
     func cancelAll() {
         lock.lock()
@@ -1049,7 +1051,169 @@ struct ConnectivityTestMain {
             }
         }
 
-        // 4. Real TLS Pinning Integration Tests & Keep-Alive Performance Evidence
+        // 4. Several paired Macs
+        let tsMacB = MacAddress(origin: "http://100.101.102.104:47621")!
+        let pairReplies = [
+            tsMac.origin: #"{"token":"tok_studio_1234567890","deviceId":"dA","mac":"Studio"}"#,
+            tsMacB.origin: #"{"token":"tok_laptop_1234567890","deviceId":"dB","mac":"Laptop"}"#,
+        ]
+        func multiMacRouter(_ transport: MockTransport) -> @MainActor () -> ConnectionRouter {
+            { ConnectionRouter(transport: transport, discovery: MockDiscovery(), networkMonitor: MockNetworkMonitor()) }
+        }
+        func tailscalePairing(_ address: MacAddress, token: String, name: String) -> Pairing {
+            Pairing(host: address.origin, token: token, deviceId: "d-\(name)", mac: name)
+        }
+
+        await runTest("PairingStore upgrades a legacy pairing to a stable id and saves other Macs next to it") {
+            let storage = InMemoryPairingStorage()
+            storage.data = Data(#"{"host":"http://100.101.102.103:47621","token":"tok_1234567890abcdef","deviceId":"dev-1","mac":"Studio Mac"}"#.utf8)
+            let store = PairingStore(storage: storage, checkFreshInstall: false)
+            let legacyId = try expectNotNil(store.defaultId, "Legacy pairing must load")
+            try expectEqual(PairingStore(storage: storage, checkFreshInstall: false).defaultId, legacyId, "Upgraded id must be stable before any write")
+            try expect(!legacyId.contains("dev-1"), "Id must not expose pairing details")
+
+            let lanOnly = Pairing(host: "", token: "tok_nearby_1234567890", deviceId: "d2", mac: "Nearby Mac", lan: LanPairing(origins: [lan1.origin], pin: pinHexA))
+            let secondId = try store.save(lanOnly)
+            try expect(secondId != legacyId, "A different Mac gets its own id")
+            try expectEqual(store.macs.map(\.id), [legacyId, secondId])
+            try expect(store.defaultId == nil, "Several Macs require an explicit id")
+
+            let reloaded = PairingStore(storage: storage, checkFreshInstall: false)
+            try expectEqual(reloaded.macs.map(\.id), [legacyId, secondId])
+            try expectEqual(reloaded.macs.map(\.pairing.mac), ["Studio Mac", "Nearby Mac"])
+            try expectEqual(reloaded.pairing(legacyId)?.token, "tok_1234567890abcdef")
+
+            let oldGeneration = store.generation(of: legacyId)
+            let duplicate = tailscalePairing(tsMac, token: "tok_repaired_1234567890", name: "Studio Mac")
+            try expect((try? store.save(duplicate)) == nil, "A duplicate must not replace a pairing")
+            try expectEqual(store.generation(of: legacyId), oldGeneration)
+            try expectEqual(store.pairing(legacyId)?.token, "tok_1234567890abcdef")
+
+            // A failed Keychain write keeps every saved Mac.
+            storage.updateStatus = errSecInteractionNotAllowed
+            let before = storage.data
+            var threw = false
+            do {
+                try store.save(tailscalePairing(tsMacB, token: "tok_laptop_1234567890", name: "Laptop"))
+            } catch {
+                threw = true
+            }
+            try expect(threw, "A failed save must throw")
+            threw = false
+            do {
+                try store.remove(legacyId)
+            } catch {
+                threw = true
+            }
+            try expect(threw, "A failed removal must keep both pairings and report the error")
+            try expectEqual(store.macs.map(\.id), [legacyId, secondId])
+            try expectEqual(storage.data, before)
+        }
+
+        await runTest("Pairing a second Mac keeps the first, and each request goes to the Mac its profileId names") {
+            let transport = MockTransport()
+            transport.tailscaleSendHandler = { _, address, path, _, _ in
+                if path == "/api/pair" { return HTTPResponse(status: 200, data: Data(pairReplies[address.origin]!.utf8)) }
+                return HTTPResponse(status: 200, data: Data(#"{"ok":true}"#.utf8))
+            }
+            let storage = InMemoryPairingStorage()
+            let store = PairingStore(storage: storage, checkFreshInstall: false)
+            let macs = PairedMacs(store: store, makeRouter: multiMacRouter(transport))
+
+            var ids: [String] = []
+            for address in [tsMac, tsMacB] {
+                let reply = try await macs.request([
+                    "method": "POST", "path": "/api/pair", "origin": address.origin,
+                    "body": ["code": "ABCD2345", "name": "iPhone"],
+                ]) as? [String: Any]
+                let body = try expectNotNil(reply?["body"] as? [String: Any], "Pair reply body")
+                try expect(body["token"] == nil, "The token must never reach the page")
+                ids.append(try expectNotNil(body["profileId"] as? String, "Pair reply must carry profileId"))
+            }
+            try expectEqual(macs.profiles, [["id": ids[0], "name": "Studio"], ["id": ids[1], "name": "Laptop"]])
+
+            transport.resetCounts()
+            _ = try await macs.request(["method": "GET", "path": "/api/inbox", "profileId": ids[0]])
+            _ = try await macs.request(["method": "GET", "path": "/api/inbox", "profileId": ids[1]])
+            try expectEqual(transport.callSnapshot().map(\.origin), [tsMac.origin, tsMacB.origin])
+
+            let rejected: [[String: Any]] = [
+                ["method": "GET", "path": "/api/inbox"],
+                ["method": "POST", "path": "/api/pair", "origin": tsMac.origin, "body": ["code": "ABCD2345"]],
+                ["method": "GET", "path": "/api/inbox", "profileId": "not-a-mac"],
+                ["method": "GET", "path": "/api/inbox", "profileId": 7],
+                ["method": "POST", "path": "/api/pair", "origin": tsMac.origin, "profileId": ids[0], "body": ["code": "ABCD2345"]],
+            ]
+            for fields in rejected {
+                var threw = false
+                do {
+                    _ = try await macs.request(fields)
+                } catch {
+                    threw = true
+                }
+                try expect(threw, "Must fail closed: \(fields)")
+            }
+            try expectEqual(transport.callSnapshot().count, 2, "A rejected call must not reach any Mac")
+            var connectionThrew = false
+            do {
+                _ = try macs.connection(["profileId": "not-a-mac"])
+            } catch {
+                connectionThrew = true
+            }
+            try expect(connectionThrew, "connection must fail closed on an unknown profileId")
+            try expectEqual(try macs.connection(["profileId": ids[0]])["hasTailscale"] as? Bool, true)
+        }
+
+        await runTest("A 401 or forget removes only that Mac, while a slow request to another Mac still finishes") {
+            let transport = MockTransport()
+            transport.tailscaleSendHandler = { _, address, path, _, _ in
+                if address.origin == tsMac.origin {
+                    try await Task.sleep(nanoseconds: 100_000_000)
+                    return HTTPResponse(status: 200, data: Data(#"{"mac":"studio"}"#.utf8))
+                }
+                return HTTPResponse(status: path == "/api/unpair" ? 200 : 401, data: Data())
+            }
+            let storage = InMemoryPairingStorage()
+            let store = PairingStore(storage: storage, checkFreshInstall: false)
+            let studio = try store.save(tailscalePairing(tsMac, token: "tok_studio_1234567890", name: "Studio"))
+            let laptop = try store.save(tailscalePairing(tsMacB, token: "tok_laptop_1234567890", name: "Laptop"))
+            let macs = PairedMacs(store: store, makeRouter: multiMacRouter(transport))
+
+            let slow = Task { try await macs.request(["method": "GET", "path": "/api/events", "profileId": studio]) }
+            try await Task.sleep(nanoseconds: 20_000_000)
+            let unauthorized = try await macs.request(["method": "GET", "path": "/api/inbox", "profileId": laptop]) as? [String: Any]
+            try expectEqual(unauthorized?["status"] as? Int, 401)
+            try expectEqual(macs.profiles.map { $0["id"] }, [studio])
+            let slowReply = try await slow.value as? [String: Any]
+            try expectEqual(slowReply?["status"] as? Int, 200, "The other Mac's request must not be invalidated")
+            try expectEqual(PairingStore(storage: storage, checkFreshInstall: false).macs.map(\.id), [studio])
+
+            var threw = false
+            do {
+                _ = try await macs.request(["method": "GET", "path": "/api/inbox", "profileId": laptop])
+            } catch {
+                threw = true
+            }
+            try expect(threw, "A removed Mac's id must fail closed")
+
+            // A successful unpair removes only that Mac too.
+            let laptopAgain = try store.save(tailscalePairing(tsMacB, token: "tok_laptop_1234567890", name: "Laptop"))
+            _ = try await macs.request(["method": "POST", "path": "/api/unpair", "profileId": laptopAgain])
+            try expectEqual(macs.profiles.map { $0["id"] }, [studio])
+
+            threw = false
+            do {
+                try macs.forget(["profileId": "not-a-mac"])
+            } catch {
+                threw = true
+            }
+            try expect(threw, "forget must fail closed on an unknown profileId")
+            try macs.forget(["profileId": studio])
+            try expect(macs.profiles.isEmpty, "Forgetting the last Mac leaves the phone unpaired")
+            try expect(storage.data == nil, "Forgetting the last Mac clears the Keychain item")
+        }
+
+        // 5. Real TLS Pinning Integration Tests & Keep-Alive Performance Evidence
         if let certDir = ProcessInfo.processInfo.environment["GRIMOIRE_TEST_CERT_DIR"] {
             let p12A = "\(certDir)/certA.p12"
             let derA = try! Data(contentsOf: URL(fileURLWithPath: "\(certDir)/certA.der"))

@@ -68,7 +68,6 @@ protocol TransportClient: Sendable {
     ) async throws -> HTTPResponse
     func healthCheckLan(address: LanAddress, pin: CertPin, timeout: TimeInterval) async -> LanHealthResult
     func retainOnlyLanPin(_ pin: CertPin?)
-    func discardLanPin(_ pin: CertPin)
     func cancelAll()
 }
 
@@ -402,13 +401,6 @@ final class LiveTransport: TransportClient, @unchecked Sendable {
         toInvalidate.forEach { $0.invalidateAndCancel() }
     }
 
-    func discardLanPin(_ pin: CertPin) {
-        lock.lock()
-        let removed = lanSessions.removeValue(forKey: pin)
-        lock.unlock()
-        removed?.invalidateAndCancel()
-    }
-
     func cancelAll() {
         tailscale.cancelAll()
         var toInvalidate: [PinnedLanSession] = []
@@ -426,7 +418,7 @@ final class LiveTransport: TransportClient, @unchecked Sendable {
             lock.unlock()
             return existing
         }
-        // Keep at most 2 concurrent pinned sessions (active pairing + candidate re-pair).
+        // Each Mac has its own transport, so this keeps at most 2 pinned sessions for one Mac.
         if lanSessions.count >= 2 {
             for (key, session) in lanSessions {
                 evicted.append(session)

@@ -1,6 +1,6 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { isApproval } from "../inboxList";
-import { api, errorText, type Familiar, type InboxItem } from "./api";
+import { useMac, errorText, type Familiar, type InboxItem } from "./api";
 import { FamiliarFace } from "./Face";
 import { phoneOptions, sortInbox, timeAgo } from "./logic";
 import { haptic } from "./native";
@@ -20,6 +20,7 @@ export function InboxList(props: {
   focusAgentId?: string | null;
   onReturnToChat?: () => void;
 }) {
+  const api = useMac();
   const [error, setError] = createSignal("");
   const [busyIds, setBusyIds] = createSignal<Set<string>>(new Set());
   const [leavingIds, setLeavingIds] = createSignal<Set<string>>(new Set());

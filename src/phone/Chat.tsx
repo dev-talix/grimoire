@@ -1,6 +1,7 @@
+import { directory, type Mac } from "./directory";
 import { createEffect, createMemo, createSignal, For, onCleanup, onSettled, Show } from "solid-js";
 import { renderMarkdown } from "../markdownCore";
-import { api, errorText, type Familiar, type Message } from "./api";
+import { useMac, errorText, type Familiar, type Message } from "./api";
 import { device, haptic, keepScreenAwake, native } from "./native";
 import { type AudioPhase, MAX_MESSAGE_CHARS, type RestoreFileMode, callNumber, canSubmit, displayModel, encodeFile, formatStamp, messageStatus, plainPreview, smallerPhoto, timeAgo, uploadLimit, voiceAnswer, voiceProgress } from "./logic";
 import { FamiliarFace } from "./Face";
@@ -10,22 +11,102 @@ export type QueuedFailedDraft = ChatDraft & { seq: number };
 export type FailedSend = { drafts: QueuedFailedDraft[]; error: string };
 
 export function ChatList(props: {
-  familiars: Familiar[];
-  loaded?: boolean;
+  macs: Mac[];
+  current: string;
   offline?: boolean;
   retrying?: boolean;
   retryError?: string;
   onRetry?: () => void;
-  busy: string[];
-  pendingCount: (id: string) => number;
-  onOpen: (id: string) => void;
 }) {
+  const list = createMemo(() => directory(props.macs));
+  const [creating, setCreating] = createSignal(false);
+  const [name, setName] = createSignal("");
+  const [provider, setProvider] = createSignal<"codex" | "claude">("codex");
+  const [destination, setDestination] = createSignal("");
+  const target = () => list().targets.find(t => t.key === destination());
+  const [saving, setSaving] = createSignal(false);
+  const [error, setError] = createSignal("");
+  let disposed = false;
+  onCleanup(() => { disposed = true; });
+  let input!: HTMLInputElement;
+  let toggle!: HTMLButtonElement;
+  const showForm = (open: boolean) => {
+    setError("");
+    if (open) {
+      const online = list().targets.filter(t => t.online);
+      setDestination((online.find(t => t.mac.id === props.current && !t.peerId) ?? online[0])?.key ?? "");
+    }
+    setCreating(open);
+    requestAnimationFrame(() => (open ? input : toggle)?.focus());
+  };
+  const submit = async (e: SubmitEvent) => {
+    e.preventDefault();
+    const host = target();
+    if (!host?.online || !name().trim() || saving()) return;
+    setSaving(true);
+    setError("");
+    try {
+      const id = await host.mac.summon({ name: name().trim(), provider: provider(), peerId: host.peerId });
+      if (disposed) return;
+      host.mac.open(id);
+      setCreating(false);
+      setName("");
+      haptic("success");
+    } catch (e) {
+      setError(errorText(e) + " Check Chat before trying again.");
+    } finally {
+      setSaving(false);
+    }
+  };
   return (
     <section class="page" aria-label="Chat">
-      <h1 class="page-title">Chat</h1>
-      <Show when={props.familiars.length === 0}>
+      <div class="chat-heading">
+        <h1 class="page-title">Chat</h1>
+        <Show when={list().targets.length > 0 || creating()}>
+          <button ref={toggle} class="ghost" aria-expanded={creating() ? "true" : "false"} disabled={saving() || (!creating() && !list().targets.some(t => t.online))}
+            onClick={() => showForm(!creating())}>{creating() ? "Cancel" : "+ Summon"}</button>
+        </Show>
+      </div>
+      <Show when={creating()}>
+        <form class="sheet-card" onSubmit={submit} aria-label="Summon a familiar" onKeyDown={e => {
+          if (e.key === "Escape" && !saving()) showForm(false);
+        }}>
+          <label class="field">
+            <span>Familiar name</span>
+            <input ref={input} maxlength={60} required value={name()} placeholder="Researcher" disabled={saving()}
+              onInput={e => setName(e.currentTarget.value)} />
+          </label>
+          <label class="field">
+            <span>Runs on</span>
+            <select value={destination()} disabled={saving()} onChange={e => setDestination(e.currentTarget.value)}>
+              <Show when={!target()}><option value={destination()} disabled>Choose a Mac</option></Show>
+              <For each={list().targets} keyed={t => t.key}>{t => (
+                <option value={t().key} disabled={!t().online}>
+                  {t().name}{t().peerId ? " via " + t().mac.name : ""}{t().online ? "" : " (offline)"}
+                </option>
+              )}</For>
+            </select>
+          </label>
+          <label class="field">
+            <span>Provider</span>
+            <select value={provider()} disabled={saving()} onChange={e => setProvider(e.currentTarget.value === "claude" ? "claude" : "codex")}>
+              <option value="codex">Codex</option>
+              <option value="claude">Claude</option>
+            </select>
+          </label>
+          <p class="row-note">{target()?.online ? "Uses the provider’s default model and a new workspace on that Mac." : "Choose a connected Mac with Summon enabled."}</p>
+          <Show when={error()}><p class="error-box" role="alert">{error()}</p></Show>
+          <button type="submit" class="primary wide" disabled={saving() || !target()?.online || !name().trim()}>
+            {saving() ? "Summoning…" : "Summon familiar"}
+          </button>
+        </form>
+      </Show>
+      <Show when={!creating() && !list().targets.length && props.macs.some(m => m.targets && m.online)}>
+        <p class="hint">To summon a familiar, turn on Summon for this phone in Settings › Phone on your Mac.</p>
+      </Show>
+      <Show when={list().rows.length === 0 && !creating()}>
         <Show
-          when={props.loaded !== false}
+          when={props.macs.some(m => m.loaded)}
           fallback={
             <Show
               when={props.offline}
@@ -45,41 +126,41 @@ export function ChatList(props: {
         >
           <div class="empty">
             <p class="empty-title">No familiars yet</p>
-            <p>Create one on this Mac or turn on Linked chat for this phone in your Mac’s Phone settings.</p>
+            <p>{list().targets.length ? "Tap Summon to create your first familiar." : "Create one on your Mac or turn on Linked chat in Phone settings."}</p>
           </div>
         </Show>
       </Show>
-      <Show when={props.familiars.length > 0}>
+      <Show when={list().rows.length > 0}>
         <ul class="familiars familiars-card">
-          <For each={[...props.familiars].sort((a, b) => (b.recent?.createdAt ?? 0) - (a.recent?.createdAt ?? 0))} keyed={(f) => f.id}>
+          <For each={list().rows} keyed={(f) => f.key}>
             {(f) => (
               <li>
                 <button
                   class="familiar-row"
                   data-familiar-id={f().id}
-                  disabled={f().home?.online === false}
-                  aria-label={`Chat with ${f().name}`}
-                  onClick={() => props.onOpen(f().id)}
+                  disabled={f().offline}
+                  aria-label={`Chat with ${f().name} on ${f().home?.name ?? f().mac.name}`}
+                  onClick={() => f().mac.open(f().id)}
                   style={{ "--agent": f().avatar.color }}
                 >
                   <span class="familiar-avatar-wrap">
-                    <FamiliarFace familiar={f()} size={42} working={props.busy.includes(f().id)} />
+                    <FamiliarFace familiar={f()} size={42} working={f().mac.busy.includes(f().id)} />
                   </span>
                   <span class="familiar-text">
                     <span class="row-summary">
                       <span class="familiar-name">{f().name}</span>
-                      <Show when={props.pendingCount(f().id) > 0}>
-                        <span class="familiar-pending">{props.pendingCount(f().id)} waiting</span>
+                      <Show when={f().mac.pending(f().id) > 0}>
+                        <span class="familiar-pending">{f().mac.pending(f().id)} waiting</span>
                       </Show>
                       <Show when={f().recent}>
                         {(last) => <span class="familiar-time">{timeAgo(last().createdAt)}</span>}
                       </Show>
                     </span>
                     <span class="familiar-meta">
-                      {f().home && f().home!.name + " · "}
-                      {f().home?.online === false
+                      {(f().home || props.macs.length > 1) && (f().home?.name ?? f().mac.name) + " · "}
+                      {f().offline
                         ? "Offline"
-                        : props.busy.includes(f().id)
+                        : f().mac.busy.includes(f().id)
                           ? "Working…"
                           : f().recent
                             ? (messageStatus(f().recent!.status) ? messageStatus(f().recent!.status) + " · " : f().recent!.role === "user" ? "You · " : "") +
@@ -137,6 +218,7 @@ export function Conversation(props: {
   onBack: () => void;
   onSent: (m: Message) => void;
 }) {
+  const api = useMac();
   const [sending, setSending] = createSignal(false);
   const [error, setError] = createSignal("");
   const [resizing, setResizing] = createSignal(false);

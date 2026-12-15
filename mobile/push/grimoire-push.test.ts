@@ -122,6 +122,23 @@ describe("input", () => {
 });
 
 describe("payload", () => {
+  test("routes generic notifications to one pairing without merging two Macs' alerts", async () => {
+    const deviceId = "07d7abdf-187a-422a-b01f-fac8331b41cd";
+    const apns = await apnsServer(() => [200]);
+    try {
+      const opts = { configPath, endpoints: { apns: apns.origin } };
+      await expectPushError(run(iosLine(), opts, "private text"), EXIT.setup, /device ID/);
+      await run(iosLine(), opts, deviceId);
+      expect(JSON.parse(apns.seen[0].body)).toEqual({ ...apnsPayload("chat"), deviceId });
+      expect(apns.seen[0].headers["apns-collapse-id"]).toBe("grimoire-chat-" + deviceId);
+      const message = fcmMessage(ANDROID_TOKEN, "chat", deviceId).message;
+      expect(message.data).toEqual({ tab: "chat", deviceId });
+      expect(message.android.collapse_key).toBe("chat-" + deviceId);
+    } finally {
+      apns.close();
+    }
+  });
+
   test("carries only the generic text and the tab", () => {
     expect(apnsPayload("drafts")).toEqual({
       aps: { alert: { title: "Grimoire", body: "A draft is ready." }, sound: "default" },
