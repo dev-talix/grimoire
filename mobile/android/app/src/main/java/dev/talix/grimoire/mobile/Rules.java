@@ -256,6 +256,29 @@ final class Rules {
         return true;
     }
 
+    /** True for a saved Mac's id: 32 lowercase hex characters. */
+    static boolean profileId(String id) {
+        if (id == null || id.length() != 32) return false;
+        for (int i = 0; i < id.length(); i++) {
+            char c = id.charAt(i);
+            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+        }
+        return true;
+    }
+
+    /** The Mac's display name without control characters, at most 64 characters, or "Mac". */
+    static String macName(Object value) {
+        if (!(value instanceof String)) return "Mac";
+        StringBuilder b = new StringBuilder();
+        ((String) value).codePoints()
+                .filter(c -> !Character.isISOControl(c) && Character.getType(c) != Character.LINE_SEPARATOR
+                        && Character.getType(c) != Character.PARAGRAPH_SEPARATOR)
+                .limit(64)
+                .forEach(b::appendCodePoint);
+        String name = b.toString().trim();
+        return name.isEmpty() ? "Mac" : name;
+    }
+
     /** The tab a push notification may open, or null. */
     static String tab(String value) {
         return "inbox".equals(value) || "drafts".equals(value) || "chat".equals(value) ? value : null;

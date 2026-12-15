@@ -55,10 +55,6 @@ final class LanDiscovery implements ConnectionRouter.DiscoveryControl {
         startLocked(lanPin);
     }
 
-    synchronized void stop() {
-        stopLocked();
-    }
-
     private void startLocked(String pin) {
         stopLocked();
         activePin = pin;

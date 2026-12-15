@@ -1,6 +1,6 @@
 import { createEffect, createSignal, For, onCleanup, onSettled, Show } from "solid-js";
 import { sources, type Brief } from "../daily";
-import { api, errorText, type Familiar, type Today } from "./api";
+import { useMac, errorText, type Familiar, type Today } from "./api";
 import { FamiliarFace } from "./Face";
 import { displayModel } from "./logic";
 import { device, haptic, keepScreenAwake, native } from "./native";
@@ -30,6 +30,7 @@ export default function TodayPage(props: {
   onTab: (tab: Tab) => void;
   onChat: (id: string) => void;
 }) {
+  const api = useMac();
   const snapshot = () => props.snapshot;
   const setSnapshot = (next: Today | null) => props.onSnapshot(next);
   const [error, setError] = createSignal("");

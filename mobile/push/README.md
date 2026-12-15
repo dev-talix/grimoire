@@ -16,8 +16,10 @@ The title is always "Grimoire". The body depends on the destination tab.
 | `drafts` | A draft is ready. |
 | `inbox` | Your inbox needs attention. |
 
-The payload also carries the tab name so the app can open that tab. No chat text, draft text,
-familiar names, or anything else from your Mac goes into the payload.
+The payload includes the tab name and, when available, a random ID for the pairing. The app
+matches it to the Mac that sent the alert. It contains no chat text, draft text or names.
+Rebuild the helper on each Mac to enable this. With an older helper, a phone paired to several
+Macs asks which one to open.
 
 ## Contract
 
@@ -28,6 +30,7 @@ Grimoire writes one JSON line to the helper's stdin.
 ```
 
 `platform` is `ios` or `android`. `tab` is `inbox`, `drafts`, or `chat`. Any other field is refused.
+The Mac passes the pairing UUID separately in `GRIMOIRE_PUSH_DEVICE_ID`. Older helpers ignore it.
 
 The helper writes nothing to stdout. On failure it writes one line to stderr. That line never holds
 the device token, keys, or access tokens. The Mac uses the exit code to handle errors.

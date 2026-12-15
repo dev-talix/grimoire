@@ -36,7 +36,7 @@ import javax.net.ssl.HttpsURLConnection;
 import javax.net.ssl.SSLSocketFactory;
 
 /**
- * Android transport adapter for talking to the paired Mac over pinned LAN HTTPS and/or Tailscale
+ * Android transport adapter for talking to the paired Macs over pinned LAN HTTPS and/or Tailscale
  * HTTP. No proxies, no redirects, no cookies, no system CA fallback on LAN. Tokens stay here; the
  * page never sees them. Every request method blocks, so call off the main thread.
  */
@@ -56,60 +56,75 @@ final class MacClient {
 
     private final ConnectivityManager connectivity;
     private final ExecutorService probeExecutor;
-    private final LanDiscovery discovery;
-    private final ConnectionRouter router;
+    private final PairedMacs macs;
     private final Set<Network> lanNetworks = ConcurrentHashMap.newKeySet();
     private final List<ConnectivityManager.NetworkCallback> networkCallbacks = new ArrayList<>();
 
-    private volatile CertPinning.PinnedTls cachedTls;
-    private final ConcurrentHashMap<Network, CachedSocketFactory> boundFactories = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, CertPinning.PinnedTls> tlsByPin = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<BoundKey, SSLSocketFactory> boundFactories = new ConcurrentHashMap<>();
 
-    private record CachedSocketFactory(String pin, SSLSocketFactory factory) {}
+    private record BoundKey(Network network, String pin) {}
 
     MacClient(Context appContext, PairingStore store, ConnectivityManager connectivity) {
         this.connectivity = connectivity;
         CookieHandler.setDefault(null);
-        this.probeExecutor = Executors.newFixedThreadPool(4, runnable -> {
+        // Unbounded: a background probe waits on parallel preflights, and several Macs can probe at once.
+        this.probeExecutor = Executors.newCachedThreadPool(runnable -> {
             Thread t = new Thread(runnable, "grimoire-probe");
             t.setDaemon(true);
             return t;
         });
         NsdManager nsd = appContext == null ? null : appContext.getSystemService(NsdManager.class);
-        this.discovery = new LanDiscovery(nsd, probeExecutor, this::onLanOriginDiscovered);
-        this.router = new ConnectionRouter(
+        this.macs = new PairedMacs(
                 store,
                 new AndroidTransport(),
                 SystemClock::elapsedRealtime,
-                discovery,
+                () -> new LanDiscovery(nsd, probeExecutor, this::onLanOriginDiscovered),
                 probeExecutor,
                 true);
         registerLanNetworkCallbacks();
     }
 
     private void onLanOriginDiscovered(String pin, String origin) {
-        router.onLanOriginDiscovered(pin, origin);
+        macs.onLanOriginDiscovered(pin, origin);
     }
 
-    boolean paired() {
-        return router.paired();
+    /** Runs the "state" bridge action: {paired, platform, profiles: [{id, name}]}, without secrets. */
+    String state() {
+        JSONArray profiles = new JSONArray();
+        try {
+            for (PairedMacs.Profile profile : macs.profiles()) {
+                profiles.put(new JSONObject().put("id", profile.id()).put("name", profile.name()));
+            }
+            return new JSONObject()
+                    .put("paired", profiles.length() > 0)
+                    .put("platform", "android")
+                    .put("profiles", profiles)
+                    .toString();
+        } catch (JSONException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
-    void forget() {
-        router.forget();
-        cachedTls = null;
-        boundFactories.clear();
+    void forget(String profileId) throws Refused {
+        try {
+            macs.forget(profileId);
+        } catch (ConnectionRouter.Refused e) {
+            throw new Refused(e.getMessage());
+        }
     }
 
     void onForeground() {
-        probeExecutor.execute(router::onForeground);
+        probeExecutor.execute(macs::onForeground);
     }
 
     void onBackground() {
-        router.onBackground();
+        macs.onBackground();
     }
 
     void close() {
-        discovery.stop();
+        // Stops every saved Mac's discovery.
+        macs.onBackground();
         if (connectivity != null) {
             for (ConnectivityManager.NetworkCallback cb : networkCallbacks) {
                 try {
@@ -120,20 +135,25 @@ final class MacClient {
         networkCallbacks.clear();
         lanNetworks.clear();
         boundFactories.clear();
+        tlsByPin.clear();
         probeExecutor.shutdownNow();
     }
 
     /** Runs the "connection" bridge action and returns {mode, route, hasLan, hasTailscale} JSON. */
-    String connection(String requestedMode) throws Refused {
+    String connection(String profileId, String requestedMode) throws Refused {
         try {
-            return router.connection(requestedMode).toJson();
+            return macs.connection(profileId, requestedMode).toJson();
         } catch (ConnectionRouter.Refused e) {
             throw new Refused(e.getMessage());
         }
     }
 
-    /** Runs a "request" bridge action and returns {status, body} as JSON text. */
+    /**
+     * Runs a "request" bridge action and returns {status, body} as JSON text. A successful pairing's
+     * body carries the new Mac's profileId.
+     */
     String request(
+            String profileId,
             String method,
             String path,
             JSONObject body,
@@ -169,17 +189,19 @@ final class MacClient {
             pairLan = new ConnectionRouter.PairLanInput(origins, (String) rawPin);
         }
 
-        ConnectionRouter.RawResponse result;
+        PairedMacs.Answer answer;
         try {
-            result = router.request(method, path, bodyJson, origin, pairLan, mode);
+            answer = macs.request(profileId, method, path, bodyJson, origin, pairLan, mode);
         } catch (ConnectionRouter.Refused e) {
             throw new Refused(e.getMessage());
         }
+        ConnectionRouter.RawResponse result = answer.response();
         Object parsed = result.body();
-        if (parsed instanceof JSONObject) {
-            ((JSONObject) parsed).remove("token");
-        }
         try {
+            if (parsed instanceof JSONObject) {
+                ((JSONObject) parsed).remove("token");
+                if (answer.pairedId() != null) ((JSONObject) parsed).put("profileId", answer.pairedId());
+            }
             return new JSONObject().put("status", result.status()).put("body", parsed).toString();
         } catch (JSONException e) {
             throw new Refused("The Mac sent an answer this app can't read.");
@@ -201,21 +223,21 @@ final class MacClient {
             @Override
             public void onAvailable(Network network) {
                 lanNetworks.add(network);
-                probeExecutor.execute(router::onLanNetworkChanged);
+                probeExecutor.execute(macs::onLanNetworkChanged);
             }
 
             @Override
             public void onLinkPropertiesChanged(Network network, LinkProperties linkProperties) {
                 lanNetworks.add(network);
-                probeExecutor.execute(router::onLanNetworkChanged);
+                probeExecutor.execute(macs::onLanNetworkChanged);
             }
 
             @Override
             public void onLost(Network network) {
                 lanNetworks.remove(network);
-                boundFactories.remove(network);
+                boundFactories.keySet().removeIf(key -> key.network().equals(network));
                 if (lanNetworks.isEmpty()) {
-                    probeExecutor.execute(router::onLanNetworkLost);
+                    probeExecutor.execute(macs::onLanNetworkLost);
                 }
             }
         };
@@ -228,12 +250,11 @@ final class MacClient {
     }
 
     private CertPinning.PinnedTls tlsForPin(String pin) throws ConnectionRouter.TransportException {
-        CertPinning.PinnedTls current = cachedTls;
-        if (current != null && current.pin.equals(pin)) return current;
+        CertPinning.PinnedTls current = tlsByPin.get(pin);
+        if (current != null) return current;
         try {
             CertPinning.PinnedTls created = CertPinning.forPin(pin);
-            cachedTls = created;
-            boundFactories.clear();
+            tlsByPin.put(pin, created);
             return created;
         } catch (GeneralSecurityException e) {
             throw new ConnectionRouter.TransportException(
@@ -242,13 +263,8 @@ final class MacClient {
     }
 
     private SSLSocketFactory boundSocketFactory(Network network, CertPinning.PinnedTls tls) {
-        CachedSocketFactory existing = boundFactories.get(network);
-        if (existing != null && existing.pin.equals(tls.pin)) {
-            return existing.factory;
-        }
-        SSLSocketFactory created = tls.socketFactoryFor(network.getSocketFactory());
-        boundFactories.put(network, new CachedSocketFactory(tls.pin, created));
-        return created;
+        return boundFactories.computeIfAbsent(
+                new BoundKey(network, tls.pin), key -> tls.socketFactoryFor(network.getSocketFactory()));
     }
 
     private final class AndroidTransport implements ConnectionRouter.Transport {
@@ -446,11 +462,14 @@ final class MacClient {
         InputStream in = status >= 400 ? http.getErrorStream() : http.getInputStream();
         Object parsed = parse(in);
         String extractedToken = null;
+        String extractedMac = null;
         if (parsed instanceof JSONObject obj) {
             Object rawTok = obj.opt("token");
             if (rawTok instanceof String s) extractedToken = s;
+            Object rawMac = obj.opt("mac");
+            if (rawMac instanceof String s) extractedMac = s;
         }
-        return new ConnectionRouter.RawResponse(status, parsed, extractedToken);
+        return new ConnectionRouter.RawResponse(status, parsed, extractedToken, extractedMac);
     }
 
     private Network findLanNetwork(InetAddress target) {

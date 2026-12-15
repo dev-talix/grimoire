@@ -106,14 +106,16 @@
   points to. Only http and https pages open. Up to 4 run at once, each closes after 15 idle minutes,
   and deleting a familiar deletes its profile.
 - **Voice** dictation in the composer uses macOS speech recognition.
-- **Your phone** pairs over your local network or Tailscale. The iPhone and Android apps prefer
-  a verified local connection and can switch to Tailscale when you leave. Use Tailscale for browser chat. You can review decisions and drafts, stop a turn and read a shared brief.
+- **Your phone** can pair with several Macs over your local network or Tailscale. Chat lists
+  their familiars together. Turn on Summon for a phone to let it create familiars. You can also
+  review decisions and drafts, stop a turn and read a shared brief.
   See [Pair your phone](docs/phone-companion.md) for setup and native builds.
 - **Telegram** reaches your familiars from a bot you make with @BotFather, with no Tailscale and no
   open port. Chat with a familiar, answer its questions, close drafts, and get alerts there. See
   [Telegram](#telegram).
-- **Remote familiars** run on another Mac over SSH, so the menu bar app on your laptop can drive a
-  Mac Studio at home.
+- **Remote familiars** run on another computer over SSH, like a Mac Studio at home or a Raspberry
+  Pi, while the menu bar app on your laptop drives them. See
+  [Familiars on another computer over SSH](#familiars-on-another-computer-over-ssh).
 
 <table>
   <tr>
@@ -295,31 +297,35 @@ it. The model chip in the composer shows the model it is running and switches it
 `acceptEdits` mode, so it can edit files but shell commands are refused. "Full access" uses Codex
 `danger-full-access` and Claude `bypassPermissions`. Neither asks for approval during a turn.
 
-### Familiars on another Mac
+### Familiars on another computer over SSH
 
-Pick "Another Mac over SSH" under "Runs on" when you summon a familiar, and enter an SSH destination
-like `me@studio.local` or a `Host` alias from `~/.ssh/config`. Grimoire runs the CLI there with the
-system `ssh` and talks to it over the same stdio stream it uses locally. Set up the other Mac first:
+Pick "Another computer over SSH" under "Runs on" when you summon a familiar, and enter an SSH
+destination like `me@studio.local`, `pi@raspberrypi.local`, or a `Host` alias from `~/.ssh/config`.
+The other computer can be a Mac or a Linux machine, including a Raspberry Pi on 64-bit Raspberry Pi
+OS. Grimoire runs the CLI there with the system `ssh` and talks to it over the same stdio stream it
+uses locally. Everything it runs there is POSIX shell, so nothing of Grimoire's gets installed on the
+other computer. Set it up first:
 
-1. Turn on Remote Login in System Settings, General, Sharing.
+1. Turn on SSH. On a Mac, that's Remote Login in System Settings, General, Sharing. On Raspberry Pi
+   OS, turn on SSH in Raspberry Pi Imager or with `sudo raspi-config`.
 2. Make `ssh <destination>` work from Terminal with a key, without a password prompt. Grimoire runs
    ssh with `BatchMode=yes`, so it can't answer prompts. Connect once in Terminal to accept the
    host key.
-3. Install Codex or Claude on that Mac and sign in there. Grimoire runs it from a login shell
-   (`$SHELL -lc`), so PATH includes what your `.zprofile` or `.profile` adds. When the CLI isn't
-   there, as with one installed through nvm, Grimoire also takes PATH from an interactive shell
-   (`.zshrc`).
+3. Install Codex or Claude on that computer and sign in there. Grimoire runs it from a login shell
+   (`$SHELL -lc`), so PATH includes what your `.zprofile`, `.bash_profile`, or `.profile` adds. When
+   the CLI isn't there, as with one installed through nvm, Grimoire also takes PATH from an
+   interactive shell (`.zshrc` or `.bashrc`).
 
-"Check connection" in the form shows whether the Mac answers and where `codex` and `claude` are on
-it. The workspace is a path on that Mac, a full path or one under `~/`, and defaults to a new folder
-in `~/Grimoire` there. Grimoire creates it when you summon the familiar.
+"Check connection" in the form shows whether the computer answers and where `codex` and `claude` are
+on it. The workspace is a path on that computer, a full path or one under `~/`, and defaults to a new
+folder in `~/Grimoire` there. Grimoire creates it when you summon the familiar.
 
-If the Mac doesn't answer when you summon the familiar, Grimoire still saves it, and its host badge
-says "Setup pending". Grimoire finishes the setup the next time that Mac answers: before the
-familiar's next turn, in a background retry every three minutes, or when you press "Check
-connection" in its settings. Other errors, like a workspace path the Mac refuses, still stop the
-summon. When a chat turn, ritual, spell step, or side conversation can't reach the Mac, the chat
-shows a plain "that Mac is offline" message instead of the ssh error, and the badge says "Offline"
+If the computer doesn't answer when you summon the familiar, Grimoire still saves it, and its host
+badge says "Setup pending". Grimoire finishes the setup the next time that computer answers: before
+the familiar's next turn, in a background retry every three minutes, or when you press "Check
+connection" in its settings. Other errors, like a workspace path the computer refuses, still stop
+the summon. When a chat turn, ritual, spell step, or side conversation can't reach the computer, the chat
+shows a plain "that computer is offline" message instead of the ssh error, and the badge says "Offline"
 until a later try gets through. A key ssh refuses or a changed host key still shows ssh's own
 message, since you have to fix those yourself.
 
@@ -330,6 +336,23 @@ They still get their memory when a chat starts, and other familiars can still as
 are refused, and Finder can't open the workspace. The host can't be changed after you summon the
 familiar. Your Permissions rules still apply, since Codex and Claude ask Grimoire over the same
 stream.
+
+#### Offload work to a Raspberry Pi
+
+Give a research familiar a workspace on a Pi to run scripts, download files and process data
+there. You can share one Pi across familiars or give each its own computer. The CLI on the Pi
+contacts the model provider. Grimoire on the Mac starts each turn and keeps the chat and memory.
+
+Use 64-bit Raspberry Pi OS and follow the SSH steps above. Choose a dedicated user account on
+the Pi and sign in to the CLI there. In the Mac app, choose **Another computer over SSH**, enter
+the account and hostname, then press **Check connection**. Verify that Grimoire found your CLI
+before you summon the familiar.
+
+Keep the Mac awake and Grimoire running. SSH does not install Grimoire on the Pi or give the
+familiar Grimoire's browser or desktop controls. Claude's workspace setting blocks shell commands.
+Check the provider and permissions before assigning a task that needs them.
+
+For the proposed standalone version, see [Grimoire on Raspberry Pi](docs/raspberry-pi.md).
 
 ### Linked Macs
 
@@ -636,7 +659,7 @@ whom, when, whether it's Waiting, Accepted, Done, or Failed, and a link that ope
 `list_familiars` also lists the familiars on linked Macs, online or not. A familiar picks one by id,
 by name when it's unique, or as "Scribe on NigelBot". The same limits apply across Macs, and the side
 conversation lives on the familiar's home Mac, so the asking Mac's chat and Handoffs page name it
-without opening it. If that Mac is offline, the request fails at once.
+without opening it. If that computer is offline, the request fails at once.
 
 Grimoire refuses a question or message when:
 
@@ -705,7 +728,7 @@ Settings, Privacy & Security, then Calendars, Reminders, Contacts, or Automation
 Reminders, and Contacts go through Apple's EventKit and Contacts frameworks, Mail through
 JavaScript for Automation, and Shortcuts through the `shortcuts` command.
 
-Mac apps run on this Mac, so familiars on another Mac over SSH or on a linked Mac don't get them.
+Mac apps run on this Mac, so familiars on another computer over SSH or on a linked Mac don't get them.
 A familiar answering a question from a familiar on a linked Mac can't use them either, since its
 reply goes to that Mac.
 
@@ -842,7 +865,7 @@ themes from the theme editor. Each becomes one JSON file, like `Researcher.grimo
 `kind` and a `version`:
 
 - A familiar carries its name, provider, model, effort, access, avatar, and budget, and the SSH
-  destination of a familiar on another Mac. Never its workspace folder, session, or chat.
+  destination of a familiar on another computer. Never its workspace folder, session, or chat.
 - A spell names the familiar for each step, so it works on another Mac with familiars of those names.
 - A coven carries its members' names. A theme is the same JSON as a file in the themes folder.
 
@@ -953,7 +976,7 @@ bunx tauri icon app-icon.png    # then delete the android and ios folders it add
   (JSON-RPC over stdio), started on the first Codex message and stopped after 10 idle minutes. Each
   Claude familiar gets one `claude -p --input-format stream-json` process, started on its first
   message and stopped after 5 idle minutes. Closing Grimoire stops them all. A familiar on another
-  Mac runs the same command through `ssh -T`, and each remote Codex workspace gets its own app server.
+  computer runs the same command through `ssh -T`, and each remote Codex workspace gets its own app server.
 - **Sessions.** Each chat saves its Codex thread ID or Claude session ID, so a restart resumes the
   same conversation. "New chat" starts a chat with no session; opening an older chat loads its
   session for the next turn. The current chat's session is also kept on the familiar, which is what

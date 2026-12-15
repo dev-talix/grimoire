@@ -73,11 +73,12 @@ export default function PhonePage() {
   };
 
   const [sharing, setSharing] = createSignal(false);
-  const share = async (phone: PairedPhone, kind: "brief" | "linked", enabled: boolean) => {
+  const share = async (phone: PairedPhone, kind: "brief" | "linked" | "summon", enabled: boolean) => {
     setSharing(true);
     setRemoveError("");
     try {
       if (kind === "linked") await api.companionLinkedChat(phone.id, enabled);
+      else if (kind === "summon") await api.companionSummon(phone.id, enabled);
       else await api.companionShareBrief(phone.id, enabled);
       await load();
     } catch (e) {
@@ -185,7 +186,7 @@ export default function PhonePage() {
         </Show>
 
         <h2 class="section-title">Paired phones</h2>
-        <p class="settings-intro">Briefs can include email and Slack details. Linked chat lets this phone read and send text to familiar chats on linked Macs. Approvals stay on the Mac that runs the familiar.</p>
+        <p class="settings-intro">Briefs can include email and Slack details. Summon creates familiars in new workspaces. Linked chat lets this phone read and send text on linked Macs. Enable both to summon there. Approvals stay on the home Mac.</p>
         <div class="list">
           <For
             each={status()?.phones ?? []}
@@ -211,6 +212,11 @@ export default function PhonePage() {
                     <span>Linked chat</span>
                     <Toggle label={`Share linked chats with ${phone.name}`} checked={phone.linkedChat} disabled={sharing()}
                       onChange={(enabled) => void share(phone, "linked", enabled)} />
+                  </label>
+                  <label class="phone-share phone-grant">
+                    <span>Summon</span>
+                    <Toggle label={`Let ${phone.name} summon familiars`} checked={phone.summon} disabled={sharing()}
+                      onChange={(enabled) => void share(phone, "summon", enabled)} />
                   </label>
                   <span class="phone-divider" aria-hidden="true" />
                   <button type="button" class="ghost small danger" onClick={() => void remove(phone)}>

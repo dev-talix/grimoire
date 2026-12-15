@@ -66,6 +66,8 @@ public final class MainActivity extends ComponentActivity {
     private static final int MESSAGE_LIMIT = 6 << 20;
 
     private final ExecutorService work = Executors.newFixedThreadPool(6);
+    // A long poll for each Mac must leave the request pool free for messages and approvals.
+    private final ExecutorService polls = Executors.newCachedThreadPool();
     private MacClient client;
     private Permissions permissions;
     private Listening listening;
@@ -80,7 +82,8 @@ public final class MainActivity extends ComponentActivity {
     private int page;
     // True once the current page has sent a bridge message, so it can take grimoireOpen.
     private boolean ready;
-    private String openTab;
+    private record Destination(String tab, String deviceId) {}
+    private Destination pendingOpen;
     private boolean opening;
     private boolean destroyed;
     private boolean canGoBack;
@@ -346,7 +349,13 @@ public final class MainActivity extends ComponentActivity {
         }
         switch (action) {
             case "state":
-                work.execute(() -> reply.ok("{\"paired\":" + client.paired() + ",\"platform\":\"android\"}"));
+                work.execute(() -> {
+                    try {
+                        reply.ok(client.state());
+                    } catch (RuntimeException e) {
+                        reply.fail("Couldn't read the saved Macs on this phone.");
+                    }
+                });
                 break;
             case "connection":
                 connection(message, reply);
@@ -354,12 +363,26 @@ public final class MainActivity extends ComponentActivity {
             case "request":
                 request(message, reply);
                 break;
-            case "forget":
+            case "forget": {
+                Object profileId = message.opt("profileId");
+                if (profileId == JSONObject.NULL) profileId = null;
+                if (profileId != null && !(profileId instanceof String)) {
+                    reply.fail("profileId must be a string.");
+                    break;
+                }
+                String target = (String) profileId;
                 work.execute(() -> {
-                    client.forget();
-                    reply.ok("null");
+                    try {
+                        client.forget(target);
+                        reply.ok("null");
+                    } catch (MacClient.Refused e) {
+                        reply.fail(e.getMessage());
+                    } catch (RuntimeException e) {
+                        reply.fail("Couldn't forget that Mac on this phone.");
+                    }
                 });
                 break;
+            }
             case "scan":
                 scanning.scan(reply);
                 break;
@@ -437,15 +460,22 @@ public final class MainActivity extends ComponentActivity {
 
     private void connection(JSONObject message, Reply reply) {
         Object mode = message.opt("mode");
+        Object profileId = message.opt("profileId");
         if (mode == JSONObject.NULL) mode = null;
+        if (profileId == JSONObject.NULL) profileId = null;
         if (mode != null && !(mode instanceof String)) {
             reply.fail("mode must be a string.");
             return;
         }
+        if (profileId != null && !(profileId instanceof String)) {
+            reply.fail("profileId must be a string.");
+            return;
+        }
         String requestedMode = (String) mode;
+        String target = (String) profileId;
         work.execute(() -> {
             try {
-                reply.ok(client.connection(requestedMode));
+                reply.ok(client.connection(target, requestedMode));
             } catch (MacClient.Refused e) {
                 reply.fail(e.getMessage());
             } catch (RuntimeException e) {
@@ -475,6 +505,8 @@ public final class MainActivity extends ComponentActivity {
         Object origin = message.opt("origin");
         Object lan = message.opt("lan");
         Object mode = message.opt("mode");
+        Object profileId = message.opt("profileId");
+        if (profileId == JSONObject.NULL) profileId = null;
         if (body == JSONObject.NULL) body = null;
         if (origin == JSONObject.NULL) origin = null;
         if (lan == JSONObject.NULL) lan = null;
@@ -499,13 +531,19 @@ public final class MainActivity extends ComponentActivity {
             reply.fail("mode must be a string.");
             return;
         }
+        if (profileId != null && !(profileId instanceof String)) {
+            reply.fail("profileId must be a string.");
+            return;
+        }
+        String target = (String) profileId;
         JSONObject json = (JSONObject) body;
         String from = (String) origin;
         JSONObject lanJson = (JSONObject) lan;
         String requestedMode = (String) mode;
-        work.execute(() -> {
+        ExecutorService executor = "/api/events".equals(Rules.route(path)) ? polls : work;
+        executor.execute(() -> {
             try {
-                reply.ok(client.request(method, path, json, from, lanJson, requestedMode));
+                reply.ok(client.request(target, method, path, json, from, lanJson, requestedMode));
             } catch (MacClient.Refused e) {
                 reply.fail(e.getMessage());
             } catch (RuntimeException e) {
@@ -550,19 +588,22 @@ public final class MainActivity extends ComponentActivity {
         String tab = intent == null ? null : Rules.tab(intent.getStringExtra(PushService.EXTRA_TAB));
         if (intent != null) intent.removeExtra(PushService.EXTRA_TAB);
         if (tab == null) return;
-        openTab = tab;
+        pendingOpen = new Destination(tab, intent.getStringExtra(PushService.EXTRA_DEVICE));
+        intent.removeExtra(PushService.EXTRA_DEVICE);
         deliverTab();
     }
 
     private void deliverTab() {
-        if (openTab == null || !ready || opening || web == null) return;
-        String tab = openTab;
+        if (pendingOpen == null || !ready || opening || web == null) return;
+        Destination target = pendingOpen;
+        String args = Rules.jsString(target.tab()) + "," + Rules.jsString(target.deviceId());
         int asked = page;
         opening = true;
-        web.evaluateJavascript("typeof window.grimoireOpen==='function'?(window.grimoireOpen(" + Rules.jsString(tab) + "),true):false", value -> {
+        web.evaluateJavascript("typeof window.grimoireOpen==='function'?(window.grimoireOpen(" + args + "),true):false", value -> {
             if (page != asked) return;
             opening = false;
-            if ("true".equals(value) && tab.equals(openTab)) openTab = null;
+            if ("true".equals(value) && target == pendingOpen) pendingOpen = null;
+            if (pendingOpen != null && pendingOpen != target) deliverTab();
         });
     }
 
@@ -603,6 +644,7 @@ public final class MainActivity extends ComponentActivity {
         listening.cancel(getString(R.string.listen_background));
         speaking.shutdown();
         if (client != null) client.close();
+        polls.shutdownNow();
         work.shutdownNow();
         if (files != null) files.onReceiveValue(null);
         files = null;

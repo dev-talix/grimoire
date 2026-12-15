@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Fern on the research Pi</title>
+<style>
+:root{color-scheme:light dark;--ink:var(--foreground,light-dark(#211b32,#eeeaf8));--soft:var(--muted-foreground,light-dark(#595267,#bbb6c9));--paper:var(--card,light-dark(#f9f8fd,#25212f));--line:var(--border,light-dark(#ded9e9,#484054));--violet:light-dark(#6041ce,#c3b4ff);--fern:light-dark(#116749,#83dfb9);--pale:color-mix(in srgb,var(--violet) 8%,transparent)}
+*{box-sizing:border-box}
+body{font:14px/1.5 var(--font-sans,system-ui);color:var(--ink);margin:0}
+main{max-width:740px;margin:auto}
+header,.bar,nav,footer,.actions,.site{display:flex;align-items:center;gap:10px}
+header{padding-block:6px 15px}
+h1,h2,p{margin:0}h1,h2{font:500 26px/1.18 Georgia,serif;letter-spacing:-.5px}
+h2{font-size:23px;margin:6px 0 10px}
+small,.sub{font-size:13px;color:var(--soft)}
+.status{margin-left:auto;color:var(--fern);font-size:13px}
+.status:before{content:"";display:inline-block;margin-right:6px;width:7px;height:7px;background:currentColor;border-radius:50%}
+svg{color:var(--fern);flex:none}
+nav{padding:4px;background:var(--pale);border-radius:12px;gap:4px}
+button{color:inherit;background:none;line-height:1.2;font-family:inherit;font-size:14px;font-weight:560;border:1px solid var(--line);border-radius:9px;min-height:44px;padding:8px 14px;cursor:pointer}
+nav button{flex:1;color:var(--soft);border-color:transparent;padding:6px}
+button[aria-pressed=true]{color:var(--violet);background:var(--paper);border-color:var(--line)}
+button:focus-visible{outline:3px solid var(--violet);outline-offset:2px}
+button:hover{background:var(--pale)}button.primary{background:var(--violet);color:light-dark(white,#23194b);border-color:transparent}
+button.stop{color:light-dark(#a32b24,#ffa8a3)}
+article{margin-top:14px;padding:16px;background:var(--paper);border:1px solid var(--line);border-radius:var(--radius,16px)}
+.bar{justify-content:space-between;gap:4px;color:var(--violet);font-weight:550;font-size:13px}
+.line{background:var(--line);height:5px;margin:20px 0 14px;border-radius:5px}.line i{display:block;border-radius:inherit;height:100%;background:var(--fern)}
+.site{padding:11px 0;border-bottom:1px solid var(--line);line-height:1.35}
+.site:last-child{border:0}
+.site span{margin-left:auto;color:var(--fern);font-size:13px}
+.site b{font:16px Georgia;color:var(--soft);min-width:20px}
+.actions{margin-top:16px;flex-wrap:wrap}
+.actions button{flex:1;min-width:max-content}
+footer{margin-top:12px;justify-content:space-between;flex-wrap:wrap;gap:4px}
+.screen{display:grid;place-items:center;background:var(--pale);border-radius:10px;padding:18px;margin:14px 0}
+.paper{width:80%;max-width:290px;border:1px solid var(--line);border-radius:6px;padding:16px;background:var(--paper);box-shadow:0 4px 8px #0001}
+.paper b{font:18px Georgia}.paper i{display:block;height:5px;margin-top:11px;background:var(--line);border-radius:2px}
+.paper i:nth-child(3){width:85%}.paper i:last-child{width:67%}
+a{color:var(--violet)}
+@media(max-width:420px){header{gap:7px}.status{font-size:12px}.sub{font-size:12px}.site{font-size:13px}.actions button{padding-inline:10px}}
+</style>
+</head>
+<body>
+<main>
+<header>
+<svg width="48" height="48" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+<circle cx="24" cy="24" r="23" stroke="none" fill="currentColor" opacity=".09"/>
+<path d="M12 10q7 2 12 7 6-5 12-7l-1 11q2 15-11 16-13-1-11-16zM10 38h28M20 36v4m8-4v4"/>
+<circle cx="19" cy="23" r="4.5"/><circle cx="29" cy="23" r="4.5"/><path d="M19 22v2m10-2v2m-6 5 1 1 1-1"/>
+</svg>
+<div><h1>Fern</h1><p class="sub">Research Pi · Raspberry Pi 5</p></div>
+<span class="status">Connected</span>
+</header>
+<nav aria-label="Try a session">
+<button id="research" aria-pressed="true">Browser research</button>
+<button id="desktop" aria-pressed="false">Desktop control</button>
+</nav>
+<article>
+<div id="panel" aria-live="polite" aria-atomic="true"></div>
+<div id="actions" class="actions"></div>
+</article>
+<footer><small id="note"></small><small>Interactive design · Sample data</small></footer>
+</main>
+<script>
+const el=id=>document.getElementById(id);
+let mode="research";
+function show(state){
+ const research=mode==="research";
+ el("research").setAttribute("aria-pressed",String(research));
+ el("desktop").setAttribute("aria-pressed",String(!research));
+ let controls=[];
+ const result=state==="done", stopped=state==="stopped";
+ if(research){
+  const reading=!result&&!stopped;
+  el("panel").innerHTML='<div class="bar"><span>'+ (result?'Report ready':stopped?'Research stopped':'Reading source 2 of 2') +'</span><span>Chromium</span></div>'+
+  '<h2>Can my Pi run a browser without a monitor?</h2>'+
+  '<p>'+(result?'Yes. Install Chromium on Raspberry Pi OS Lite and run it in headless mode. The browser can read pages without opening a visible window.':stopped?'Fern closed the browser and kept the first source.':'Fern is checking the operating system and browser guides. You can put your phone away.')+'</p>'+
+  '<div class="line"><i style="width:'+(result?100:50)+'%"></i></div>'+
+  '<div><div class="site"><b>1</b><a target="_blank" rel="noopener" href="https://www.raspberrypi.com/software/operating-systems/">Raspberry Pi OS Lite</a><span>Read</span></div>'+
+  '<div class="site"><b>2</b><a target="_blank" rel="noopener" href="https://developer.chrome.com/docs/automation-and-testing/headless">Chrome Headless mode</a><span>'+(result?'Read':stopped?'Skipped':'Reading')+'</span></div></div>';
+  controls=reading?[["View sample report","done","primary"],["Stop","stopped","stop"]]:[[result?"Run again":"Resume research","reading","primary"]];
+  el("note").textContent=result?"Saved in Fern’s chat":stopped?"One source saved":"Mac asleep · Pi working independently";
+ }else{
+  const paused=state==="paused",waiting=state==="ask";
+  const label=waiting?"Permission requested":paused?"You have control":stopped?"Session closed":"Fern has control";
+  el("panel").innerHTML='<div class="bar"><span>'+label+'</span><span>Private desktop</span></div>'+
+   '<h2>Open the report in a text editor</h2><p>'+(waiting?'Allow Fern to use the Pi’s private desktop for this turn? Your Mac and other sessions stay separate.':paused?'Fern cannot click or type until you hand back control.':stopped?'The virtual display is closed. Fern needs your permission to start again.':'You can take over at any time. If your phone disconnects, Fern pauses.')+'</p>'+
+   (waiting||stopped?'':'<div class="screen"><div class="paper"><b>Browser research</b><i></i><i></i><i></i><i></i></div></div>');
+  controls=waiting?[["Allow once","running","primary"],["Deny","stopped","stop"]]:stopped?[["Request again","ask","primary"]]:[[paused?"Hand back":"Take over",paused?"running":"paused","primary"],["Stop","stopped","stop"]];
+  el("note").textContent="Second release · Off by default";
+ }
+ el("actions").replaceChildren(...controls.map(([label,next,kind])=>{const b=document.createElement("button");b.textContent=label;b.className=kind;b.onclick=()=>{show(next);el("actions").firstChild.focus()};return b}));
+}
+el("research").onclick=()=>{mode="research";show("reading")};
+el("desktop").onclick=()=>{mode="desktop";show("ask")};
+show("reading");
+</script>
+</body>
+</html>

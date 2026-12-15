@@ -1,4 +1,4 @@
-//! Optional notification delivery. Only a device token and the destination tab leave this process.
+//! Optional notification delivery. Send only routing information to the helper.
 use super::{running, Companion};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -113,9 +113,10 @@ impl Companion {
     }
 }
 
-async fn deliver(path: &Path, destination: &Value) -> std::io::Result<std::process::ExitStatus> {
+async fn deliver(path: &Path, device_id: &str, destination: &Value) -> std::io::Result<std::process::ExitStatus> {
     let mut command = tokio::process::Command::new(path);
-    command.env_clear();
+    // Older helpers reject extra JSON fields. Keep their input unchanged.
+    command.env_clear().env("GRIMOIRE_PUSH_DEVICE_ID", device_id);
     for name in ["HOME", "PATH", "GRIMOIRE_PUSH_CONFIG"] {
         if let Some(value) = std::env::var_os(name) {
             command.env(name, value);
@@ -139,7 +140,7 @@ pub(crate) fn notify(tab: Tab) {
         let Ok(_permit) = LIMIT.acquire().await else { return };
         for phone in companion.phones().unwrap_or_default() {
             let Some(target) = companion.destination(&phone.id, tab) else { continue };
-            match tokio::time::timeout(std::time::Duration::from_secs(40), deliver(&path, &target)).await {
+            match tokio::time::timeout(std::time::Duration::from_secs(40), deliver(&path, &phone.id, &target)).await {
                 Ok(Ok(status)) if status.success() => {}
                 Ok(Ok(status)) if status.code() == Some(3) => companion.forget_rejected(&phone.id, &target),
                 _ => eprintln!("Grimoire could not deliver a phone alert. Check the push helper configuration."),

@@ -99,11 +99,11 @@ export interface RunsOnOption {
   disabled?: boolean;
 }
 
-/** "Runs on" choices for a new familiar: this Mac, each linked Mac, then SSH. */
+/** "Runs on" choices for a new familiar: this Mac, each linked Mac, then any computer over SSH, like a Mac or a Raspberry Pi. */
 export function runsOnOptions(peers: Pick<Peer, "id" | "name" | "online">[]): RunsOnOption[] {
   return [
     { value: "here", label: "This Mac" },
     ...peers.map((p) => ({ value: `peer:${p.id}`, label: p.online ? p.name : `${p.name} (offline)`, disabled: !p.online })),
-    { value: "ssh", label: "Another Mac over SSH" },
+    { value: "ssh", label: "Another computer over SSH" },
   ];
 }

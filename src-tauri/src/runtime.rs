@@ -1372,7 +1372,7 @@ mod tests {
         let sink = Recorder::default();
         let mut writer = TurnWriter::new(&db, &sink, &agent);
         let gated = gate(&mut writer, &db, &agent, |_, _| async { Err(crate::remote::SshError::Offline) }).await;
-        let expected = "Ada runs on gate-test.local, and that Mac is offline. Grimoire will finish setting it up when it connects.";
+        let expected = "Ada runs on gate-test.local, and that computer is offline. Grimoire will finish setting it up when it connects.";
         assert_eq!(gated, Err(TurnOutcome::Failed(expected.into())), "the turn stops before anything spawns");
         let rows: Vec<(String, String)> = db.list_messages("r", None, 10).unwrap().into_iter().map(|m| (m.role, m.text)).collect();
         assert_eq!(rows, [("error".to_string(), expected.to_string())]);
@@ -1383,7 +1383,7 @@ mod tests {
         let (tx, rx) = mpsc::unbounded_channel();
         tx.send(ProviderEvent::Failed("ssh: connect to host gate-test.local port 22: Operation timed out".into())).unwrap();
         let outcome = stream_turn(&mut TurnWriter::new(&db, &sink, &agent), rx).await;
-        let later = "Ada runs on gate-test.local, and that Mac is offline. Try again when it's back.";
+        let later = "Ada runs on gate-test.local, and that computer is offline. Try again when it's back.";
         assert_eq!(outcome, TurnOutcome::Failed(later.into()));
         assert!(crate::remote::is_offline("gate-test.local"));
 
@@ -1396,7 +1396,7 @@ mod tests {
         db.insert_agent(&set_up).unwrap();
         let mut writer = TurnWriter::new(&db, &sink, &set_up);
         writer.probe = down;
-        let first = "Ada runs on first-turn-test.local, and that Mac is offline. Try again when it's back.";
+        let first = "Ada runs on first-turn-test.local, and that computer is offline. Try again when it's back.";
         let no_setup = |_, _| async { panic!("only a pending familiar runs setup") };
         assert_eq!(gate(&mut writer, &db, &set_up, no_setup).await, Err(TurnOutcome::Failed(first.into())));
 

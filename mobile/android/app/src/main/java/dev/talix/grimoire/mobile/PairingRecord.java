@@ -16,8 +16,14 @@ final class PairingRecord {
     final String lanPin;
     final String mode;
     final String token;
+    /** The Mac's display name from its pairing answer, or "Mac" for pairings saved before names. */
+    final String name;
 
     PairingRecord(String tailscaleOrigin, List<String> lanOrigins, String lanPin, String mode, String token) {
+        this(tailscaleOrigin, lanOrigins, lanPin, mode, token, null);
+    }
+
+    PairingRecord(String tailscaleOrigin, List<String> lanOrigins, String lanPin, String mode, String token, String name) {
         String canonicalTs = tailscaleOrigin == null ? null : Rules.macOrigin(tailscaleOrigin);
         if (tailscaleOrigin != null && canonicalTs == null) {
             throw new IllegalArgumentException("Invalid Tailscale origin.");
@@ -64,6 +70,7 @@ final class PairingRecord {
         this.lanPin = canonicalPin;
         this.mode = canonicalMode;
         this.token = token;
+        this.name = Rules.macName(name);
     }
 
     boolean hasLan() {
@@ -75,7 +82,7 @@ final class PairingRecord {
     }
 
     PairingRecord withMode(String nextMode) {
-        return new PairingRecord(tailscaleOrigin, lanOrigins, lanPin, nextMode, token);
+        return new PairingRecord(tailscaleOrigin, lanOrigins, lanPin, nextMode, token, name);
     }
 
     /** Returns a pairing with the verified LAN origin moved/added to the front, or this if unchanged. */
@@ -91,7 +98,7 @@ final class PairingRecord {
                 next.add(existing);
             }
         }
-        return new PairingRecord(tailscaleOrigin, next, lanPin, mode, token);
+        return new PairingRecord(tailscaleOrigin, next, lanPin, mode, token, name);
     }
 
     /** Decodes legacy pairing.v1 plaintext ("<tailscaleOrigin>\n<token>"), or returns null. */
@@ -104,11 +111,12 @@ final class PairingRecord {
         return new PairingRecord(origin, Collections.emptyList(), null, Rules.MODE_AUTO, fields[1]);
     }
 
-    /** Encodes pairing.v2 plaintext for AES-GCM storage. All fields are strictly validated ASCII. */
+    /** Encodes pairing plaintext for AES-GCM storage. The name has no control characters; the rest is ASCII. */
     static String encodeV2(PairingRecord record) {
         StringBuilder out = new StringBuilder();
         out.append("mode=").append(record.mode).append('\n');
         out.append("token=").append(record.token).append('\n');
+        out.append("name=").append(record.name).append('\n');
         if (record.tailscaleOrigin != null) {
             out.append("tailscale=").append(record.tailscaleOrigin).append('\n');
         }
@@ -126,6 +134,7 @@ final class PairingRecord {
         if (plain == null || plain.isEmpty()) return null;
         String mode = null;
         String token = null;
+        String name = null;
         String tailscale = null;
         String pin = null;
         List<String> lans = new ArrayList<>();
@@ -146,6 +155,10 @@ final class PairingRecord {
                     if (token != null) return null;
                     token = value;
                     break;
+                case "name":
+                    if (name != null) return null;
+                    name = value;
+                    break;
                 case "tailscale":
                     if (tailscale != null) return null;
                     tailscale = value;
@@ -163,7 +176,7 @@ final class PairingRecord {
             }
         }
         try {
-            return new PairingRecord(tailscale, lans, pin, mode, token);
+            return new PairingRecord(tailscale, lans, pin, mode, token, name);
         } catch (IllegalArgumentException e) {
             return null;
         }

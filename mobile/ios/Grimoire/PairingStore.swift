@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Security
 
@@ -116,6 +117,12 @@ struct Pairing: Codable, Equatable, Sendable {
         mode ?? .auto
     }
 
+    /// True when both pairings reach the same Mac: the same certificate pin or Tailscale address.
+    func isSameMac(as other: Pairing) -> Bool {
+        if let pin = lan?.pin, pin == other.lan?.pin { return true }
+        return !host.isEmpty && host == other.host
+    }
+
     var isValid: Bool {
         if !host.isEmpty, tailscaleAddress == nil { return false }
         if let lan, !lan.isValid { return false }
@@ -130,9 +137,8 @@ struct Pairing: Codable, Equatable, Sendable {
 
 protocol PairingStorage {
     func load() -> Data?
-    func save(_ data: Data) -> OSStatus
     func update(_ data: Data) -> OSStatus
-    func delete()
+    @discardableResult func delete() -> OSStatus
 }
 
 struct KeychainPairingStorage: PairingStorage {
@@ -153,8 +159,7 @@ struct KeychainPairingStorage: PairingStorage {
         return data
     }
 
-    func save(_ data: Data) -> OSStatus {
-        delete()
+    private func save(_ data: Data) -> OSStatus {
         let item: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: Self.service,
@@ -182,27 +187,39 @@ struct KeychainPairingStorage: PairingStorage {
         return status
     }
 
-    func delete() {
+    @discardableResult func delete() -> OSStatus {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: Self.service,
             kSecAttrAccount as String: Self.account,
         ]
-        SecItemDelete(query as CFDictionary)
+        return SecItemDelete(query as CFDictionary)
     }
 }
 
-/// The paired Mac and its token, kept in the Keychain on this device only. The token never reaches
-/// the web view.
+/// One paired Mac. `id` is an opaque, non-secret handle the page uses to pick a Mac.
+struct SavedMac: Codable, Equatable, Sendable {
+    let id: String
+    var pairing: Pairing
+}
+
+private struct SavedMacs: Codable {
+    var macs: [SavedMac]
+}
+
+/// The paired Macs and their tokens, kept in one Keychain item on this device only. Tokens never
+/// reach the web view.
 @MainActor
 final class PairingStore {
     private static let installedKey = "grimoire.installed"
 
     private let storage: PairingStorage
-    private(set) var current: Pairing?
-    /// Changes on every new pairing save or clear, so a reply to an older pairing can be told apart.
-    /// Metadata updates (mode or remembered LAN IP) keep the same generation.
-    private(set) var generation = 0
+    /// Oldest first. Calls without an id require a single Mac.
+    private(set) var macs: [SavedMac] = []
+    /// Each Mac's generation changes when it's paired again or removed, so a reply to an older
+    /// pairing can be told apart. Metadata updates (mode or remembered LAN IP) keep it.
+    private var generations: [String: Int] = [:]
+    private var lastGeneration = 0
 
     init(storage: PairingStorage = KeychainPairingStorage(), checkFreshInstall: Bool = true) {
         self.storage = storage
@@ -211,32 +228,66 @@ final class PairingStore {
             storage.delete()
             UserDefaults.standard.set(true, forKey: Self.installedKey)
         }
-        if let data = storage.load(),
-           let saved = try? JSONDecoder().decode(Pairing.self, from: data),
-           saved.isValid {
-            current = saved
-        } else {
-            storage.delete()
+        let loaded = storage.load().map(Self.decode) ?? []
+        for mac in loaded {
+            macs.append(mac)
+            generations[mac.id] = nextGeneration()
         }
     }
 
-    func save(_ pairing: Pairing) throws {
+    /// Reads the current list, or a single pairing saved before the phone could pair with several Macs.
+    private static func decode(_ data: Data) -> [SavedMac] {
+        if let saved = try? JSONDecoder().decode(SavedMacs.self, from: data) {
+            var seen: Set<String> = []
+            return saved.macs.filter { $0.pairing.isValid && !$0.id.isEmpty && seen.insert($0.id).inserted }
+        }
+        guard let legacy = try? JSONDecoder().decode(Pairing.self, from: data), legacy.isValid else { return [] }
+        return [SavedMac(id: legacyId(for: legacy), pairing: legacy)]
+    }
+
+    /// Derived, so the upgraded pairing keeps the same id even before the new format is written.
+    private static func legacyId(for pairing: Pairing) -> String {
+        let digest = SHA256.hash(data: Data("grimoire.mac:\(pairing.deviceId)".utf8))
+        return digest.prefix(16).map { String(format: "%02x", $0) }.joined()
+    }
+
+    var defaultId: String? {
+        macs.count == 1 ? macs.first?.id : nil
+    }
+
+    func pairing(_ id: String) -> Pairing? {
+        macs.first { $0.id == id }?.pairing
+    }
+
+    func generation(of id: String) -> Int? {
+        generations[id]
+    }
+
+    /// Check again after the network request in case two pairing attempts overlapped.
+    @discardableResult
+    func save(_ pairing: Pairing) throws -> String {
         guard pairing.isValid else {
             throw BridgeError("The pairing details aren't valid.")
         }
-        let data = try JSONEncoder().encode(pairing)
-        let status = storage.save(data)
-        generation += 1
-        // The old item is already gone, so a failed save leaves the phone unpaired.
-        current = status == errSecSuccess ? pairing : nil
+        var next = macs
+        guard !next.contains(where: { $0.pairing.isSameMac(as: pairing) }) else {
+            throw BridgeError("This Mac is already paired. Unpair it before pairing again.")
+        }
+        let id = UUID().uuidString.lowercased()
+        next.append(SavedMac(id: id, pairing: pairing))
+        // An update leaves the other Macs in the Keychain if it fails.
+        let status = storage.update(try JSONEncoder().encode(SavedMacs(macs: next)))
         guard status == errSecSuccess else {
             throw BridgeError("Couldn't save the pairing in the Keychain (\(status)).")
         }
+        macs = next
+        generations[id] = nextGeneration()
+        return id
     }
 
-    /// Updates the persisted connection mode for the active pairing without invalidating in-flight requests.
-    func updateMode(_ mode: ConnectionMode) throws -> Pairing {
-        guard var updated = current else {
+    /// Updates the persisted connection mode for one Mac without invalidating in-flight requests.
+    func updateMode(_ mode: ConnectionMode, for id: String) throws -> Pairing {
+        guard var updated = pairing(id) else {
             throw BridgeError("This phone isn't paired.")
         }
         switch mode {
@@ -255,36 +306,57 @@ final class PairingStore {
             return updated
         }
         updated.mode = mode
-        let data = try JSONEncoder().encode(updated)
-        let status = storage.update(data)
+        let next = replacing(id, with: updated)
+        let status = storage.update(try JSONEncoder().encode(SavedMacs(macs: next)))
         guard status == errSecSuccess else {
             throw BridgeError("Couldn't update the connection mode in the Keychain (\(status)).")
         }
-        current = updated
+        macs = next
         return updated
     }
 
-    /// Promotes a verified LAN origin to the front of the current pairing's LAN list.
-    /// Returns the updated pairing if changed. Never bumps `generation`.
+    /// Promotes a verified LAN origin to the front of one Mac's LAN list.
+    /// Returns the updated pairing if changed. Never changes the generation.
     @discardableResult
-    func rememberLanOrigin(_ origin: LanAddress, matchingPin pin: String) -> Pairing? {
-        guard var updated = current, let lan = updated.lan, lan.pin == pin else { return current }
+    func rememberLanOrigin(_ origin: LanAddress, matchingPin pin: String, for id: String) -> Pairing? {
+        guard var updated = pairing(id), let lan = updated.lan, lan.pin == pin else { return pairing(id) }
         if lan.origins.first == origin.origin {
             return updated
         }
         updated.lan = lan.promoting(origin)
-        if let data = try? JSONEncoder().encode(updated), storage.update(data) == errSecSuccess {
-            current = updated
-        } else {
-            // Keep the verified IP in memory even if the Keychain is temporarily unavailable.
-            current = updated
+        macs = replacing(id, with: updated)
+        // Keep the verified IP in memory even if the Keychain is temporarily unavailable.
+        if let data = try? JSONEncoder().encode(SavedMacs(macs: macs)) {
+            _ = storage.update(data)
         }
         return updated
     }
 
-    func clear() {
-        storage.delete()
-        current = nil
-        generation += 1
+    /// Forgets one Mac. The others stay paired.
+    func remove(_ id: String) throws {
+        guard macs.contains(where: { $0.id == id }) else { return }
+        let next = macs.filter { $0.id != id }
+        if next.isEmpty {
+            let status = storage.delete()
+            guard status == errSecSuccess || status == errSecItemNotFound else {
+                throw BridgeError("Couldn't remove this Mac from the Keychain.")
+            }
+        } else {
+            let status = storage.update(try JSONEncoder().encode(SavedMacs(macs: next)))
+            guard status == errSecSuccess else {
+                throw BridgeError("Couldn't remove this Mac from the Keychain.")
+            }
+        }
+        macs = next
+        generations[id] = nil
+    }
+
+    private func replacing(_ id: String, with pairing: Pairing) -> [SavedMac] {
+        macs.map { $0.id == id ? SavedMac(id: id, pairing: pairing) : $0 }
+    }
+
+    private func nextGeneration() -> Int {
+        lastGeneration += 1
+        return lastGeneration
     }
 }

@@ -16,7 +16,7 @@ export const BODIES = {
 } as const;
 
 export type Tab = keyof typeof BODIES;
-export type Push = { platform: "ios" | "android"; token: string; tab: Tab };
+export type Push = { platform: "ios" | "android"; token: string; tab: Tab; deviceId?: string };
 
 export const EXIT = { sent: 0, failed: 1, setup: 2, tokenGone: 3 } as const;
 
@@ -69,17 +69,17 @@ export function parsePush(line: string): Push {
   return { platform, token, tab: tab as Tab };
 }
 
-export function apnsPayload(tab: Tab) {
-  return { aps: { alert: { title: TITLE, body: BODIES[tab] }, sound: "default" }, tab };
+export function apnsPayload(tab: Tab, deviceId?: string) {
+  return { aps: { alert: { title: TITLE, body: BODIES[tab] }, sound: "default" }, tab, ...(deviceId && { deviceId }) };
 }
 
-export function fcmMessage(token: string, tab: Tab) {
+export function fcmMessage(token: string, tab: Tab, deviceId?: string) {
   return {
     message: {
       token,
       notification: { title: TITLE, body: BODIES[tab] },
-      data: { tab },
-      android: { priority: "high", ttl: "86400s", collapse_key: tab },
+      data: { tab, ...(deviceId && { deviceId }) },
+      android: { priority: "high", ttl: "86400s", collapse_key: deviceId ? tab + "-" + deviceId : tab },
     },
   };
 }
@@ -245,7 +245,7 @@ async function sendApns(push: Push, config: Config, opts: Required<Omit<Options,
   if (!apns) throw new PushError(`APNs isn't set up. Add an "apns" section to ${opts.configPath}`, EXIT.setup);
   const origin = opts.endpoints?.apns ?? APNS_ORIGINS[apns.environment];
   const now = Math.floor(opts.now() / 1000);
-  const body = JSON.stringify(apnsPayload(push.tab));
+  const body = JSON.stringify(apnsPayload(push.tab, push.deviceId));
   for (let attempt = 0; ; attempt++) {
     const jwt = await apnsProviderToken(apns, opts.cachePath, now, attempt > 0);
     const res = await http2Post(
@@ -257,7 +257,7 @@ async function sendApns(push: Push, config: Config, opts: Required<Omit<Options,
         "apns-push-type": "alert",
         "apns-priority": "10",
         "apns-expiration": String(now + 86400),
-        "apns-collapse-id": `grimoire-${push.tab}`,
+        "apns-collapse-id": `grimoire-${push.tab}${push.deviceId ? "-" + push.deviceId : ""}`,
         "content-type": "application/json",
       },
       body,
@@ -359,7 +359,7 @@ async function sendFcm(push: Push, config: Config, opts: Required<Omit<Options, 
     const accessToken = await fcmAccessToken(sa, opts, attempt > 0);
     const res = await post(url, opts.timeoutMs, {
       headers: { authorization: `Bearer ${accessToken}`, "content-type": "application/json" },
-      body: JSON.stringify(fcmMessage(push.token, push.tab)),
+      body: JSON.stringify(fcmMessage(push.token, push.tab, push.deviceId)),
     });
     if (res.status === 200) return;
     const code = fcmErrorCode(res.body);
@@ -375,8 +375,12 @@ async function sendFcm(push: Push, config: Config, opts: Required<Omit<Options, 
   }
 }
 
-export async function run(line: string, options: Options): Promise<void> {
+export async function run(line: string, options: Options, deviceId?: string): Promise<void> {
   const push = parsePush(line);
+  if (deviceId !== undefined) {
+    if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(deviceId)) throw new PushError("Invalid device ID", EXIT.setup);
+    push.deviceId = deviceId;
+  }
   const config = await loadConfig(options.configPath);
   const opts = {
     cachePath: join(dirname(options.configPath), "push-tokens.json"),
@@ -416,7 +420,7 @@ if (import.meta.main) {
   setTimeout(() => fail(new PushError("timed out", EXIT.failed)), 2 * REQUEST_TIMEOUT_MS + 5_000).unref();
   try {
     const line = await readLine(Bun.stdin.stream());
-    await run(line, { configPath: defaultConfigPath() });
+    await run(line, { configPath: defaultConfigPath() }, process.env.GRIMOIRE_PUSH_DEVICE_ID);
     process.exit(EXIT.sent);
   } catch (err) {
     fail(err);

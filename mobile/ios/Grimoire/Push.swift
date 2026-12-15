@@ -6,9 +6,12 @@ import UserNotifications
 final class Push: NSObject, UNUserNotificationCenterDelegate {
     static let shared = Push()
 
-    /// The tab a tapped notification asked for, kept until the page takes it.
-    var pendingTab: String? {
-        didSet { if pendingTab != nil { onOpen?() } }
+    struct Destination: Equatable {
+        let tab: String
+        let deviceId: String?
+    }
+    var pending: Destination? {
+        didSet { if pending != nil { onOpen?() } }
     }
     var onOpen: (() -> Void)?
 
@@ -72,7 +75,8 @@ final class Push: NSObject, UNUserNotificationCenterDelegate {
             ? response.notification.request.content.userInfo["tab"] as? String
             : nil
         if let tab, ["inbox", "drafts", "chat"].contains(tab) {
-            DispatchQueue.main.async { MainActor.assumeIsolated { Push.shared.pendingTab = tab } }
+            let deviceId = response.notification.request.content.userInfo["deviceId"] as? String
+            DispatchQueue.main.async { Push.shared.pending = Destination(tab: tab, deviceId: deviceId) }
         }
         completionHandler()
     }

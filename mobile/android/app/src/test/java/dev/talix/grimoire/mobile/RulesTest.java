@@ -172,4 +172,28 @@ public class RulesTest {
         assertEquals(4, Rules.literalAddressBytes("https://192.168.1.5:47621").length);
         assertEquals(16, Rules.literalAddressBytes("http://[fd7a:115c:a1e0:0:0:0:0:1]:47621").length);
     }
+
+    @Test
+    public void acceptsOnlyGeneratedProfileIds() {
+        assertTrue(Rules.profileId(PairedMacs.newProfileId()));
+        assertTrue(Rules.profileId("0123456789abcdef0123456789abcdef"));
+        assertFalse(Rules.profileId(null));
+        assertFalse(Rules.profileId(""));
+        assertFalse(Rules.profileId("0123456789ABCDEF0123456789abcdef"));
+        assertFalse(Rules.profileId("0123456789abcdef0123456789abcde"));
+        assertFalse(Rules.profileId("0123456789abcdef0123456789abcdeg"));
+        assertFalse(Rules.profileId("0123456789abcdef,123456789abcdef"));
+    }
+
+    @Test
+    public void cleansMacNames() {
+        assertEquals("Studio Mac", Rules.macName("  Studio Mac "));
+        assertEquals("StudioMac", Rules.macName("Studio\nMac"));
+        assertEquals("ab", Rules.macName("a\u2028b"));
+        assertEquals("Mac", Rules.macName(null));
+        assertEquals("Mac", Rules.macName(42));
+        assertEquals("Mac", Rules.macName(" \t\n"));
+        assertEquals(64, Rules.macName("x".repeat(100)).length());
+        assertEquals(64L, Rules.macName("\uD83D\uDE00".repeat(70)).codePoints().count());
+    }
 }

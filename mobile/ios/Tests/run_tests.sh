@@ -23,6 +23,7 @@ swiftc -parse-as-library -Onone \
   "$IOS_DIR/Grimoire/LanDiscovery.swift" \
   "$IOS_DIR/Grimoire/Transport.swift" \
   "$IOS_DIR/Grimoire/ConnectionRouter.swift" \
+  "$IOS_DIR/Grimoire/PairedMacs.swift" \
   "$SCRIPT_DIR/ConnectivityTests.swift" \
   -o "$TMP_DIR/connectivity-tests"
 
