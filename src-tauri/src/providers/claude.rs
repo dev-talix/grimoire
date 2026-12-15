@@ -95,12 +95,15 @@ fn args(agent: &Agent, lane: Option<&Lane>) -> Vec<String> {
     // A check-in or memory review runs with nobody watching: no shell, and no MCP servers from the
     // person's own Claude settings or the workspace, only Grimoire's.
     let unattended = lane.is_some_and(|l| crate::checkins::unattended(&l.key));
-    if unattended {
+    let review = lane.is_some_and(|l| crate::checkins::is_review(&l.key));
+    if review {
+        args.extend(["--tools".into(), String::new(), "--disable-slash-commands".into(), "--strict-mcp-config".into()]);
+    } else if unattended {
         args.extend(["--disallowedTools".into(), "Bash".into(), "--strict-mcp-config".into()]);
     }
     // In a side conversation, Grimoire's tools know which one the familiar is calling from.
     // The tool socket is on this Mac, so a familiar on another Mac runs without the tools.
-    if let Some(tools) = crate::tools::server_command(lane.map_or(&agent.id, |l| &l.key)).filter(|_| agent.host.is_none()) {
+    if let Some(tools) = crate::tools::server_command(lane.map_or(&agent.id, |l| &l.key)).filter(|_| agent.host.is_none() && !review) {
         // "timeout" (ms) caps each tool call, and also lifts Claude's idle cutoff for silent calls like ask_familiar.
         let server = json!({
             "command": tools.command,
@@ -143,7 +146,7 @@ fn args(agent: &Agent, lane: Option<&Lane>) -> Vec<String> {
         args.extend(["--effort".into(), effort.into()]);
     }
     // The skills it has on, as a plugin folder Grimoire keeps outside the workspace.
-    if let Some(dir) = crate::skills::claude_plugin(agent).filter(|_| agent.host.is_none()) {
+    if let Some(dir) = crate::skills::claude_plugin(agent).filter(|_| agent.host.is_none() && !review) {
         args.extend(["--plugin-dir".into(), dir.to_string_lossy().into_owned()]);
     }
     if let Some(memory) = crate::briefing::session_prompt(agent) {
@@ -661,6 +664,12 @@ mod tests {
         let lane = Lane { key: crate::side::lane_key("ci", &chat), session: LaneSession::Fresh };
         let joined = args(&agent, Some(&lane)).join(" ");
         assert!(joined.contains("--disallowedTools Bash --strict-mcp-config"), "{joined}");
+        crate::checkins::release(&chat);
+        let (_, chat) = crate::checkins::begin(&db, "ci", "review", "Memory review").unwrap();
+        let review = Lane { key: crate::side::lane_key("ci", &chat), session: LaneSession::Fork("main".into()) };
+        let command = args(&agent, Some(&review));
+        assert!(command.windows(2).any(|pair| pair == ["--tools", ""]));
+        assert!(!command.iter().any(|arg| arg == "--mcp-config"));
         crate::checkins::release(&chat);
     }
 

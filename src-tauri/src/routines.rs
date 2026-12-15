@@ -342,7 +342,8 @@ impl Scheduler {
         if fired {
             let _ = self.app.emit("routines_changed", RoutinesChanged);
         }
-        // Check-ins share this timer. Each runs in the background through its own budget and plan limit checks.
+        // Check-ins and automatic chat reviews share this timer. Each runs in the background
+        // through its own busy, budget, and plan limit checks.
         if let Some(runtime) = self.runtime.upgrade() {
             let (run, next) = crate::checkins::due(&self.db, now)?;
             for agent_id in run {
@@ -351,9 +352,32 @@ impl Scheduler {
             if let Some(next) = next {
                 soonest = Some(soonest.map_or(next, |s| s.min(next)));
             }
+            if let Some(next) = dispatch_due_reviews(&self.db, now, |job| {
+                crate::checkins::try_spawn_review(self.db.clone(), runtime.clone(), job)
+            }) {
+                soonest = Some(soonest.map_or(next, |s| s.min(next)));
+            }
         }
         Ok(soonest.map(|s| s - now))
     }
+}
+
+fn dispatch_due_reviews(
+    db: &Db,
+    now: i64,
+    mut spawn: impl FnMut(crate::checkins::ReviewJob) -> bool,
+) -> Option<i64> {
+    let (reviews, mut soonest) = crate::checkins::due_reviews(db, now).unwrap_or_else(|e| {
+        eprintln!("Could not check chat reviews: {e}");
+        (Vec::new(), Some(now + 60_000))
+    });
+    for job in reviews {
+        if !spawn(job) {
+            let retry = now + crate::checkins::BUSY_RECHECK_MS;
+            soonest = Some(soonest.map_or(retry, |s| s.min(retry)));
+        }
+    }
+    soonest
 }
 
 #[cfg(test)]
@@ -556,5 +580,62 @@ mod tests {
         assert!(validate(&Schedule::Daily { time: "25:00".into(), days: vec![] }).is_err());
         assert!(validate(&Schedule::Daily { time: "09:00".into(), days: vec![8] }).is_err());
         assert!(validate(&Schedule::Daily { time: "07:05".into(), days: vec![6, 7] }).is_ok());
+    }
+
+    #[test]
+    fn scheduler_dispatches_due_reviews_and_backs_off_when_busy() {
+        let db = db_with_spell();
+        crate::checkins::save(
+            &db,
+            "a",
+            crate::checkins::Settings { enabled: false, review_chats: true, ..Default::default() },
+            1_000,
+        )
+        .unwrap();
+        let chat = crate::chats::start(&db, "a").unwrap().id;
+        db.set_chat_session(&chat, "thread-a").unwrap();
+        let mut last_id = 0;
+        for i in 0..4 {
+            let u = db.insert_message_in(&chat, "a", "user", &format!("u{i}"), "done", None).unwrap();
+            let a = db.insert_message_in(&chat, "a", "assistant", "ok", "done", None).unwrap();
+            let at = 1_000 + i * 1_000;
+            db.with(|c| {
+                c.execute("UPDATE messages SET created_at = ?2 WHERE id IN (?1, ?3)", rusqlite::params![u.id, at, a.id])?;
+                c.execute("UPDATE chats SET updated_at = ?2 WHERE id = ?1", rusqlite::params![chat, at]).map(|_| ())
+            })
+            .unwrap();
+            last_id = a.id;
+        }
+        let due_at = 4_000 + crate::checkins::REVIEW_IDLE_MS;
+
+        // Before 15m inactivity: nothing spawns, scheduler sleeps until due_at.
+        let mut spawned = Vec::new();
+        assert_eq!(
+            dispatch_due_reviews(&db, due_at - 1_000, |job| {
+                spawned.push(job);
+                true
+            }),
+            Some(due_at)
+        );
+        assert!(spawned.is_empty());
+
+        // When due and busy: retries after BUSY_RECHECK_MS instead of spinning.
+        assert_eq!(
+            dispatch_due_reviews(&db, due_at, |_| false),
+            Some(due_at + crate::checkins::BUSY_RECHECK_MS)
+        );
+
+        // When idle: dispatches the exact prior chat and through_id.
+        assert_eq!(
+            dispatch_due_reviews(&db, due_at, |job| {
+                spawned.push(job);
+                true
+            }),
+            None
+        );
+        assert_eq!(spawned.len(), 1);
+        assert_eq!(spawned[0].prior_chat_id, chat);
+        assert_eq!(spawned[0].through_id, last_id);
+        assert_eq!(spawned[0].trigger, crate::checkins::ReviewTrigger::Inactivity);
     }
 }

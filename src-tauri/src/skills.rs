@@ -767,6 +767,21 @@ pub fn create_in(db: &Db, root: &Path, caller: &str, name: &str, description: &s
 /// `update_skill`: changes the description or body of a skill `caller` made, and no one else's.
 pub fn update_in(db: &Db, root: &Path, caller: &str, name: &str, description: Option<&str>, body: Option<&str>) -> Result<(), String> {
     let _writing = writing();
+    update_locked(db, root, caller, name, description, body)
+}
+
+/// Compare under the same lock as the replacement so a stale preview can't overwrite a newer edit.
+pub fn apply_correction(db: &Db, root: &Path, caller: &str, name: &str, description: &str, body: &str, expected: &str) -> Result<(), String> {
+    let _writing = writing();
+    check_name(name)?;
+    if std::fs::read_to_string(library(root).join(name).join(MAIN_FILE)).as_deref().ok() != Some(expected)
+        || !enabled_names(db, caller)?.iter().any(|s| s == name) {
+        return Err("The skill changed or was turned off. Discard this suggestion.".into());
+    }
+    update_locked(db, root, caller, name, Some(description), Some(body))
+}
+
+fn update_locked(db: &Db, root: &Path, caller: &str, name: &str, description: Option<&str>, body: Option<&str>) -> Result<(), String> {
     let row = row(db, name)?.ok_or_else(|| format!("No skill is called {name}. Use list_skills to see them."))?;
     if row.created_by.as_deref() != Some(caller) {
         return Err(format!("You didn't make {name}, so you can't change it. Save your own version with create_skill under another name."));

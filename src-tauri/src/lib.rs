@@ -41,6 +41,7 @@ mod outputs;
 mod permissions;
 mod providers;
 mod quick;
+mod recall;
 mod remote;
 mod rooms;
 mod routines;
@@ -1030,6 +1031,8 @@ pub fn run() {
             save_coven,
             delete_coven,
             memory::get_memory,
+            memory::learning::undo_learning,
+            memory::learning::decide_skill,
             memory::save_memory,
             notify::notification_settings,
             notify::save_notification_settings,
