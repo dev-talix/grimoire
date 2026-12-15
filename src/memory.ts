@@ -1,10 +1,29 @@
 import { relativeTime, type Agent } from "./api";
 
-/** The backend's limits, used until a memory has loaded. */
+/** Rules have their own budget inside the larger memory. Templates use the rule budget. */
 export const MEMORY_LIMIT = 16 * 1024;
+export const TOTAL_MEMORY_LIMIT = 128 * 1024;
 export const ENTRY_LIMIT = 1000;
 
-export type MemoryScope = "familiar" | "coven";
+export type MemoryScope = "familiar" | "coven" | "personal";
+
+export interface MemoryChange {
+  id: string;
+  agent: string;
+  chat: string | null;
+  at: number;
+  before: MemoryEntry[];
+  after: MemoryEntry[];
+}
+
+export interface SkillProposal {
+  id: string;
+  name: string;
+  description: string;
+  body: string;
+  previous: string | null;
+  chat: string;
+}
 
 /** fact: lasting, about the person or their world. rule: a standing instruction. project: a note about one project. */
 export type MemoryKind = "fact" | "rule" | "project";
@@ -30,6 +49,8 @@ export interface MemoryEntry {
 
 export interface Memory {
   entries: MemoryEntry[];
+  changes: MemoryChange[];
+  proposals: SkillProposal[];
   /** Bytes of UTF-8 a memory may hold across its entries. */
   limit: number;
   /** Characters one entry may hold. */
@@ -65,7 +86,7 @@ export function memoryChanges(rows: EditedEntry[], deleted: string[]): { entries
   return { entries, removed: deleted };
 }
 
-const kb = (bytes: number) => `${(bytes / 1024).toFixed(1).replace(/\.0$/, "")} KB`;
+const kb = (bytes: number) => bytes > 0 && bytes < 1024 ? bytes + " B" : `${(bytes / 1024).toFixed(1).replace(/\.0$/, "")} KB`;
 
 /** Bytes the backend counts for these entries: their trimmed text and project names in UTF-8. */
 export function entriesSize(entries: Pick<MemoryDraft, "kind" | "project" | "text">[]): number {

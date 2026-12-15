@@ -101,10 +101,10 @@ export function CheckInsField(props: { agent: Agent; value: CheckInSettings; sta
         </Show>
         <div class="list-row">
           <div class="list-main">
-            <span class="list-title">Review each chat for things to remember</span>
-            <span class="list-sub">When you start a new chat, it looks back over the last one and saves what's worth keeping to its memory.</span>
+            <span class="list-title">Review chats for memories and skills</span>
+            <span class="list-sub">After 20 turns, 15 minutes idle or a new chat, review at least four new messages from you. Reviews use model credits. Open Memory to undo changes or approve skills.</span>
           </div>
-          <Toggle label="Review each chat for things to remember" checked={props.value.reviewChats} onChange={(reviewChats) => set({ reviewChats })} />
+          <Toggle label="Review chats for memories and skills" checked={props.value.reviewChats} onChange={(reviewChats) => set({ reviewChats })} />
         </div>
       </div>
       <p class="hint">

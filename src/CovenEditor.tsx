@@ -84,7 +84,7 @@ export default function CovenEditor(props: {
         memory={memory}
         agents={props.agents}
         label="Shared memory"
-        hint="Every familiar in the coven reads this at the start of a new chat, and any of them can add to it."
+        hint="Members share rules and recall relevant notes. Any member with memory tools can add to this coven."
       />
       <Show when={error() || memory.error()}>
         <p class="error-box" role="alert">

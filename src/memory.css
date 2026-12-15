@@ -1,4 +1,21 @@
 /* Memory: a familiar's or coven's rules, facts, and project notes, in the Memory sheet and the coven editor. */
+.memory-button {
+  position: relative;
+}
+
+.memory-count {
+  position: absolute;
+  top: -2px;
+  right: -3px;
+  border-radius: 50%;
+  background: var(--text);
+  color: var(--surface);
+  font-size: 10px;
+  line-height: 15px;
+  width: 15px;
+  text-align: center;
+}
+
 .memory-field {
   gap: 10px;
 }
@@ -111,4 +128,60 @@
 
 .memory-usage.danger {
   color: var(--danger);
+}
+
+.memory-review {
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  font-size: 13px;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.memory-review summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.memory-review details,
+.memory-proposed {
+  display: block;
+  margin-top: 12px;
+}
+
+.memory-review pre {
+  max-height: 15rem;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  font: inherit;
+  line-height: 1.5;
+}
+
+.memory-change {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.memory-change:last-child {
+  border-bottom: 0;
+  padding-bottom: 0;
+}
+
+.memory-change .list-sub,
+.checkins .list-sub {
+  white-space: normal;
+}
+
+.memory-change p {
+  margin: 4px 0 0;
+}
+
+.memory-change del {
+  color: var(--muted);
 }
