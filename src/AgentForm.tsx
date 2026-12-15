@@ -32,7 +32,7 @@ function checkSummary(result: HostCheck | string, provider: Provider): string {
   if (typeof result === "string") return result;
   if (!result.reachable) return result.error ?? "Could not connect.";
   const where = (path: string | null) => path ?? "not found";
-  const missing = isTextOnly(provider) || result[provider] ? "" : ` Install ${PROVIDER_NAMES[provider]} on that Mac before you summon this familiar.`;
+  const missing = isTextOnly(provider) || result[provider] ? "" : ` Install ${PROVIDER_NAMES[provider]} on that computer before you summon this familiar.`;
   return `Connected. Codex: ${where(result.codex)}. Claude: ${where(result.claude)}.${missing}`;
 }
 
@@ -217,7 +217,7 @@ export default function AgentForm(props: {
       return;
     }
     if (!editing && remote() && !host().trim()) {
-      setError("Write the other Mac's SSH destination, like me@studio.local.");
+      setError("Write the other computer's SSH destination, like me@studio.local or pi@raspberrypi.local.");
       return;
     }
     const target = peer();
@@ -431,8 +431,9 @@ export default function AgentForm(props: {
               </Show>
               <Show when={remote()}>
                 <p class="hint">
-                  SSH must sign in with a key, without a password prompt, and {PROVIDER_NAMES[provider()]} must be installed and signed in on
-                  that Mac. Familiars there run without Grimoire's tools and can't take attachments yet.
+                  Use a Mac or a Linux computer, like a Raspberry Pi on 64-bit Raspberry Pi OS. SSH must sign in with a key, without a password
+                  prompt, and {PROVIDER_NAMES[provider()]} must be installed and signed in on that computer. This Mac still runs Grimoire and
+                  sends the turns. Familiars there run without Grimoire's tools and can't take attachments yet.
                 </p>
               </Show>
             </div>
@@ -470,7 +471,7 @@ export default function AgentForm(props: {
 
           <Show when={!editing && !linkedMac() && (!local() || acp())}>
             <label class="field wide">
-              <span>{remote() ? "Workspace on that Mac" : "Workspace folder"}</span>
+              <span>{remote() ? "Workspace on that computer" : "Workspace folder"}</span>
               <input
                 value={workspace()}
                 onInput={(e) => setWorkspace(e.currentTarget.value)}
@@ -605,8 +606,8 @@ export default function AgentForm(props: {
         <Show when={savedPending()}>
           {(saved) => (
             <p class="hint" role="status">
-              {saved().name} is saved, but {saved().host} didn't answer, so its setup is pending. Grimoire finishes it when that Mac
-              connects. Until then, chats and rituals with {saved().name} say the Mac is offline.
+              {saved().name} is saved, but {saved().host} didn't answer, so its setup is pending. Grimoire finishes it when that computer
+              connects. Until then, chats and rituals with {saved().name} say it's offline.
             </p>
           )}
         </Show>

@@ -11,7 +11,7 @@ export function HostBadge(props: { agent: Agent; host: string; title?: string })
   const state = () => hostState(props.agent);
   const title = () => {
     if (props.agent.home) return homeTitle(props.agent);
-    if (props.agent.setupPending) return `${props.host} was offline when this familiar was summoned. Grimoire finishes setting it up when that Mac connects.`;
+    if (props.agent.setupPending) return `${props.host} was offline when this familiar was summoned. Grimoire finishes setting it up when that computer connects.`;
     if (props.agent.offline) return `${props.host} didn't answer the last time Grimoire tried.`;
     return props.title;
   };

@@ -1,5 +1,7 @@
-//! Familiars on another Mac. Grimoire runs the provider CLI there through the system `ssh`, with the
-//! person's own keys and agent, and talks to it over the same stdio streams it uses locally.
+//! Familiars on another computer over SSH: a Mac, or Linux like 64-bit Raspberry Pi OS. Grimoire runs
+//! the provider CLI there through the system `ssh`, with the person's own keys and agent, and talks to
+//! it over the same stdio streams it uses locally. Everything it runs there is POSIX shell, so no
+//! Grimoire software goes on the other computer.
 //!
 //! The host and the remote workspace never pass through a shell on this Mac: `ssh` gets them as
 //! separate arguments. The remote command does pass through the remote shell, so every piece of it
@@ -45,11 +47,11 @@ pub fn clean_host(host: Option<&str>) -> Result<Option<String>, String> {
     if ok {
         Ok(Some(host.to_string()))
     } else {
-        Err("Write the other Mac as an SSH destination, like me@studio.local or an alias from ~/.ssh/config.".into())
+        Err("Write the other computer as an SSH destination, like me@studio.local, pi@raspberrypi.local, or an alias from ~/.ssh/config.".into())
     }
 }
 
-/// The workspace on the other Mac: a full path or one under ~/, never the root or the home folder.
+/// The workspace on the other computer: a full path or one under ~/, never the root or the home folder.
 /// No path picks a new folder in ~/Grimoire there, like a local familiar gets.
 pub fn clean_workspace(requested: Option<&str>, name: &str, id: &str) -> Result<String, String> {
     let Some(path) = requested.map(str::trim).filter(|p| !p.is_empty()) else {
@@ -63,7 +65,7 @@ pub fn clean_workspace(requested: Option<&str>, name: &str, id: &str) -> Result<
     if ok {
         Ok(path.to_string())
     } else {
-        Err("The workspace on the other Mac must be a full path or start with ~/, like ~/Projects/site, without '..'.".into())
+        Err("The workspace on the other computer must be a full path or start with ~/, like ~/Projects/site, without '..'.".into())
     }
 }
 
@@ -229,7 +231,7 @@ fn outcome(host: &str, output: &std::process::Output, context: &str) -> Result<(
 /// Creates the familiar's workspace on `host`, which also proves Grimoire can reach it.
 async fn make_workspace(host: &str, workspace: &str, timeout: Duration) -> Result<(), SshError> {
     let output = run(host, format!("mkdir -p -- {}", quote_path(workspace)), timeout).await?;
-    outcome(host, &output, "Could not create the workspace on the other Mac. ")
+    outcome(host, &output, "Could not create the workspace on the other computer. ")
 }
 
 /// A check that a host answers. It's a plain function returning a boxed future so a turn writer can
@@ -302,7 +304,7 @@ fn agents_changed() {
 /// What the person sees when a turn can't run because the familiar's Mac is offline.
 pub fn offline_message(name: &str, host: &str, pending: bool) -> String {
     let next = if pending { "Grimoire will finish setting it up when it connects." } else { "Try again when it's back." };
-    format!("{name} runs on {host}, and that Mac is offline. {next}")
+    format!("{name} runs on {host}, and that computer is offline. {next}")
 }
 
 /// A familiar as the UI lists it, with where its Mac stands.
@@ -425,7 +427,7 @@ pub fn install(app: AppHandle, db: Arc<Db>) {
 #[serde(rename_all = "camelCase")]
 pub struct HostCheck {
     pub reachable: bool,
-    /// Where each CLI is on the other Mac, if it's on PATH there.
+    /// Where each CLI is on the other computer, if it's on PATH there.
     pub codex: Option<String>,
     pub claude: Option<String>,
     pub error: Option<String>,
@@ -453,7 +455,7 @@ pub fn parse_check(stdout: &str) -> (Option<String>, Option<String>) {
 
 #[tauri::command]
 pub async fn check_host(host: String) -> Result<HostCheck, String> {
-    let host = clean_host(Some(&host))?.ok_or("Write the other Mac's SSH destination first.")?;
+    let host = clean_host(Some(&host))?.ok_or("Write the other computer's SSH destination first.")?;
     let unanswered = |error: String| Ok(HostCheck { reachable: false, codex: None, claude: None, error: Some(error) });
     let output = match run(&host, in_login_shell(&check_script()), TIMEOUT).await {
         Ok(output) => output,
@@ -629,7 +631,7 @@ mod tests {
             async { Err(SshError::Offline) }
         };
         let refused = ready(&db, &agent, offline, probe_offline).await.unwrap_err();
-        assert_eq!(refused, "Ada runs on ready-test.local, and that Mac is offline. Grimoire will finish setting it up when it connects.");
+        assert_eq!(refused, "Ada runs on ready-test.local, and that computer is offline. Grimoire will finish setting it up when it connects.");
         assert!(db.pending_setups().unwrap().contains("r"), "still pending");
 
         let made = std::sync::Mutex::new(None);
@@ -648,7 +650,7 @@ mod tests {
         // Once its Mac stops answering, the person gets told to try again later.
         set_offline(host, true);
         assert_eq!(ready(&db, &agent, offline, probe_offline).await.unwrap_err(), offline_message("Ada", host, false));
-        assert!(offline_message("Ada", host, false).ends_with("that Mac is offline. Try again when it's back."));
+        assert!(offline_message("Ada", host, false).ends_with("that computer is offline. Try again when it's back."));
     }
 
     #[test]

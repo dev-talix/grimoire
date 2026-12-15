@@ -68,7 +68,7 @@ test("lists runs-on choices with offline Macs disabled", () => {
     { value: "here", label: "This Mac" },
     { value: "peer:p1", label: "Studio", disabled: false },
     { value: "peer:p2", label: "Air (offline)", disabled: true },
-    { value: "ssh", label: "Another Mac over SSH" },
+    { value: "ssh", label: "Another computer over SSH" },
   ]);
 });
 
