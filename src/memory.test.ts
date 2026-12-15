@@ -27,6 +27,7 @@ test("a save sends only changed entries and the person's deletions", () => {
 });
 
 test("counts UTF-8 bytes of entries against the limit", () => {
+  expect(memoryUsage(27, 16384).label).toBe("27 B of 16 KB");
   expect(memoryUsage(0, 16384)).toEqual({ label: "0 KB of 16 KB", over: false });
   expect(memoryUsage(entriesSize([{ kind: "fact", text: " " + "é".repeat(1024) + " " }]), 16384).label).toBe("2 KB of 16 KB");
   expect(entriesSize([{ kind: "project", project: " app ", text: "ab" }, { kind: "rule", project: "ignored", text: "c" }])).toBe(6);

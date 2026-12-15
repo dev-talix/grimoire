@@ -329,48 +329,11 @@ impl Codex {
     }
 
     async fn open_thread(&self, process: &Arc<CodexProcess>, agent: &Agent, key: &str, lane: Option<&Lane>, skills: Option<&crate::skills::CodexSkills>) -> Result<(String, Option<String>), String> {
-        let model_of = |result: &Value| result["model"].as_str().map(str::to_string);
-        // A change to the familiar's local servers opens the thread again with the new config.
-        let signature = skills.map_or(String::new(), |s| s.signature.clone()) + &crate::local_connectors::signature(agent);
-        let opened = |id: &str| drop(process.loaded.lock().map(|mut l| l.insert(id.to_string(), Some(signature.clone()))));
-        let (saved, fork) = match lane.map(|l| &l.session) {
-            None => (agent.session_id.as_deref(), None),
-            Some(LaneSession::Resume(id)) => (Some(id.as_str()), None),
-            Some(LaneSession::Fork(id)) => (None, Some(id.as_str())),
-            Some(LaneSession::Fresh) => (None, None),
-        };
-        if let Some(saved) = saved {
-            let open_here = process.loaded.lock().map(|l| l.get(saved).cloned()).unwrap_or(None);
-            match open_here {
-                Some(Some(opened_with)) if opened_with == signature => return Ok((saved.to_string(), None)),
-                // Codex keeps a thread's first config across resumes while it's subscribed, so let go
-                // of it first; the resume below subscribes again with the new config.
-                Some(_) => drop(process.request("thread/unsubscribe", json!({ "threadId": saved })).await),
-                None => {}
-            }
-            let mut params = thread_params(agent, key, skills);
-            params["threadId"] = json!(saved);
-            if let Ok(result) = process.request("thread/resume", params).await {
-                opened(saved);
-                return Ok((saved.to_string(), model_of(&result)));
-            }
-        }
-        if let Some(main) = fork {
-            let mut params = thread_params(agent, key, skills);
-            params["threadId"] = json!(main);
-            params["excludeTurns"] = json!(true);
-            // A main thread Codex can't copy, say one it lost, starts the side conversation fresh.
-            if let Ok(result) = process.request("thread/fork", params).await {
-                if let Some(id) = result["thread"]["id"].as_str() {
-                    opened(id);
-                    return Ok((id.to_string(), model_of(&result)));
-                }
-            }
-        }
-        let result = process.request("thread/start", thread_params(agent, key, skills)).await?;
-        let id = result["thread"]["id"].as_str().ok_or("codex returned no thread id")?.to_string();
-        opened(&id);
-        Ok((id, model_of(&result)))
+        open_thread_with(&process.loaded, agent, key, lane, skills, |method, params| {
+            let process = process.clone();
+            async move { process.request(method, params).await }
+        })
+        .await
     }
 
     pub async fn list_models(self: &Arc<Self>, cwd: &str) -> Result<Vec<ModelOption>, String> {
@@ -520,6 +483,85 @@ impl Codex {
             (None, None) => {}
         }
     }
+}
+
+async fn open_thread_with<F, Fut>(
+    loaded: &Mutex<HashMap<String, Option<String>>>,
+    agent: &Agent,
+    key: &str,
+    lane: Option<&Lane>,
+    skills: Option<&crate::skills::CodexSkills>,
+    mut request: F,
+) -> Result<(String, Option<String>), String>
+where
+    F: FnMut(&'static str, Value) -> Fut,
+    Fut: std::future::Future<Output = Result<Value, String>>,
+{
+    let model_of = |result: &Value| result["model"].as_str().map(str::to_string);
+    // A change to the familiar's local servers opens the thread again with the new config.
+    let signature = skills.map_or(String::new(), |s| s.signature.clone()) + &crate::local_connectors::signature(agent);
+    let opened = |id: &str| drop(loaded.lock().map(|mut l| l.insert(id.to_string(), Some(signature.clone()))));
+    let strict_fork = crate::checkins::is_review(key);
+    let (saved, fork) = match lane.map(|l| &l.session) {
+        None => (agent.session_id.as_deref(), None),
+        Some(LaneSession::Resume(id)) => (Some(id.as_str()), None),
+        Some(LaneSession::Fork(id)) => (None, Some(id.as_str())),
+        Some(LaneSession::Fresh) => (None, None),
+    };
+    if strict_fork && fork.is_none() {
+        return Err("codex memory review requires forking the prior chat thread".into());
+    }
+    if let Some(saved) = saved {
+        let open_here = loaded.lock().map(|l| l.get(saved).cloned()).unwrap_or(None);
+        match open_here {
+            Some(Some(opened_with)) if opened_with == signature => return Ok((saved.to_string(), None)),
+            // Codex keeps a thread's first config across resumes while it's subscribed, so let go
+            // of it first; the resume below subscribes again with the new config.
+            Some(_) => drop(request("thread/unsubscribe", json!({ "threadId": saved })).await),
+            None => {}
+        }
+        let mut params = thread_params(agent, key, skills);
+        params["threadId"] = json!(saved);
+        if let Ok(result) = request("thread/resume", params).await {
+            opened(saved);
+            return Ok((saved.to_string(), model_of(&result)));
+        }
+    }
+    if let Some(main) = fork {
+        if strict_fork && main.trim().is_empty() {
+            return Err("codex memory review has no thread id to fork".into());
+        }
+        let mut params = thread_params(agent, key, skills);
+        params["threadId"] = json!(main);
+        params["excludeTurns"] = json!(true);
+        if strict_fork {
+            params["sandbox"] = json!("read-only");
+            params["config"]["mcp_servers"] = json!({});
+            params["config"]["web_search"] = json!("disabled");
+        }
+        // Ordinary side conversations fall back to a fresh thread when Codex can't copy the main one.
+        // Memory reviews must fail instead so a chat is never marked reviewed without its history.
+        match request("thread/fork", params).await {
+            Ok(result) => {
+                if let Some(id) = result["thread"]["id"].as_str().filter(|id| !id.trim().is_empty()) {
+                    if strict_fork && id == main {
+                        return Err("codex memory review refused to run on the unforked main thread".into());
+                    }
+                    opened(id);
+                    return Ok((id.to_string(), model_of(&result)));
+                }
+                if strict_fork {
+                    return Err("codex returned no forked thread id for memory review".into());
+                }
+            }
+            Err(e) if strict_fork => return Err(format!("codex could not fork the chat for memory review: {e}")),
+            Err(_) => {}
+        }
+    }
+    let result = request("thread/start", thread_params(agent, key, skills)).await?;
+    let id = result["thread"]["id"].as_str().ok_or("codex returned no thread id")?.to_string();
+    opened(&id);
+    Ok((id, model_of(&result)))
 }
 
 /// The approval id for request `id` from app server `serial`, so a later `serverRequest/resolved`
@@ -811,5 +853,161 @@ mod tests {
         std::fs::write(dir.join("memory-codex.md"), "Deploys go out on Fridays.").unwrap();
         let instructions = thread_params(&agent, &agent.id, None)["developerInstructions"].as_str().unwrap().to_string();
         assert!(instructions.contains("Deploys go out on Fridays."));
+    }
+
+    #[tokio::test]
+    async fn ordinary_side_fork_falls_back_to_fresh_thread() {
+        let agent = Agent {
+            id: "side-codex".into(),
+            name: "Ada".into(),
+            provider: crate::db::Provider::Codex,
+            model: None,
+            workspace: "/tmp/ada".into(),
+            access: Access::Workspace,
+            session_id: Some("main-thread".into()),
+            avatar: crate::db::Avatar::for_seed("side-codex"),
+            effort: None,
+            active_model: None,
+            coven_id: None,
+            host: None,
+            created_at: 0,
+        };
+        let lane = Lane { key: crate::side::lane_key("side-codex", "ordinary-chat"), session: LaneSession::Fork("main-thread".into()) };
+        let loaded = Mutex::new(HashMap::new());
+        let mut calls = Vec::new();
+        let result = open_thread_with(&loaded, &agent, &lane.key, Some(&lane), None, |method, params| {
+            calls.push((method, params));
+            async move {
+                match method {
+                    "thread/fork" => Err("thread not found".into()),
+                    "thread/start" => Ok(json!({ "thread": { "id": "fresh-side" }, "model": "gpt-6.2-sol" })),
+                    other => panic!("unexpected rpc {other}"),
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(result, ("fresh-side".into(), Some("gpt-6.2-sol".into())));
+        assert_eq!(calls.iter().map(|(m, _)| *m).collect::<Vec<_>>(), ["thread/fork", "thread/start"]);
+        assert_eq!(calls[0].1["threadId"], "main-thread");
+        assert_eq!(calls[0].1["excludeTurns"], true);
+        assert!(loaded.lock().unwrap().contains_key("fresh-side"));
+
+        // Missing thread id in fork reply also falls back for ordinary side conversations.
+        let mut fallback_calls = Vec::new();
+        let fallback = open_thread_with(&loaded, &agent, &lane.key, Some(&lane), None, |method, _| {
+            fallback_calls.push(method);
+            async move {
+                match method {
+                    "thread/fork" => Ok(json!({ "thread": {} })),
+                    "thread/start" => Ok(json!({ "thread": { "id": "fresh-side-2" } })),
+                    other => panic!("unexpected rpc {other}"),
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(fallback, ("fresh-side-2".into(), None));
+        assert_eq!(fallback_calls, ["thread/fork", "thread/start"]);
+    }
+
+    #[tokio::test]
+    async fn codex_memory_review_fails_strictly_when_fork_fails() {
+        let db = crate::db::Db::open_in_memory().unwrap();
+        let agent = Agent {
+            id: "rev-codex".into(),
+            name: "Ada".into(),
+            provider: crate::db::Provider::Codex,
+            model: None,
+            workspace: "/tmp/ada".into(),
+            access: Access::Workspace,
+            session_id: Some("main-thread".into()),
+            avatar: crate::db::Avatar::for_seed("rev-codex"),
+            effort: None,
+            active_model: None,
+            coven_id: None,
+            host: None,
+            created_at: 0,
+        };
+        db.insert_agent(&agent).unwrap();
+        let prior_chat = crate::chats::start(&db, "rev-codex").unwrap().id;
+        db.set_chat_session(&prior_chat, "main-thread").unwrap();
+        for text in ["1", "2", "3", "4"] {
+            db.insert_message_in(&prior_chat, "rev-codex", "user", text, "done", None).unwrap();
+        }
+        let through = crate::checkins::review_due(&db, &prior_chat).unwrap().unwrap();
+        let (_, review_chat) = crate::checkins::begin(&db, "rev-codex", "review", "Memory review").unwrap();
+        let key = crate::side::lane_key("rev-codex", &review_chat);
+        let lane = Lane { key: key.clone(), session: LaneSession::Fork("main-thread".into()) };
+        let loaded = Mutex::new(HashMap::new());
+
+        // 1. RPC error on thread/fork must fail, never call thread/start, and never mark the chat reviewed.
+        let mut calls = Vec::new();
+        let err = open_thread_with(&loaded, &agent, &key, Some(&lane), None, |method, _| {
+            calls.push(method);
+            async move {
+                match method {
+                    "thread/fork" => Err("thread lost".into()),
+                    other => panic!("memory review must not call {other}"),
+                }
+            }
+        })
+        .await
+        .unwrap_err();
+        assert!(err.contains("could not fork"), "{err}");
+        assert_eq!(calls, ["thread/fork"]);
+        crate::checkins::reviewed_at(&db, &prior_chat, through, &crate::helpers::Ending::Failed(err), 10_000);
+        assert_eq!(
+            crate::checkins::review_due(&db, &prior_chat).unwrap(),
+            Some(through),
+            "fork failure must never mark the prior chat reviewed"
+        );
+
+        // 2. Missing thread id on thread/fork must fail and never call thread/start.
+        let err = open_thread_with(&loaded, &agent, &key, Some(&lane), None, |method, _| async move {
+            match method {
+                "thread/fork" => Ok(json!({ "thread": {} })),
+                other => panic!("memory review must not call {other}"),
+            }
+        })
+        .await
+        .unwrap_err();
+        assert!(err.contains("no forked thread id"), "{err}");
+
+        // 3. Returning the unforked main thread id must be rejected.
+        let err = open_thread_with(&loaded, &agent, &key, Some(&lane), None, |method, _| async move {
+            match method {
+                "thread/fork" => Ok(json!({ "thread": { "id": "main-thread" } })),
+                other => panic!("memory review must not call {other}"),
+            }
+        })
+        .await
+        .unwrap_err();
+        assert!(err.contains("unforked main thread"), "{err}");
+
+        // 4. Fresh session on a memory review lane is refused without calling thread/start.
+        let fresh_lane = Lane { key: key.clone(), session: LaneSession::Fresh };
+        let err = open_thread_with(&loaded, &agent, &key, Some(&fresh_lane), None, |method, _| async move {
+            panic!("memory review must not call {method}");
+        })
+        .await
+        .unwrap_err();
+        assert!(err.contains("requires forking"), "{err}");
+
+        // 5. Valid fork succeeds and records the forked thread id without calling thread/start.
+        let ok = open_thread_with(&loaded, &agent, &key, Some(&lane), None, |method, params| async move {
+            assert_eq!(method, "thread/fork");
+            assert_eq!(params["threadId"], "main-thread");
+            assert_eq!(params["excludeTurns"], true);
+            assert_eq!(params["sandbox"], "read-only");
+            assert_eq!(params["config"]["mcp_servers"], json!({}));
+            Ok(json!({ "thread": { "id": "forked-review" }, "model": "gpt-6.2-sol" }))
+        })
+        .await
+        .unwrap();
+        assert_eq!(ok, ("forked-review".into(), Some("gpt-6.2-sol".into())));
+        assert!(loaded.lock().unwrap().contains_key("forked-review"));
+
+        crate::checkins::release(&review_chat);
     }
 }

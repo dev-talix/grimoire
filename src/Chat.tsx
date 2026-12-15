@@ -256,6 +256,15 @@ export default function Chat(props: {
   const remote = () => isRemote(props.agent);
   const local = () => isTextOnly(props.agent.provider);
   const acp = () => props.agent.provider === "acp";
+  const [suggestions, setSuggestions] = createSignal(0);
+  let suggestionRequest = 0;
+  const refreshSuggestions = async () => {
+    const request = ++suggestionRequest;
+    const id = props.agent.id;
+    if (remote() || props.compact || !props.onMemory) return;
+    const memory = await api.getMemory("familiar", id).catch(() => null);
+    if (memory && request === suggestionRequest && id === props.agent.id) setSuggestions(memory.proposals.length);
+  };
   const filesAllowed = () => !remote() && !local();
   const offline = () => homeOffline(props.agent);
   // The familiar the confirm sheet is for, held so switching familiars can't retarget the delete.
@@ -385,6 +394,7 @@ export default function Chat(props: {
   };
 
   onMountAsync(async (keep) => {
+    keep(await onEvent("memory_changed", () => void refreshSuggestions()));
     keep(
       await onEvent<{ agentId: string }>("chats_changed", ({ agentId }) => {
         if (agentId === props.agent.id) void refreshChats();
@@ -401,6 +411,8 @@ export default function Chat(props: {
       closeDelete();
       shown = null;
       void refreshChats();
+      setSuggestions(0);
+      void refreshSuggestions();
       input?.focus();
     },
   );
@@ -702,8 +714,9 @@ export default function Chat(props: {
           </Show>
           <Show when={!props.compact && !remote() && props.onMemory}>
             {(open) => (
-              <button class="icon-button" aria-label="Memory" title="Memory" onClick={open()}>
+              <button class="icon-button memory-button" aria-label="Memory" title={suggestions() ? "Memory and suggested skills" : "Memory"} onClick={open()}>
                 <MemoryIcon />
+                <Show when={suggestions()}><span class="memory-count" role="status" aria-label="Suggested skills">{suggestions()}</span></Show>
               </button>
             )}
           </Show>

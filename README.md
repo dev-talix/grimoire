@@ -469,34 +469,45 @@ in its settings. The sidebar groups familiars by coven, with the rest under "Unb
 
 ## Memory
 
-Each familiar keeps a memory, and each coven has one its familiars share. A memory is a list of
-entries, each a rule (a standing instruction), a fact (lasting, about you or your world), or a
-project note (tied to a named project). Each entry holds up to 1,000 characters and records the day
-Grimoire saved it and who saved it. A familiar reads its own memory and its coven's at the start of
-every new chat (Claude through `--append-system-prompt`, Codex through the thread's developer
-instructions): rules first, as instructions to follow, then facts, then project notes grouped by
-project, each with its date. An edit made mid-chat reaches the familiar in its next new chat.
+Open **Memory** in a chat header. Choose who should know something before you save it.
 
-A familiar saves an entry with `remember` (`kind` fact, rule, or project, plus `project` for a
-project note), lists entries and their ids with `read_memory`, and deletes one with
-`forget_memory`. `remember` and `read_memory` take `scope: "coven"` for the shared memory, and
-`forget_memory` finds the id in either. Familiars are told to save a correction, or how you want
-something done from now on, as a rule in your words. `rewrite_memory` is gone; a chat that calls it
-gets told to use the other three.
+- **Private** belongs to one familiar. A review can add or correct notes here.
+- **Coven** is for group knowledge. Current members can use the same rules, facts and project
+  decisions. You can also edit these from Home. A review never publishes a private note to a coven.
+- **All familiars** holds preferences only you can edit, like your time zone. Every familiar managed
+  on this Mac receives these rules, including ones that use remote providers. Keep secrets out.
 
-A familiar looks back through its own past chats with `search_chats`. It searches the same index as
-the palette, but only the familiar's own chats with you and the rooms it was in, never another
-familiar's chats or hidden chats, and returns up to 20 matches with the chat or room title, the date,
-who wrote it, a snippet, and the message id.
+A familiar starts a chat with the rules for each scope. To make a message a rule, hover over
+your message and click the book. Each entry has a date and author and holds up to 1,000
+characters. Each familiar and each coven has 128 KB, including up to 16 KB of rules. Shared
+preferences have a separate 16 KB. The ledger still holds the current goal, progress and next step.
 
-Hover a message you sent and click the book button to make it a rule for that familiar. The book
-button in the chat header opens a familiar's memory, and the coven editor on Home has the coven's.
-Both list Rules, Facts, and Projects, where you can add, edit, delete, and change the kind of any
-entry, with the 16 KB limit and who last changed it. The files live in `memory/` in the data folder:
-`<familiar id>.json` and `coven-<coven id>.json`. A markdown memory from before entries
-(`<id>.md`) reads as facts, one per line or list item, and becomes a `.json` file the first time it
-changes, with the old file kept as `.md.bak`. Backups carry memory, and importing an older backup
-turns its markdown memory into facts. Deleting a familiar or coven deletes its memory.
+Small memories up to 2 KB load in full. For larger memories, Grimoire selects up to five related
+facts or project notes per scope for each direct message you send. It checks keywords across
+all notes. On Macs with an offline sentence model for your language, it also checks meaning,
+starting with recent notes. Grimoire never downloads a model or sends text away for ranking.
+The model you chose receives the selected notes along with your message. Claude and Codex get
+the full set of rules when starting a chat. Text-only providers get a fresh copy on every turn.
+
+Local Claude and Codex familiars can use these tools:
+
+- `read_memory` lists entries with ids. Give it a `query` to find related facts and project notes.
+- `remember` saves a `fact`, a `rule` or a `project` note with a project name. Both tools default to
+  the familiar's own memory. Use `scope: "coven"` for group knowledge. `forget_memory` finds an id
+  in either scope. These tools cannot change preferences for all familiars.
+- `search_chats` searches the familiar's past chats by keyword and checks rooms it belonged to.
+  It can also look for related messages in its last 100 completed chat messages when no words
+  match, or with `related: true`. It returns up to 20 excerpts. Other familiars' chats and hidden
+  sessions stay out of the results.
+
+**Recent changes** shows the last 12 changes a familiar made, with the source chat for reviews.
+You can undo individual changes. If you edit the same note yourself, your edit takes precedence.
+
+Grimoire stores entries in `memory/` under its data folder, in `<familiar id>.json`,
+`coven-<coven id>.json` and `user.preferences.json`. Earlier Markdown files become facts on
+first edit and the originals stay as `.md.bak`. Backups include familiar and coven entries.
+Preferences for all familiars, undo history and pending skill suggestions stay on this Mac.
+Deleting a familiar or coven removes its memory.
 
 ## Skills
 
@@ -627,12 +638,25 @@ always do, with notifications as Settings, Notifications says.
   check-in is still running. Each runs for at most 10 minutes. Familiars on another Mac can't check in
   yet, since Grimoire's tools don't reach them.
 
-"Review each chat for things to remember", in the same group and also off by default, looks back when
-you start a new chat. If you sent at least 4 messages in the chat you're leaving since its last
-review, the familiar gets one hidden turn on a copy of that chat's session, with workspace-only
-access and only `read_memory` and `remember`, asking it to save anything worth keeping and reply
-DONE. Nothing shows in the chat and nothing is notified; what it saves shows in its memory, credited
-to it. A review that fails runs again the next time you start a new chat.
+### Automatic reviews and skill suggestions
+
+Turn on **Review chats automatically** in Memory or in the familiar's check-in settings.
+It's off by default. Reviews use your selected model and count toward usage. They work for
+local Claude and Codex familiars. After four new messages from you, starting a new chat or
+leaving the chat idle for 15 minutes can trigger a review. A longer conversation also gets
+reviewed after 20 turns. Reviews respect budgets and the plan limit guard.
+
+The familiar looks back at a copy of the chat. Grimoire validates its proposed changes before
+saving any. It can merge duplicate notes and update its own entries. It can't edit your
+entries or overwrite a note that changed during review. If Grimoire can't copy the chat or
+validate the reply, the messages stay eligible for another review.
+
+When the familiar reports the same successful workflow on two different requests, it can
+suggest a skill. A number on the memory button shows pending suggestions. Open one to read
+the instructions. **Save skill** enables it for that familiar. **Dismiss** leaves the library
+alone. A correction to an enabled skill the familiar wrote can prompt an update. Compare
+the current and proposed instructions before approving. An update affects everyone who uses
+the skill. A suggestion can't replace instructions that changed after the review.
 
 ## Familiars asking familiars
 

@@ -6,7 +6,7 @@ use serde::Serialize;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
 
@@ -204,6 +204,10 @@ impl Runtime {
             .unwrap_or_default()
     }
 
+    pub fn memory_changed(&self) {
+        let _ = self.app.emit("memory_changed", ());
+    }
+
     fn jobs_changed(&self) {
         let _ = self.app.emit(crate::jobs::CHANGED, ());
     }
@@ -212,6 +216,12 @@ impl Runtime {
         let _ = self.app.emit("agent_status", StatusPayload { agent_id, busy });
         crate::link::record("status", || serde_json::json!(StatusPayload { agent_id, busy }));
         crate::tray::agent_status(&self.app, agent_id, busy);
+    }
+
+    pub(crate) fn wake_scheduler(&self) {
+        if let Some(state) = self.app.try_state::<crate::AppState>() {
+            state.scheduler.changed();
+        }
     }
 
     pub fn send(self: &Arc<Self>, agent_id: &str, text: String, source: Option<&str>) -> Result<Message, String> {
@@ -431,7 +441,10 @@ impl Runtime {
                 self.jobs_changed();
                 self.spawn_turn(agent_id.to_string(), job);
             }
-            None => self.set_busy(agent_id, false),
+            None => {
+                self.set_busy(agent_id, false);
+                self.wake_scheduler();
+            }
         }
     }
 
@@ -625,7 +638,13 @@ impl Runtime {
                 self.codex.reload_thread(agent_id).await;
             }
         }
-        let (notes, held) = turn_notes(&self.db, &agent);
+        let (mut notes, held) = turn_notes(&self.db, &agent);
+        if source.is_none() && !text.trim().is_empty() {
+            let (target, query) = (agent.clone(), text.chars().take(800).collect::<String>());
+            if let Ok(Some(context)) = tokio::task::spawn_blocking(move || crate::memory::turn_context(&target, &query)).await {
+                notes.push(context);
+            }
+        }
         if !notes.is_empty() {
             input.text = format!("{}\n\n{}", notes.join("\n\n"), input.text);
         }

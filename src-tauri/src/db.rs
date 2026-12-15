@@ -647,6 +647,7 @@ impl Db {
             [],
         )?;
         crate::jobs::ensure(&conn)?;
+        crate::checkins::ensure(&conn)?;
         Ok(Db {
             conn: Mutex::new(conn),
         })
