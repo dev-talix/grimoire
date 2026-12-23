@@ -1,5 +1,5 @@
 import { createEffect, createSignal, For, onSettled, Show } from "solid-js";
-import { createFetch, isCloud, isTextOnly, PROVIDER_NAMES, type Agent, type ModelOption } from "./api";
+import { createFetch, isCli, isCloud, isTextOnly, PROVIDER_NAMES, type Agent, type ModelOption } from "./api";
 import { CheckIcon } from "./icons";
 import { rovingRadioKey } from "./ui";
 import { effortName, modelCatalog, modelListHint, modelName } from "./models";
@@ -11,7 +11,8 @@ export default function ModelPicker(props: {
   onClose: () => void;
 }) {
   const local = () => isTextOnly(props.agent.provider);
-  const cloud = () => isCloud(props.agent.provider);
+  // These list too many models to scroll through.
+  const searchable = () => isCloud(props.agent.provider) || props.agent.provider === "opencode-agent";
   const [query, setQuery] = createSignal("");
   const catalog = createFetch(() => props.agent.provider, modelCatalog);
   let panel!: HTMLDivElement;
@@ -25,7 +26,7 @@ export default function ModelPicker(props: {
   const hasSelectedModel = () => modelIds().includes(selected());
   const current = (): ModelOption | undefined =>
     models().find((m) => m.id === selected()) ?? (selected() ? undefined : models().find((m) => m.isDefault));
-  const efforts = () => current()?.efforts ?? ["low", "medium", "high", "xhigh", "max"];
+  const efforts = () => current()?.efforts ?? (isCli(props.agent.provider) ? ["low", "medium", "high", "xhigh", "max"] : []);
   const defaultNote = () => {
     const active = props.agent.activeModel;
     if (active && !selected()) return `Now ${modelName(active, models())}`;
@@ -113,7 +114,7 @@ export default function ModelPicker(props: {
       const inList = !!listEl?.contains(active);
       const inEffort = !!effortEl?.contains(active);
       const leaving =
-        (e.shiftKey && !inEffort && !(inList && cloud())) ||
+        (e.shiftKey && !inEffort && !(inList && searchable())) ||
         (!e.shiftKey && (inEffort || (inList && (local() || !effortEl)))) ||
         (!inSearch && !inList && !inEffort);
       if (leaving) {
@@ -143,7 +144,7 @@ export default function ModelPicker(props: {
       document.addEventListener("focusin", onFocusIn, true);
     });
     document.addEventListener("keydown", onKey, true);
-    const search = cloud() ? panel.querySelector<HTMLInputElement>("input") : null;
+    const search = searchable() ? panel.querySelector<HTMLInputElement>("input") : null;
     if (search) search.focus();
     else focusSelectedModel();
     return () => {
@@ -197,7 +198,7 @@ export default function ModelPicker(props: {
   return (
     <div class="picker" ref={panel} role="menu" aria-label={`${PROVIDER_NAMES[props.agent.provider]} model`}>
       <div class="picker-section">{PROVIDER_NAMES[props.agent.provider]} model</div>
-      <Show when={cloud()}>
+      <Show when={searchable()}>
         <input type="search" class="connector-search" aria-label="Search models" placeholder="Search models" value={query()} onInput={(e) => setQuery(e.currentTarget.value)} />
       </Show>
       <div class="picker-list" ref={listEl}>
@@ -208,7 +209,7 @@ export default function ModelPicker(props: {
         <Show when={models().length && !shown().length}><div class="picker-status">No matching models.</div></Show>
         <For each={shown()}>{(model, idx) => <Row id={model.id} index={local() ? idx() : idx() + 1} name={model.name} note={model.description} />}</For>
       </div>
-      <Show when={!local()}>
+      <Show when={!local() && efforts().length}>
         <div class="picker-section">Effort</div>
         <div
           ref={effortEl}
@@ -252,6 +253,9 @@ export default function ModelPicker(props: {
             )}
           </For>
         </div>
+        <Show when={efforts().includes("persistent")}>
+          <div class="picker-status">Persistent keeps working on one long task and uses many more tokens.</div>
+        </Show>
       </Show>
     </div>
   );

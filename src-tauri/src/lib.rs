@@ -155,7 +155,8 @@ fn next_coven(db: &Db, current: Option<String>, change: Option<serde_json::Value
 
 fn clean_effort(effort: Option<String>) -> Result<Option<String>, String> {
     match effort.map(|e| e.trim().to_lowercase()).filter(|e| !e.is_empty()) {
-        Some(e) if providers::EFFORTS.contains(&e.as_str()) => Ok(Some(e)),
+        // Each model names its own levels, so a new one like "persistent" must get through.
+        Some(e) if e.len() <= 20 && e.chars().all(|c| c.is_ascii_lowercase()) => Ok(Some(e)),
         Some(e) => Err(format!("Unknown effort level: {e}")),
         None => Ok(None),
     }
@@ -258,8 +259,8 @@ async fn create_agent(app: AppHandle, state: State<'_, AppState>, input: NewAgen
         if input.host.as_deref().is_some_and(|h| !h.trim().is_empty()) {
             return Err("A familiar on a linked Mac runs on that Mac, so it can't have an SSH host too.".into());
         }
-        if input.provider.text_only() {
-            return Err("Choose This Mac for text-only chat.".into());
+        if !input.provider.codex_or_claude() {
+            return Err("Only Codex and Claude familiars run on a linked Mac. Choose This Mac.".into());
         }
         input.avatar.validate()?;
         let familiar = link::NewFamiliar {
@@ -510,8 +511,9 @@ async fn save_settings(app: AppHandle, state: State<'_, AppState>, quick: State<
 
 #[tauri::command]
 async fn provider_status() -> Vec<status::ProviderStatus> {
-    let (codex, claude, copilot) = tokio::join!(status::check("codex"), status::check("claude"), status::check_copilot());
-    vec![codex, claude, copilot]
+    let [a, b, c, d] = db::AgentCli::ALL.map(status::check_agent);
+    let (codex, claude, copilot, a, b, c, d) = tokio::join!(status::check("codex"), status::check("claude"), status::check_copilot(), a, b, c, d);
+    vec![codex, claude, copilot, a, b, c, d]
 }
 
 #[tauri::command]
@@ -1203,7 +1205,8 @@ mod tests {
     fn accepts_known_effort_levels_only() {
         assert_eq!(clean_effort(Some(" High ".into())).unwrap().as_deref(), Some("high"));
         assert_eq!(clean_effort(Some(String::new())).unwrap(), None);
-        assert!(clean_effort(Some("turbo".into())).is_err());
+        assert_eq!(clean_effort(Some("persistent".into())).unwrap().as_deref(), Some("persistent"));
+        assert!(clean_effort(Some("--high".into())).is_err());
     }
 
     #[test]

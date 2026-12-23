@@ -1,8 +1,8 @@
 import { createSignal, For, lazy, Loading, onSettled, Show } from "solid-js";
-import { api, createFetch, errorText, PROVIDER_NAMES, relativeTime, type CliProvider, type CloudProvider, type PlanLimits, type ProviderStatus, type Settings } from "./api";
+import { api, createFetch, errorText, isCli, PROVIDER_NAMES, relativeTime, type AgentProvider, type CliProvider, type CloudProvider, type PlanLimits, type ProviderStatus, type Settings } from "./api";
 import ProviderLogo from "./ProviderLogo";
 import { RefreshIcon } from "./icons";
-import { CLOUD_PROVIDERS, DEFAULT_PROVIDER_KEY, preferredProvider, PROVIDERS } from "./models";
+import { AGENT_PROVIDERS, CLOUD_PROVIDERS, DEFAULT_PROVIDER_KEY, forgetModels, preferredProvider, PROVIDERS } from "./models";
 import { Page, Segmented } from "./ui";
 import { claudeWindows, codexWindows } from "./usage";
 import { Meter, planName } from "./UsagePage";
@@ -52,6 +52,28 @@ function LocalModels(props: { provider: "ollama" | "lmstudio"; refresh: number }
           </p>
         </Show>
       </div>
+    </div>
+  );
+}
+
+function AgentAccount(props: { provider: AgentProvider; account: ProviderStatus | undefined; onSignIn: () => void }) {
+  return (
+    <div class="list-row settings-row">
+      <span class="status-dot" data-state={accountState(props.account)} aria-hidden="true" />
+      <ProviderLogo provider={props.provider} />
+      <div class="list-main">
+        <div class="model-heading">
+          <span class="list-title">{PROVIDER_NAMES[props.provider]}</span>
+          <Show when={props.account?.version}>{(v) => <span class="settings-value">{v()}</span>}</Show>
+        </div>
+        <p class="settings-detail" role="status">{accountSummary(props.account)}</p>
+        <Show when={props.account?.detail}>
+          {(detail) => <p class="settings-detail"><WithCode text={detail()} /></p>}
+        </Show>
+      </div>
+      <Show when={props.account?.installed && !props.account?.signedIn}>
+        <button type="button" class="ghost small" onClick={() => props.onSignIn()}>Sign in</button>
+      </Show>
     </div>
   );
 }
@@ -141,18 +163,19 @@ export default function ModelsPage() {
   const [checking, setChecking] = createSignal(false);
   const [saving, setSaving] = createSignal(false);
   const [error, setError] = createSignal("");
-  const status = (provider: CliProvider | "copilot") => statuses()?.find((s) => s.provider === provider);
+  const status = (provider: CliProvider | AgentProvider | "copilot") => statuses()?.find((s) => s.provider === provider);
 
   const check = async () => {
     if (checking()) return;
     setChecking(true);
     setError("");
+    forgetModels();
     try {
       const [accounts, settings] = await Promise.all([api.providerStatus(), api.getSettings()]);
       setStatuses(accounts);
       setBilling(settings.claudeBilling);
       setLimits(undefined);
-      if (accounts.some((s) => s.provider !== "copilot" && s.signedIn && s.method !== "API key")) setLimits(await api.planLimits());
+      if (accounts.some((s) => isCli(s.provider) && s.signedIn && s.method !== "API key")) setLimits(await api.planLimits());
     } catch (e) {
       setError(errorText(e));
     } finally {
@@ -246,6 +269,9 @@ export default function ModelsPage() {
                 </div>
               );
             }}
+          </For>
+          <For each={AGENT_PROVIDERS}>
+            {(id) => <AgentAccount provider={id} account={status(id)} onSignIn={() => api.openSignIn(id).catch((e) => setError(errorText(e)))} />}
           </For>
           <CopilotAccount account={status("copilot")} refresh={refresh()} onSignIn={() => api.openSignIn("copilot").catch((e) => setError(errorText(e)))} />
         </div>

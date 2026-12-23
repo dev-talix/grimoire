@@ -1,7 +1,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { createMemo, createSignal, createStore, For, onCleanup, Show } from "solid-js";
 import BotAvatar, { type Mood } from "./BotAvatar";
-import { api, createFetch, isCloud, isLocal, describeSchedule, onEvent, onMountAsync, PROVIDER_NAMES, relativeTime, type Agent, type Message, type Coven, type Routine, type Workflow } from "./api";
+import { api, createFetch, isCli, isCloud, isLocal, isTextOnly, describeSchedule, onEvent, onMountAsync, PROVIDER_NAMES, relativeTime, type Agent, type Message, type Coven, type Routine, type Workflow } from "./api";
 import DailyBrief from "./DailyBrief";
 import { accountState, accountSummary } from "./ModelsPage";
 import { PROVIDERS } from "./models";
@@ -314,7 +314,9 @@ function ProviderOverview(props: { open: () => void }) {
   const accounts = createFetch(refresh, () => api.providerStatus());
   const counts = createFetch(refresh, api.opencodeModelCounts);
   const acp = createFetch(refresh, () => api.listModels("acp"));
-  const shown = () => PROVIDERS.filter((id) => id === "acp" ? acp()?.length : !isCloud(id) || counts()?.[id]);
+  const shown = () => PROVIDERS.filter((id) => id === "acp" ? acp()?.length
+    : isCloud(id) ? counts()?.[id]
+    : isCli(id) || isTextOnly(id) || accounts()?.find((s) => s.provider === id)?.installed);
   return (
     <>
       <div class="home-provider-head">

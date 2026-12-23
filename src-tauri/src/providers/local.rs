@@ -46,6 +46,14 @@ pub fn validate(provider: &Provider, model: Option<&str>, host: Option<&str>) ->
         if !model.is_some_and(|m| local_id(m.trim())) {
             return Err("Choose a downloaded model on this Mac.".into());
         }
+    } else if let Provider::Agent(cli) = provider {
+        if host.is_some() {
+            return Err(format!("{} runs on this Mac only.", cli.name()));
+        }
+        // It becomes an argument of the CLI, so it can't look like a flag.
+        if model.is_some_and(|m| m.trim().starts_with('-') || m.trim().len() > 256 || m.trim().contains(|c: char| c.is_whitespace() || c.is_control())) {
+            return Err(format!("Choose a model {} offers.", cli.name()));
+        }
     }
     Ok(())
 }
@@ -327,6 +335,10 @@ data: [DONE]
         assert!(validate(&router, Some("vendor/model"), Some("other")).is_err());
         assert!(validate(&router, Some("vendor/model"), None).is_ok());
         assert!(validate(&Provider::Codex, None, Some("other")).is_ok());
+        let grok = Provider::Agent(crate::db::AgentCli::Grok);
+        assert!(validate(&grok, None, None).is_ok() && validate(&grok, Some("grok-4.6"), None).is_ok());
+        assert!(validate(&grok, Some("--yolo"), None).is_err() && validate(&grok, Some("grok 4"), None).is_err());
+        assert!(validate(&grok, None, Some("other")).is_err());
         assert!(validate(&Provider::Copilot, None, None).is_err());
         assert!(validate(&Provider::Copilot, Some("auto"), None).is_err());
         assert!(validate(&Provider::Copilot, Some("gpt-5.4-nano"), Some("other")).is_err());

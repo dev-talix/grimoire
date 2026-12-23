@@ -11,7 +11,7 @@
 //! main chat on this Mac. Side conversations, helpers, check-ins and memory reviews run without them,
 //! and so do familiars on another Mac or on a linked Mac.
 
-use crate::db::{now_ms, Agent, Db, Provider};
+use crate::db::{now_ms, Agent, Db};
 use crate::AppState;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -363,8 +363,8 @@ fn ineligible(agent: &Agent) -> Option<String> {
         Some("A familiar on a linked Mac uses that Mac's own connectors.".into())
     } else if agent.host.is_some() {
         Some(format!("{} runs on another Mac, and local connectors run only on this one.", agent.name))
-    } else if !matches!(agent.provider, Provider::Claude | Provider::Codex) {
-        Some(format!("{} can't use tools. Local connectors work with Claude and Codex familiars.", agent.name))
+    } else if !agent.provider.codex_or_claude() {
+        Some(format!("{} can't use local connectors. They work with Claude and Codex familiars.", agent.name))
     } else {
         None
     }
@@ -498,7 +498,7 @@ pub fn set_local_connector_access(app: AppHandle, state: State<AppState>, id: St
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::{Access, Avatar};
+    use crate::db::{Access, Avatar, Provider};
     use std::os::unix::fs::symlink;
 
     struct Dir(PathBuf);
@@ -615,6 +615,7 @@ mod tests {
             agent("codex", Provider::Codex, None),
             agent("ssh", Provider::Claude, Some("me@studio")),
             agent("ollama", Provider::Ollama, None),
+            agent("grok", Provider::Agent(crate::db::AgentCli::Grok), None),
         ] {
             db.insert_agent(&a).unwrap();
         }
@@ -646,7 +647,9 @@ mod tests {
         let (db, dir) = setup();
         let server = add(&db, NewLocalServer { preset: Some("shadcn".into()), command: dir.file("shadcn", 0o755), ..Default::default() }).unwrap();
         assert!(set_access(&db, &server.id, &strings(&["ssh"])).unwrap_err().contains("another Mac"));
-        assert!(set_access(&db, &server.id, &strings(&["ollama"])).unwrap_err().contains("can't use tools"));
+        for other in ["ollama", "grok"] {
+            assert!(set_access(&db, &server.id, &strings(&[other])).unwrap_err().contains("work with Claude and Codex"));
+        }
         assert!(set_access(&db, &server.id, &strings(&["peer:mac:abc"])).unwrap_err().contains("linked Mac"));
         assert!(set_access(&db, &server.id, &strings(&["gone"])).is_err());
         assert!(set_access(&db, "missing", &strings(&["claude"])).is_err());

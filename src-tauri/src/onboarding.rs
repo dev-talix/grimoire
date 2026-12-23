@@ -15,6 +15,8 @@ pub(crate) enum Cli {
     Copilot,
     #[serde(untagged)]
     Cloud(crate::db::Cloud),
+    #[serde(untagged)]
+    Agent(crate::db::AgentCli),
 }
 
 const DONE: &str = "onboarding_done";
@@ -36,6 +38,7 @@ pub fn install_script(provider: &Cli) -> &'static str {
         }
         // Grimoire doesn't install OpenCode. It only signs in to it.
         Cli::Copilot | Cli::Cloud(_) => "echo 'Install OpenCode from https://opencode.ai, then try again.' >&2; exit 127",
+        Cli::Agent(_) => "echo 'Install it from its maker, then try again.' >&2; exit 127",
     }
 }
 
@@ -46,6 +49,7 @@ pub fn sign_in_command(provider: &Cli) -> String {
         Cli::Codex => "codex login".into(),
         Cli::Copilot => "echo 'Choose GitHub Copilot, then follow the steps.'; echo\nexport PATH=\"$PATH:$HOME/.opencode/bin\"\nopencode auth login".into(),
         Cli::Cloud(service) => format!("export PATH=\"$PATH:$HOME/.opencode/bin\"\nopencode auth login --pure --provider {}", service.id()),
+        Cli::Agent(cli) => cli.sign_in().into(),
     }
 }
 
@@ -126,6 +130,7 @@ pub(crate) async fn open_sign_in(app: AppHandle, provider: Cli) -> Result<(), St
         Cli::Codex => "sign-in-codex.command".into(),
         Cli::Copilot => "sign-in-copilot.command".into(),
         Cli::Cloud(service) => format!("sign-in-{}.command", service.id()),
+        Cli::Agent(cli) => format!("sign-in-{}.command", cli.id()),
     });
     std::fs::write(&path, sign_in_script(&provider, &cli_path())).map_err(|e| format!("Could not write the sign-in script: {e}"))?;
     #[cfg(unix)]
@@ -163,6 +168,8 @@ mod tests {
         let google: Cli = serde_json::from_str(r#""google""#).unwrap();
         assert!(sign_in_script(&google, "/bin").contains("opencode auth login --pure --provider google\n"));
         assert!(serde_json::from_str::<Cli>(r#""google;echo""#).is_err());
+        let grok: Cli = serde_json::from_str(r#""grok""#).unwrap();
+        assert!(sign_in_script(&grok, "/bin").contains("export PATH='/bin'\ngrok login\nstatus=$?"));
         let script = sign_in_script(&Cli::Claude, "/Users/me/.local/bin:/usr/bin");
         assert!(script.starts_with("#!/bin/bash\nexport PATH='/Users/me/.local/bin:/usr/bin'\nclaude auth login\n"));
         assert!(script.ends_with("exit $status\n"));

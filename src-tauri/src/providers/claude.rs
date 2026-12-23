@@ -169,7 +169,7 @@ fn args(agent: &Agent, lane: Option<&Lane>) -> Vec<String> {
 
 const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-fn base64(bytes: &[u8]) -> String {
+pub(super) fn base64(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
         let n = chunk.iter().enumerate().fold(0u32, |n, (i, &b)| n | (b as u32) << (16 - 8 * i));
@@ -195,7 +195,7 @@ fn user_content(text: &str, images: &[(&'static str, Vec<u8>)]) -> Value {
     Value::Array(blocks)
 }
 
-fn read_image(path: &Path) -> Result<(&'static str, Vec<u8>), String> {
+pub(super) fn read_image(path: &Path) -> Result<(&'static str, Vec<u8>), String> {
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let bytes = std::fs::read(path).map_err(|e| format!("Could not read {name}: {e}"))?;
     let media_type = crate::attachments::image_type(&bytes).ok_or(format!("{name} is not a PNG, JPEG, GIF, or WebP image."))?;

@@ -1,3 +1,4 @@
+use crate::db::AgentCli;
 use crate::providers::command;
 use serde::Serialize;
 use serde_json::Value;
@@ -26,6 +27,7 @@ async fn run(program: &str, args: &[&str]) -> Option<(bool, String)> {
 
 fn first_version(text: &str) -> Option<String> {
     text.split_whitespace()
+        .map(|w| w.strip_prefix('v').unwrap_or(w))
         .find(|w| w.chars().next().is_some_and(|c| c.is_ascii_digit()) && w.contains('.'))
         .map(str::to_string)
 }
@@ -121,6 +123,9 @@ pub async fn check_copilot() -> ProviderStatus {
         Ok(out) if out.ok => first_version(&out.text),
         _ => return status(false, None, None, "Install OpenCode from opencode.ai, then check again."),
     };
+    if version.as_ref().is_some_and(|v| !v.starts_with("1.")) {
+        return status(true, version, None, "GitHub Copilot in Grimoire needs OpenCode 1.");
+    }
     match opencode::signed_in().await.ok().flatten() {
         Some(true) => status(true, version, Some(true), ""),
         Some(false) => status(true, version, Some(false), "Click Sign in and choose GitHub Copilot, or run `opencode auth login` in a terminal."),
@@ -128,9 +133,49 @@ pub async fn check_copilot() -> ProviderStatus {
     }
 }
 
+/// The version of an installed CLI, when it gives one.
+pub async fn version(program: &str) -> Option<Option<String>> {
+    run(program, &["--version"]).await.filter(|(ok, _)| *ok).map(|(_, text)| first_version(&text))
+}
+
+/// How many providers OpenCode 1 has a sign-in for, from the last line of `opencode auth list`.
+fn opencode_credentials(text: &str) -> Option<u32> {
+    text.lines().find_map(|line| line.trim_end().strip_suffix(" credentials")?.rsplit(' ').next()?.parse().ok())
+}
+
+/// A coding agent Grimoire runs with its tools on.
+pub async fn check_agent(cli: AgentCli) -> ProviderStatus {
+    let (name, program) = (cli.name(), cli.program());
+    let version = version(program).await;
+    let signed_in = match (&version, cli) {
+        (None, _) | (_, AgentCli::Muse) => None,
+        (_, AgentCli::Antigravity) => run(program, &["login", "--status"]).await.map(|(ok, _)| ok),
+        (_, AgentCli::Grok) => crate::providers::agent::grok_signed_in().await,
+        (Some(Some(version)), AgentCli::OpenCode) if version.starts_with("1.") => run(program, &["auth", "list"]).await.and_then(|(_, text)| opencode_credentials(&text)).map(|count| count > 0),
+        // Otherwise it starts a server that stays on.
+        (_, AgentCli::OpenCode) => run(program, &["--standalone", "auth", "list"]).await.filter(|(ok, _)| *ok).map(|(_, text)| !text.contains("No authenticated integrations")),
+    };
+    let detail = match (&version, signed_in, cli) {
+        (None, ..) => Some(format!("Install {name} from {}, then check again.", cli.site())),
+        (_, Some(true), _) => None,
+        (_, Some(false), _) => Some(format!("Click Sign in, or run `{}` in a terminal.", cli.sign_in())),
+        (_, None, AgentCli::Muse) => Some("Muse Code doesn't say whether you're signed in. If a reply says you aren't, click Sign in.".into()),
+        (_, None, _) => Some("Could not read the sign-in state. Refresh to try again.".into()),
+    };
+    ProviderStatus { provider: cli.id(), installed: version.is_some(), version: version.flatten(), signed_in, method: None, plan: None, detail }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn counts_opencode_sign_ins() {
+        let list = |count: u32| format!("\x1b[0m\n┌  Credentials \x1b[90m~/.local/share/opencode/auth.json\n│\n●  OpenCode \x1b[90mapi\n│\n└  {count} credentials\n");
+        assert_eq!(opencode_credentials(&list(1)), Some(1));
+        assert_eq!(opencode_credentials(&list(0)), Some(0));
+        assert_eq!(opencode_credentials("Error: no such command"), None);
+    }
 
     #[test]
     fn counts_only_a_github_copilot_sign_in() {
@@ -165,5 +210,6 @@ mod tests {
     fn finds_the_version_number() {
         assert_eq!(first_version("2.1.330 (Claude Code)").as_deref(), Some("2.1.330"));
         assert_eq!(first_version("codex-cli 0.171.0").as_deref(), Some("0.171.0"));
+        assert_eq!(first_version("opencode v2.6.7").as_deref(), Some("2.6.7"));
     }
 }

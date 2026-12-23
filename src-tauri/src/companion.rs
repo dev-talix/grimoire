@@ -946,7 +946,7 @@ impl Companion {
                 return Err("Enable Linked chat for this phone on your Mac.".into());
             }
         }
-        if !matches!(request.provider, Provider::Claude | Provider::Codex) {
+        if !request.provider.codex_or_claude() {
             return Err("Choose Claude or Codex.".into());
         }
         let name = crate::clean_name(&request.name)?;

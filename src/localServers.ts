@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { Agent } from "./api";
+import { isCli, type Agent } from "./api";
 
 /** A local MCP server whose setup Grimoire knows, as `local_connector_presets` lists it. */
 export interface LocalPreset {
@@ -54,7 +54,7 @@ export const localApi = {
 
 /** Familiars that can use a local connector: Claude or Codex, on this Mac. */
 export function eligibleAgents(agents: Agent[]): Agent[] {
-  return agents.filter((a) => (a.provider === "claude" || a.provider === "codex") && !a.host && !a.id.startsWith("peer:"));
+  return agents.filter((a) => isCli(a.provider) && !a.host && !a.id.startsWith("peer:"));
 }
 
 /** One argument per line, as typed. Nothing is split on spaces or quotes, so nothing gets interpreted. */

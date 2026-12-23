@@ -78,7 +78,7 @@ export default function Onboarding(props: { onCreated: (agentId: string) => void
             <>
               <h1>Welcome to Grimoire</h1>
               <p class="hint">
-                Sign in to Codex or Claude, or skip setup to use a local model with Ollama or LM Studio.
+                Sign in to Codex or Claude, or skip setup to choose another provider or a local model in Models &amp; plans.
               </p>
               <div class="list">
                 <For each={PROVIDERS}>

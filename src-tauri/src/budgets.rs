@@ -312,7 +312,7 @@ pub fn remember_codex(db: &Db, limits: &Value) {
 pub(crate) fn provider_pause(db: &Db, provider: &Provider, codex: Option<&Value>, now: i64) -> Option<String> {
     let guard = plan_guard(db);
     match provider {
-        Provider::Ollama | Provider::LmStudio | Provider::Copilot | Provider::Acp | Provider::Cloud(_) => None,
+        Provider::Ollama | Provider::LmStudio | Provider::Copilot | Provider::Acp | Provider::Cloud(_) | Provider::Agent(_) => None,
         Provider::Codex => {
             let stored = snapshot(db, CODEX_LIMITS);
             let limits = codex.or(stored.as_ref())?;

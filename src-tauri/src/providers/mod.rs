@@ -1,5 +1,6 @@
 pub mod acp;
 pub mod acp_registry;
+pub mod agent;
 pub mod claude;
 pub mod codex;
 pub mod opencode;
@@ -59,8 +60,6 @@ pub struct ModelOption {
     pub is_default: bool,
 }
 
-pub const EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max", "ultra"];
-
 static LOGIN_PATH: OnceLock<Option<String>> = OnceLock::new();
 
 pub static USE_CLAUDE_SUBSCRIPTION: AtomicBool = AtomicBool::new(true);
@@ -97,7 +96,8 @@ pub(crate) fn login_shell_path() -> Option<String> {
 /// Grimoire runs, or one whose installer only edited `.zshrc`, is still found.
 pub fn with_install_dirs(path: &str, home: &str) -> String {
     let mut dirs: Vec<String> = path.split(':').filter(|d| !d.is_empty()).map(String::from).collect();
-    for extra in [format!("{home}/.local/bin"), "/opt/homebrew/bin".into(), "/usr/local/bin".into()] {
+    let own = [".local/bin", ".opencode/bin", ".grok/bin"].map(|dir| format!("{home}/{dir}"));
+    for extra in own.into_iter().chain(["/opt/homebrew/bin".into(), "/usr/local/bin".into()]) {
         if !dirs.contains(&extra) {
             dirs.push(extra);
         }
@@ -208,8 +208,8 @@ mod tests {
 
     #[test]
     fn adds_installer_folders_once() {
-        assert_eq!(with_install_dirs("/usr/bin:/bin", "/Users/me"), "/usr/bin:/bin:/Users/me/.local/bin:/opt/homebrew/bin:/usr/local/bin");
-        assert_eq!(with_install_dirs("/opt/homebrew/bin:/usr/bin", "/Users/me"), "/opt/homebrew/bin:/usr/bin:/Users/me/.local/bin:/usr/local/bin");
+        assert_eq!(with_install_dirs("/usr/bin:/bin", "/Users/me"), "/usr/bin:/bin:/Users/me/.local/bin:/Users/me/.opencode/bin:/Users/me/.grok/bin:/opt/homebrew/bin:/usr/local/bin");
+        assert_eq!(with_install_dirs("/opt/homebrew/bin:/Users/me/.grok/bin", "/Users/me"), "/opt/homebrew/bin:/Users/me/.grok/bin:/Users/me/.local/bin:/Users/me/.opencode/bin:/usr/local/bin");
     }
 
     #[test]

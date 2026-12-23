@@ -133,6 +133,7 @@ pub struct Runtime {
     remote_codex: Mutex<HashMap<(String, String), Arc<Codex>>>,
     claude: Claude,
     local: Arc<crate::providers::local::Local>,
+    clis: Arc<crate::providers::agent::Agents>,
     agents: Mutex<HashMap<String, AgentState>>,
     /// One turn at a time in each side conversation, by lane key.
     sides: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
@@ -177,6 +178,7 @@ impl Runtime {
             remote_codex: Mutex::new(HashMap::new()),
             claude: Claude::default(),
             local: Arc::default(),
+            clis: Arc::default(),
             agents: Mutex::new(HashMap::new()),
             sides: Mutex::new(HashMap::new()),
         })
@@ -319,6 +321,7 @@ impl Runtime {
             }
             Some(agent) if agent.provider == Provider::Codex => self.codex_for(&agent).stop(agent_id).await,
             Some(_) => {
+                self.clis.stop(agent_id);
                 self.claude.stop(agent_id).await;
                 Ok(())
             }
@@ -347,6 +350,7 @@ impl Runtime {
             Provider::Copilot => crate::providers::opencode::copilot_models().await,
             Provider::Acp => crate::providers::acp_registry::models(&self.db),
             Provider::Cloud(service) => crate::providers::opencode::models(*service).await,
+            Provider::Agent(cli) => crate::providers::agent::models(*cli).await,
             Provider::Claude => Ok(crate::providers::claude::models()),
             Provider::Codex => {
                 let home = std::env::var("HOME").unwrap_or_else(|_| "/".into());
@@ -386,6 +390,7 @@ impl Runtime {
             }
             self.claude.forget(&key);
             self.local.stop(&key);
+            self.clis.stop(&key);
         }
         if let Ok(mut agents) = self.agents.lock() {
             agents.remove(agent_id);
@@ -517,6 +522,7 @@ impl Runtime {
                 .and_then(|history| self.local.start(&self.db, &agent, &lane.key, history, &prompt, tx)),
             Provider::Codex => self.codex_for(&agent).start_turn_in(&agent, Some(&lane), &prompt, &[], tx).await,
             Provider::Claude => self.claude.start_turn_in(&agent, Some(&lane), &prompt, &[], tx).await,
+            Provider::Agent(cli) => self.clis.start(cli, &agent, Some(&lane), &prompt, &[], tx),
         };
         match started {
             Ok(()) => {
@@ -569,6 +575,7 @@ impl Runtime {
             Provider::Ollama | Provider::LmStudio | Provider::Copilot | Provider::Acp | Provider::Cloud(_) => self.local.start(&self.db, &agent, &lane.key, vec![], prompt, tx),
             Provider::Codex => self.codex.start_turn_in(&agent, Some(&lane), prompt, &[], tx).await,
             Provider::Claude => self.claude.start_turn_in(&agent, Some(&lane), prompt, &[], tx).await,
+            Provider::Agent(cli) => self.clis.start(cli, &agent, Some(&lane), prompt, &[], tx),
         };
         startup.started();
         match started {
@@ -585,16 +592,18 @@ impl Runtime {
             Provider::Ollama | Provider::LmStudio | Provider::Copilot | Provider::Acp | Provider::Cloud(_) => self.local.start(&self.db, agent, &lane.key, vec![], prompt, tx),
             Provider::Codex => self.codex_for(agent).start_turn_in(agent, Some(lane), prompt, &[], tx).await,
             Provider::Claude => self.claude.start_turn_in(agent, Some(lane), prompt, &[], tx).await,
+            Provider::Agent(cli) => self.clis.start(cli, agent, Some(lane), prompt, &[], tx),
         }
     }
 
-    /// Interrupts whatever turn runs under a lane key, on either provider.
+    /// Interrupts whatever turn runs under a lane key, on any provider.
     /// Covers every Codex app server, since a familiar on another Mac runs its lanes on that Mac's.
     pub async fn stop_lane(&self, key: &str) {
         for codex in self.all_codex() {
             let _ = codex.stop(key).await;
         }
         self.local.stop(key);
+        self.clis.stop(key);
         self.claude.stop(key).await;
     }
 
@@ -604,6 +613,7 @@ impl Runtime {
             codex.forget(key);
         }
         self.local.stop(key);
+        self.clis.stop(key);
         self.claude.forget(key);
     }
 
@@ -654,6 +664,7 @@ impl Runtime {
                 .and_then(|history| self.local.start(&self.db, &agent, agent_id, history, &input.text, tx)),
             Provider::Codex => self.codex_for(&agent).start_turn(&agent, &input.text, &input.images, tx).await,
             Provider::Claude => self.claude.start_turn(&agent, &input.text, &input.images, tx).await,
+            Provider::Agent(cli) => self.clis.start(cli, &agent, None, &input.text, &input.images, tx),
         };
         let outcome = match started {
             Ok(()) => {
@@ -663,6 +674,7 @@ impl Runtime {
                         Provider::Ollama | Provider::LmStudio | Provider::Copilot | Provider::Acp | Provider::Cloud(_) => self.local.stop(agent_id),
                         Provider::Codex => drop(self.codex_for(&agent).stop(agent_id).await),
                         Provider::Claude => self.claude.stop(agent_id).await,
+                        Provider::Agent(_) => self.clis.stop(agent_id),
                     }
                 }
                 let outcome = stream_turn(&mut writer, rx).await;

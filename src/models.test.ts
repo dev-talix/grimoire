@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { Agent, ModelOption } from "./api";
-import { modelListHint, modelName, runningModelName } from "./models";
+import { effortName, modelListHint, modelName, runningModelName } from "./models";
 
 const codex: ModelOption[] = [
   { id: "gpt-6.2-sol", name: "GPT-6.2-Sol", description: "", efforts: ["low"], defaultEffort: "low", isDefault: true },
@@ -35,6 +35,13 @@ test("cloud chat directs setup to the right provider and preserves exact model i
   expect(modelListHint("copilot", null, "refresh")).toContain("Sign in to GitHub Copilot");
   expect(modelListHint("ollama", [], "refresh")).toContain("Download");
   expect(runningModelName({ provider: "openrouter", model: "vendor/model:free" } as Agent)).toBe("vendor/model:free");
+});
+
+test("coding agents point to their own row in Models & plans", () => {
+  expect(modelListHint("opencode-agent", null, "refresh")).toBe("Check OpenCode in Models & plans, then refresh.");
+  expect(modelListHint("muse", [], "refresh")).toBe("");
+  expect(runningModelName({ provider: "antigravity", model: "gemini-4-neon", activeModel: "gemini-4-neon" } as Agent)).toBe("gemini-4-neon");
+  expect(effortName("persistent")).toBe("Persistent");
 });
 
 test("ACP shows the saved name and directs empty catalogs to setup", () => {

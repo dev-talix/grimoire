@@ -1,6 +1,6 @@
-//! Approval rules for familiars' shell commands. Codex asks through its approval requests and
-//! Claude through a PreToolUse hook; both end up in `check_command`, which allows, denies, or asks
-//! the person depending on the mode and the rules.
+//! Approval rules for familiars' shell commands. Codex asks through its approval requests, Claude
+//! through a PreToolUse hook, and the other agents over ACP. They end up in `check_command`, which
+//! allows, denies, or asks the person depending on the mode and the rules.
 
 use crate::approvals::{self, Approvals, Decision};
 use crate::db::Db;
@@ -148,32 +148,59 @@ pub fn withdraw(id: &str) {
 /// Decides whether `agent_id` may run `command`, asking the person when the rules say so. `id` names
 /// the question so `withdraw` can find it.
 pub async fn check_command(agent_id: &str, command: &str, id: String) -> bool {
-    let Some(gate) = GATE.get() else { return true };
-    let permissions = load(&gate.db);
+    check_command_in(agent_id, command, None, false, id).await
+}
+
+/// `check_command` for a command that runs in `folder`, when that isn't the workspace. With `every`, each one
+/// asks whatever the mode, unless an allow rule matches: the CLI has no sandbox for a workspace-only familiar.
+pub async fn check_command_in(agent_id: &str, command: &str, folder: Option<&str>, every: bool, id: String) -> bool {
+    let Some(gate) = GATE.get() else { return !every };
+    let mut permissions = load(&gate.db);
+    if every {
+        permissions.mode = Mode::Always;
+    }
     if verdict(&permissions, command) == Verdict::Allow {
         return true;
     }
-    let name = gate.db.get_agent(agent_id).ok().flatten().map_or("A familiar".to_string(), |a| a.name);
     let request = approvals::Request {
         id,
         agent_id: agent_id.to_string(),
         kind: "command",
-        title: format!("{name} wants to run a command"),
-        detail: command.trim().to_string(),
+        title: format!("{} wants to run a command", name_of(gate, agent_id)),
+        detail: in_folder(command.trim(), folder),
         // An allow rule can't beat a matching "always ask" rule, so offering "Always allow" would be a lie.
-        can_remember: !matches(&permissions, RuleKind::Ask, command),
+        // Nor can one keep the folder.
+        can_remember: folder.is_none() && !matches(&permissions, RuleKind::Ask, command),
     };
     match gate.approvals.ask(&gate.app, request).await {
-        Decision::Once => true,
-        Decision::Always => {
+        Decision::Always if folder.is_none() => {
             // "Always allow" becomes an allow rule for this exact command.
             let mut permissions = load(&gate.db);
             permissions.rules.push(Rule { kind: RuleKind::Allow, pattern: command.trim().to_string() });
             let _ = save(&gate.db, permissions);
             true
         }
+        Decision::Once | Decision::Always => true,
         Decision::Deny => false,
     }
+}
+
+/// The command as someone would type it to run it in `folder`.
+fn in_folder(command: &str, folder: Option<&str>) -> String {
+    folder.map_or(command.into(), |folder| format!("cd {} && {command}", crate::remote::quote(folder)))
+}
+
+/// Asks the person about something that isn't a command, like a file outside the workspace.
+pub async fn confirm(agent_id: &str, kind: &'static str, wants_to: &str, detail: String, id: String) -> bool {
+    let Some(gate) = GATE.get() else { return false };
+    let title = format!("{} wants to {wants_to}", name_of(gate, agent_id));
+    let detail = if detail.trim().is_empty() { "It didn't say which.".into() } else { detail };
+    let request = approvals::Request { id, agent_id: agent_id.to_string(), kind, title, detail, can_remember: false };
+    gate.approvals.ask(&gate.app, request).await != Decision::Deny
+}
+
+fn name_of(gate: &Gate, agent_id: &str) -> String {
+    gate.db.get_agent(agent_id).ok().flatten().map_or("A familiar".to_string(), |a| a.name)
 }
 
 #[cfg(test)]
@@ -212,6 +239,12 @@ mod tests {
         p.rules.push(Rule { kind: RuleKind::Allow, pattern: "*".into() });
         assert_eq!(verdict(&p, "cargo test"), Verdict::Allow);
         assert_eq!(verdict(&p, "sudo reboot"), Verdict::Ask, "an ask rule beats a broad allow");
+    }
+
+    #[test]
+    fn a_question_shows_the_folder_a_command_runs_in() {
+        assert_eq!(in_folder("ls", None), "ls");
+        assert_eq!(in_folder("rm -r x", Some("/tmp/it's here")), r"cd '/tmp/it'\''s here' && rm -r x");
     }
 
     #[test]

@@ -167,6 +167,11 @@ through Terminal, then click **Refresh**. Claude reports limits after a turn. Th
 doesn't change existing familiars or the billing method. Claude's **API key** setting still
 uses your environment and can incur separate charges. See [Claude billing](#how-it-works).
 
+**Antigravity, Grok Build, OpenCode and Muse Code** work with files, commands, images, Grimoire's
+tools and hosted connectors too, on the subscription or keys you use them with. Install the ones you
+want, click **Sign in** on their rows in Models & plans, then click **Refresh**. OpenCode 1 and 2 both
+work. See [what's different about them](#other-coding-agents).
+
 For **chat providers via OpenCode**, install [OpenCode](https://opencode.ai) on this Mac.
 In **Settings > Models & plans**, search for OpenCode Zen, Google Gemini, xAI Grok, DeepSeek,
 OpenRouter, Mistral, Groq, Moonshot AI, Z.AI or MiniMax. Choose **Connect**, finish signing in
@@ -225,8 +230,8 @@ model. Use the model name below the chat box to change models on that provider.
 
 ## Build from source
 
-You need [Bun](https://bun.sh) and Rust. For Codex or Claude, install the corresponding CLI
-and sign in. Grimoire reads `PATH` from your login shell when you open it from Finder.
+You need [Bun](https://bun.sh) and Rust. Install the CLI of each provider you want to use, such as
+`codex` or `claude`, and sign in. Grimoire reads `PATH` from your login shell when you open it from Finder.
 
 ```sh
 bun install
@@ -296,6 +301,31 @@ it. The model chip in the composer shows the model it is running and switches it
 **Access.** "Workspace only" keeps Codex in its `workspace-write` sandbox and runs Claude in
 `acceptEdits` mode, so it can edit files but shell commands are refused. "Full access" uses Codex
 `danger-full-access` and Claude `bypassPermissions`. Neither asks for approval during a turn.
+
+### Other coding agents
+
+Antigravity, Grok Build, OpenCode and Muse Code run through the
+[Agent Client Protocol](https://agentclientprotocol.com). Grimoire starts the CLI for each turn and
+answers its questions.
+
+- **Workspace only** lets them read, and edit files in the workspace. They ask you before every
+  command, web page, hidden file and file outside the workspace. Muse Code's own sandbox decides about
+  files instead: it can also write in the temp folder, and refuses other places.
+- **Full access** goes ahead without asking, except where your [Permissions](#permissions) rules say to ask.
+- What you've already allowed in the CLI's own global settings stays allowed.
+- They run on this Mac only, without SSH, linked Macs, check-ins, chat reviews or local connectors.
+  You can't summon them from the phone or import a template onto them.
+- When another familiar asks one something, Antigravity and OpenCode answer from a copy of the main
+  chat. Grok Build and Muse Code answer from the familiar's memory.
+- A command left running in the background ends with the turn.
+- Grok Build's plan mode, question form, schedules and workflows are off, because they need its own window
+  or outlast the turn.
+- OpenCode 1 can start sub-agents only with full access and no Permissions rules, because their questions
+  don't reach Grimoire. OpenCode 2 can't start any, because they'd outlast the turn.
+- Muse Code gets Grimoire's tools and connectors only in a folder with no `.mcp.json` or `.muse` in it
+  or above it. Trusting such a folder would start the programs those files name.
+- Muse Code doesn't report tokens, and OpenCode 1 reports only a turn's last step, so Usage and budgets
+  count less than they used.
 
 ### Familiars on another computer over SSH
 
@@ -405,7 +435,7 @@ copies in its workspace.
 
 ## Familiar tools
 
-Claude and Codex familiars on this Mac can use these tools in their main chats. Changes to the tools a familiar can use take effect on its next turn.
+Codex, Claude, Antigravity, Grok Build, OpenCode and Muse Code familiars on this Mac can use these tools in their main chats. Changes to the tools a familiar can use take effect on its next turn.
 
 - Ask for a [reminder or recurring ritual](docs/chat-scheduling.md) in chat. Review the prompt and time before saving. Manage both under **Rituals**.
 - In **Tools > Projects**, [choose which familiars can share files](docs/projects.md). Recipients can accept or decline individual transfers.
@@ -771,6 +801,8 @@ In a rule, `*` matches anything. "Always allow" on a prompt adds an allow rule f
 command. Codex asks through its approval requests (Grimoire sets its approval policy to
 `untrusted`, so commands it knows only read run without asking); Claude asks through a `PreToolUse`
 hook on Bash that Grimoire registers, which runs even for commands your own Claude settings allow.
+Antigravity, Grok Build, OpenCode and Muse Code ask through the Agent Client Protocol. With workspace
+access they ask before every command in all three modes, unless an allow rule matches.
 
 ## Telegram
 
@@ -1012,7 +1044,7 @@ bunx tauri icon app-icon.png    # then delete the android and ios folders it add
 - **Queue.** A message sent while a familiar works waits and runs next. Stop interrupts the turn
   (Claude through its interrupt request, Codex through `turn/interrupt`) and cancels the queue.
 - **Familiar tools.** Grimoire gives each familiar an MCP server named `grimoire` (`--mcp-config`
-  for Claude, thread config for Codex) with `list_familiars`, `list_spells`, `create_spell`,
+  for Claude, thread config for Codex, the session's server list for the others) with `list_familiars`, `list_spells`, `create_spell`,
   `list_themes`, `create_theme`, `set_theme`, `vault_search`, `vault_use`, `ask_familiar`,
   `read_memory`, `remember`, `forget_memory`, `search_chats`, `list_skills`, `create_skill`, and
   `update_skill`, plus the [Mac app](#mac-apps) tools a familiar has turned on. The CLI starts

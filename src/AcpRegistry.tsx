@@ -7,9 +7,9 @@ import { appearance } from "./themeStore";
 import { Sheet } from "./ui";
 
 const brands: Partial<Record<string, Exclude<Provider, "acp">>> = {
-  "claude-acp": "claude", "codex-acp": "codex", gemini: "google", "github-copilot-cli": "copilot",
+  "antigravity-acp": "antigravity", "claude-acp": "claude", "codex-acp": "codex", gemini: "google", "github-copilot-cli": "copilot",
   "glm-acp-agent": "zai", "grok-build": "xai", kimi: "moonshotai", "kimi-code": "moonshotai",
-  "minimax-code": "minimax", "mistral-vibe": "mistral", opencode: "opencode", "opencode-v2": "opencode",
+  "minimax-code": "minimax", "mistral-vibe": "mistral", "muse-code": "muse", opencode: "opencode", "opencode-v2": "opencode",
 };
 
 function RegistryLogo(props: { id: string; name: string }) {

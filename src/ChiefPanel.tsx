@@ -98,7 +98,7 @@ export default function ChiefPanel(props: { agents: Agent[]; onOpenAgent: (id: s
           <div class="list-row settings-row">
             <div class="list-main">
               <div class="list-title">Chief of staff</div>
-              <p class="settings-detail">It needs Grimoire's tools, so it must run on this Mac with Claude or Codex.</p>
+              <p class="settings-detail">It needs Grimoire's tools, so it must run on this Mac with a provider that has them.</p>
             </div>
             <select class="permissions-mode" aria-label="Chief of staff" value={draft().agentId ?? ""} onChange={(e) => pickChief(e.currentTarget.value)}>
               <option value="">Nobody</option>

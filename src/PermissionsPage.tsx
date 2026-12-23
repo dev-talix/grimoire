@@ -73,7 +73,7 @@ export default function PermissionsPage(props: { onOpenVault: () => void }) {
               </div>
               <p class="hint settings-footnote">
                 Codex runs commands it knows only read, like <code>ls</code> or <code>git status</code>, without asking. Claude checks with Grimoire before every shell
-                command.
+                command. With workspace access, Antigravity, Grok Build, OpenCode and Muse Code always ask, except for commands an Allow rule covers.
               </p>
 
               <For each={SECTIONS}>
@@ -109,7 +109,10 @@ export default function PermissionsPage(props: { onOpenVault: () => void }) {
                       </div>
                       <p class="hint settings-footnote">
                         {section.about} <code>*</code> matches anything.
-                        <Show when={unused()}> These rules don't apply with "{MODES.find((m) => m.value === p().mode)?.label}".</Show>
+                        <Show when={unused()}>
+                          {" "}
+                          {section.kind === "ask" ? "These rules don't apply" : "Only familiars that always ask use these"} with "{MODES.find((m) => m.value === p().mode)?.label}".
+                        </Show>
                       </p>
                     </>
                   );

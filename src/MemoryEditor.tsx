@@ -1,5 +1,5 @@
 import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
-import { api, errorText, isTextOnly, onEvent, onMountAsync, relativeTime, type Agent, type Coven, type Message } from "./api";
+import { api, errorText, isCli, onEvent, onMountAsync, relativeTime, type Agent, type Coven, type Message } from "./api";
 import { CheckIcon, MemoryIcon, PlusIcon, TrashIcon } from "./icons";
 import {
   ENTRY_LIMIT,
@@ -341,7 +341,7 @@ export function MemorySheet(props: { agent: Agent; agents: Agent[]; covens: Cove
       <form class="wf-form" onSubmit={submit}>
         <h1>{props.agent.name}'s memory</h1>
         <Segmented label="Who can use this memory" value={scope()} options={options()} onChange={(next) => { setError(""); setScope(next); }} />
-        <Show when={scope() === "familiar" && !props.agent.host && !isTextOnly(props.agent.provider)}>
+        <Show when={scope() === "familiar" && !props.agent.host && isCli(props.agent.provider)}>
           <ReviewSwitch agent={props.agent} />
         </Show>
         <Show when={memory().saved()} fallback={<Show when={!memory().error()}><p class="hint" role="status">Loading memory...</p></Show>}>

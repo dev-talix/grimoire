@@ -147,6 +147,10 @@ export function plainPreview(text: string): string {
 const PROVIDER_LABELS: Record<string, string> = {
   claude: "Claude",
   codex: "Codex",
+  antigravity: "Antigravity",
+  grok: "Grok Build",
+  "opencode-agent": "OpenCode",
+  muse: "Muse Code",
   copilot: "GitHub Copilot",
   ollama: "Ollama",
   lmstudio: "LM Studio",

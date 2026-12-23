@@ -6,6 +6,10 @@ type BrandedProvider = Exclude<Provider, "acp">;
 const providerLogos: Record<BrandedProvider, string> = {
   codex: "codex-color",
   claude: "claude-color",
+  antigravity: "antigravity-color",
+  grok: "grok",
+  "opencode-agent": "opencode",
+  muse: "muse-color",
   copilot: "githubcopilot",
   opencode: "opencode",
   google: "gemini-color",

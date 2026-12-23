@@ -948,6 +948,22 @@ pub fn codex(agent: &Agent) -> Result<Option<CodexSkills>, String> {
     codex_in(db, root, agent).map_err(|e| format!("Grimoire couldn't set up skills for this turn: {e}"))
 }
 
+/// The skills `agent` has on, as part of its instructions, for a CLI that can't load them from a folder
+/// of Grimoire's.
+pub fn session_prompt(agent: &Agent) -> Option<String> {
+    let (db, root) = installed()?;
+    session_prompt_in(db, root, agent).unwrap_or_else(|e| {
+        eprintln!("Skills are off for this turn: {e}");
+        None
+    })
+}
+
+fn session_prompt_in(db: &Db, root: &Path, agent: &Agent) -> Result<Option<String>, String> {
+    let mine = list_in(db, root)?.into_iter().filter(|s| s.agents.contains(&agent.id));
+    let list: Vec<String> = mine.map(|s| format!("- {}: {}\n  {}", s.name, s.description, library(root).join(&s.name).join(MAIN_FILE).display())).collect();
+    Ok((!list.is_empty()).then(|| format!("Your skills. When one fits the task, read its file first and follow it.\n{}", list.join("\n"))))
+}
+
 /// Brings every delivery folder in line with the database: removes skills turned off or deleted, and
 /// the plugin folders of familiars that are gone.
 pub fn sync_in(db: &Db, root: &Path) {
@@ -1486,6 +1502,10 @@ mod tests {
         assert!(plugin.join(".claude-plugin/plugin.json").exists());
         assert_eq!(std::fs::read_link(plugin.join("skills/alpha")).unwrap(), root.join("skills/alpha"));
         assert!(!plugin.join("skills/bravo").exists());
+        // Other CLIs are told where the file is.
+        let path = root.join("skills/alpha/SKILL.md");
+        assert!(session_prompt_in(&db, &root, &ada).unwrap().unwrap().ends_with(&format!("- alpha: d\n  {}", path.display())));
+        assert_eq!(session_prompt_in(&db, &root, &bo).unwrap(), None);
         // Bo shares the Codex root, which now holds alpha, turned off in Bo's threads.
         let codex = codex_in(&db, &root, &bo).unwrap().unwrap();
         assert!(codex.root.join("alpha").join(MAIN_FILE).exists());

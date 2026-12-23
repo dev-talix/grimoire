@@ -280,7 +280,7 @@ function ProjectForm(props: {
       </label>
       <div class="field">
         <span>Members</span>
-        <Show when={eligible().length > 0} fallback={<p class="hint">No familiar on this Mac can join yet. Projects need a familiar that uses Claude or Codex here.</p>}>
+        <Show when={eligible().length > 0} fallback={<p class="hint">No familiar on this Mac can join yet. Projects need a familiar with tools, like a Claude or Codex one, on this Mac.</p>}>
           <div class="project-picks">
             <For each={eligible()}>
               {(agent) => (
