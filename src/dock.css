@@ -71,7 +71,8 @@ html.dock-window #root {
   transform: none;
 }
 
-.dock.entered .dock-agent:hover {
+.dock.entered .dock-agent:hover,
+.dock.entered .dock-agent.named {
   transform: scale(1.08);
   transition-delay: 0ms;
 }
@@ -111,6 +112,52 @@ html.dock-window #root {
   border: 2px solid var(--surface);
   border-radius: 50%;
   background: var(--agent);
+}
+
+.dock-label {
+  position: fixed;
+  z-index: 1;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  max-width: 200px;
+  padding: 6px 11px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: 0 4px 12px rgb(0 0 0 / 0.16);
+  font-size: 13px;
+  font-weight: 550;
+  line-height: 1.3;
+  white-space: nowrap;
+  transform: translateY(-50%);
+  pointer-events: none;
+  animation: dock-label 120ms ease;
+}
+
+.dock[data-edge="right"] .dock-label {
+  right: 74px;
+}
+
+.dock[data-edge="left"] .dock-label {
+  left: 74px;
+}
+
+.dock-label span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dock-label small {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+@keyframes dock-label {
+  from {
+    opacity: 0;
+  }
 }
 
 .dock-panel {

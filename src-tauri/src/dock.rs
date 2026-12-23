@@ -2,7 +2,7 @@ use crate::db::Db;
 use crate::AppState;
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
-use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 pub const LABEL: &str = "dock";
 const MARGIN: f64 = 6.0;
@@ -104,7 +104,8 @@ impl Dock {
             (Some(edge), Some(window)) => window.emit("dock_edge", edge).map_err(|e| e.to_string()),
             (Some(_), None) => WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("index.html".into()))
                 .title("Grimoire dock")
-                .inner_size(76.0, 160.0)
+                // As wide as an open chat, because its page keeps the width it starts with.
+                .inner_size(468.0, 160.0)
                 .transparent(true)
                 .decorations(false)
                 .shadow(false)
@@ -118,7 +119,7 @@ impl Dock {
                 .disable_drag_drop_handler()
                 .visible(false)
                 .build()
-                .map(|_| ())
+                .and_then(|window| pointer::follow(app, &window))
                 .map_err(|e| e.to_string()),
         }
     }
@@ -127,9 +128,7 @@ impl Dock {
         let edge = self.edge().ok_or("The dock is off.")?;
         let window = app.get_webview_window(LABEL).ok_or("The dock window is not open.")?;
         let area = work_area(app, &window)?;
-        let (x, y, width, height) = place(edge, area, width, height);
-        window.set_size(LogicalSize::new(width, height)).map_err(|e| e.to_string())?;
-        window.set_position(LogicalPosition::new(x, y)).map_err(|e| e.to_string())?;
+        frame::set(&window, edge, place(edge, area, width, height)).map_err(|e| e.to_string())?;
         if !window.is_visible().unwrap_or(false) {
             window.show().map_err(|e| e.to_string())?;
         }
@@ -137,6 +136,109 @@ impl Dock {
             window.set_focus().map_err(|e| e.to_string())?;
         }
         Ok(())
+    }
+}
+
+mod frame {
+    use super::Edge;
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSAutoresizingMaskOptions, NSScreen, NSView, NSWindow};
+    use objc2_foundation::{NSPoint, NSRect, NSSize};
+    use tauri::WebviewWindow;
+
+    /// Moves and resizes the window in one step, and shows as much of its page as fits. The page never gets
+    /// narrower: it redraws a moment after it grows, which would make a dock on the right edge jump.
+    pub fn set(window: &WebviewWindow, edge: Edge, (x, y, width, height): (f64, f64, f64, f64)) -> tauri::Result<()> {
+        window.with_webview(move |webview| {
+            let Some(screen) = MainThreadMarker::new().and_then(|main| NSScreen::screens(main).firstObject()) else { return };
+            // SAFETY: this runs on the main thread with the dock's live window and web view.
+            let (dock, page) = unsafe { (&*webview.ns_window().cast::<NSWindow>(), &*webview.inner().cast::<NSView>()) };
+            let page_width = page.frame().size.width.max(width);
+            let left = if edge == Edge::Right { width - page_width } else { 0.0 };
+            page.setAutoresizingMask(NSAutoresizingMaskOptions::empty());
+            // Tauri measures down from the top of the first screen, and AppKit up from its bottom.
+            let origin = NSPoint::new(x, screen.frame().size.height - y - height);
+            dock.setFrame_display(NSRect::new(origin, NSSize::new(width, height)), false);
+            page.setFrame(NSRect::new(NSPoint::new(left, 0.0), NSSize::new(page_width, height)));
+        })
+    }
+}
+
+/// Tells the dock's page where the pointer is. WebKit sends a page no hover events until its window is
+/// the key one, and the dock is almost always beside another app that has the keyboard.
+mod pointer {
+    use objc2::rc::Retained;
+    use objc2::runtime::NSObject;
+    use objc2::{define_class, msg_send, AnyThread, DefinedClass, MainThreadMarker};
+    use objc2_app_kit::{NSEvent, NSTrackingArea, NSTrackingAreaOptions, NSView};
+    use objc2_foundation::NSRect;
+    use std::sync::OnceLock;
+    use tauri::{AppHandle, Emitter, WebviewWindow};
+
+    const EVENT: &str = "dock_pointer";
+
+    #[derive(Clone, serde::Serialize)]
+    struct Pointed {
+        left: f64,
+        right: f64,
+        bottom: f64,
+    }
+
+    define_class!(
+        #[unsafe(super(NSObject))]
+        #[name = "GrimoireDockPointer"]
+        #[ivars = AppHandle]
+        struct Pointer;
+
+        impl Pointer {
+            #[unsafe(method(mouseEntered:))]
+            fn entered(&self, event: &NSEvent) {
+                self.tell(Some(event));
+            }
+
+            #[unsafe(method(mouseMoved:))]
+            fn moved(&self, event: &NSEvent) {
+                self.tell(Some(event));
+            }
+
+            #[unsafe(method(mouseExited:))]
+            fn exited(&self, _event: &NSEvent) {
+                self.tell(None);
+            }
+        }
+    );
+
+    impl Pointer {
+        /// How far the pointer is from the window's left, right and bottom edges, or null once it leaves.
+        /// Both sides, because the window can change width before its page has caught up.
+        fn tell(&self, event: Option<&NSEvent>) {
+            let at = event.and_then(|event| {
+                let (point, width) = (event.locationInWindow(), event.window(MainThreadMarker::new()?)?.frame().size.width);
+                Some(Pointed { left: point.x, right: width - point.x, bottom: point.y })
+            });
+            let _ = self.ivars().emit_to(super::LABEL, EVENT, at);
+        }
+    }
+
+    pub fn follow(app: &AppHandle, window: &WebviewWindow) -> tauri::Result<()> {
+        // A tracking area doesn't keep its owner alive, so one owner serves every dock window.
+        static OWNER: OnceLock<Retained<Pointer>> = OnceLock::new();
+        let app = app.clone();
+        window.with_webview(move |webview| {
+            let owner = OWNER.get_or_init(|| {
+                let this = Pointer::alloc().set_ivars(app);
+                unsafe { msg_send![super(this), init] }
+            });
+            let options = NSTrackingAreaOptions::MouseEnteredAndExited
+                | NSTrackingAreaOptions::MouseMoved
+                | NSTrackingAreaOptions::ActiveAlways
+                | NSTrackingAreaOptions::InVisibleRect;
+            // SAFETY: this runs on the main thread with the dock's live web view, and the owner is never freed.
+            unsafe {
+                let area = NSTrackingArea::initWithRect_options_owner_userInfo(NSTrackingArea::alloc(), NSRect::ZERO, options, Some(owner), None);
+                (*webview.inner().cast::<NSView>()).addTrackingArea(&area);
+            }
+        })
     }
 }
 

@@ -18,6 +18,8 @@ const SLOT = 46;
 const PANEL_WIDTH = 384;
 const PANEL_HEIGHT = 600;
 const GAP = 8;
+/** Room beside the closed rail for a familiar's name, there only while the pointer is on the rail: the window blocks clicks even where it's clear. */
+const LABEL_WIDTH = 208;
 const CLOSE_MS = 190;
 const BLUR_GRACE_MS = 200;
 
@@ -35,6 +37,9 @@ export default function Dock() {
   const [phase, setPhase] = createSignal<Phase>("closed");
   const [selected, setSelected] = createSignal<string | null>(null);
   const [entered, setEntered] = createSignal(false);
+  const [pointing, setPointing] = createSignal(false);
+  // The familiar whose name shows, and the height its button is at.
+  const [named, setNamed] = createSignal<{ id: string; y: number } | null>(null, { equals: (a, b) => a?.id === b?.id && a?.y === b?.y });
   const chat = createChatStore(selected);
   const moods = createMoods();
   let blurTimer: number | undefined;
@@ -42,7 +47,7 @@ export default function Dock() {
   const panelVisible = () => phase() !== "closed";
 
   const railHeight = createMemo(() => PAD + agents().length * SLOT + PAD - 6);
-  const closedSize = () => ({ width: RAIL + PAD * 2, height: railHeight() + PAD * 2 });
+  const closedSize = () => ({ width: RAIL + PAD * 2 + (pointing() ? LABEL_WIDTH : 0), height: railHeight() + PAD * 2 });
   const openSize = () => ({ width: RAIL + GAP + PANEL_WIDTH + PAD * 2, height: Math.max(PANEL_HEIGHT, railHeight()) + PAD * 2 });
 
   let busyResizing: Promise<void> = Promise.resolve();
@@ -82,6 +87,27 @@ export default function Dock() {
   const openInGrimoire = async (id: string) => {
     await api.showMain(id).catch(() => undefined);
     void close();
+  };
+
+  const showName = (button?: Element | null) => {
+    const id = button?.getAttribute("data-id");
+    if (!button || !id) return setNamed(null);
+    const { top, height } = button.getBoundingClientRect();
+    setNamed({ id, y: top + height / 2 });
+  };
+
+  /** Follows the pointer from Rust: the page gets no hover events of its own while another app is in front. */
+  const onPointer = (at: { left: number; right: number; bottom: number } | null) => {
+    const x = at && (edge() === "left" ? at.left : window.innerWidth - at.right);
+    const over = at && x !== null ? document.elementFromPoint(x, window.innerHeight - at.bottom) : null;
+    const onRail = !!over?.closest(".dock-rail");
+    const button = over?.closest(".dock-agent");
+    // Between two buttons the last name stays, so moving along the rail doesn't blink.
+    if (button || !onRail) showName(button);
+    if (onRail === pointing()) return;
+    setPointing(onRail);
+    flush(); // closedSize() reads it.
+    if (phase() === "closed") void resize(closedSize(), false);
   };
 
   /** Applies a new list of familiars or of hidden ones, closing the chat if its familiar left. */
@@ -137,6 +163,7 @@ export default function Dock() {
       onEvent<{ agentId: string; model: string }>("agent_model", ({ agentId, model }) =>
         setAgents((list) => list.map((a) => (a.id === agentId ? { ...a, activeModel: model } : a))),
       ),
+      onEvent("dock_pointer", onPointer),
       onEvent<"left" | "right">("dock_edge", (next) => {
         setEdge(next);
         void resize(panelVisible() ? openSize() : closedSize(), false);
@@ -144,6 +171,7 @@ export default function Dock() {
       getCurrentWindow().onFocusChanged(({ payload: focused }) => {
         clearTimeout(blurTimer);
         if (focused) return;
+        if (!pointing()) showName();
         blurTimer = window.setTimeout(async () => {
           const stillAway = !document.hasFocus() && !(await getCurrentWindow().isFocused().catch(() => false));
           if (stillAway) void close();
@@ -161,9 +189,15 @@ export default function Dock() {
       void close();
     }
   };
+  // Tab moves the name along with the keyboard. Not on focus, which the first button gets whenever the window opens.
+  const onTabbed = (e: KeyboardEvent) => e.key === "Tab" && showName(document.activeElement?.closest(".dock-agent"));
   onSettled(() => {
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener("keyup", onTabbed);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("keyup", onTabbed);
+    };
   });
 
   const status = (agent: Agent) => (busy[agent.id] ? "Working" : unread[agent.id] ? "New reply" : runningModelName(agent));
@@ -174,11 +208,11 @@ export default function Dock() {
         <For each={agents()}>
           {(agent, index) => (
             <button
-              class={["dock-agent", { active: selected() === agent.id && panelVisible() }]}
+              class={["dock-agent", { active: selected() === agent.id && panelVisible(), named: named()?.id === agent.id }]}
+              data-id={agent.id}
               style={{ "--agent": agent.avatar.color, "--stagger": `${index() * 35}ms` }}
               aria-label={`${agent.name}, ${status(agent)}`}
               aria-pressed={selected() === agent.id && panelVisible() ? "true" : "false"}
-              title={`${agent.name}: ${status(agent)}`}
               onClick={() => void open(agent.id)}
             >
               <BotAvatar avatar={agent.avatar} size={36} mood={moods.mood(agent.id, !!busy[agent.id])} fluid />
@@ -189,6 +223,17 @@ export default function Dock() {
           )}
         </For>
       </nav>
+
+      <Show when={agents().find((a) => a.id === named()?.id)}>
+        {(agent) => (
+          <div class="dock-label" aria-hidden="true" style={{ top: `${named()?.y ?? 0}px` }}>
+            <span>{agent().name}</span>
+            <Show when={busy[agent().id] || unread[agent().id]}>
+              <small>{status(agent())}</small>
+            </Show>
+          </div>
+        )}
+      </Show>
 
       <Show when={panelVisible() && current()}>
         {(agent) => (
