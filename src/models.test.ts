@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { Agent, ModelOption } from "./api";
-import { effortName, modelListHint, modelName, runningModelName } from "./models";
+import { effortName, modelListHint, modelName, runningModelName, switchNotes } from "./models";
 
 const codex: ModelOption[] = [
   { id: "gpt-6.2-sol", name: "GPT-6.2-Sol", description: "", efforts: ["low"], defaultEffort: "low", isDefault: true },
@@ -47,4 +47,16 @@ test("coding agents point to their own row in Models & plans", () => {
 test("ACP shows the saved name and directs empty catalogs to setup", () => {
   expect(runningModelName({ provider: "acp", model: "Gemini CLI#unique-id" } as Agent)).toBe("Gemini CLI");
   expect(modelListHint("acp", [], "refresh")).toContain("Add an ACP agent");
+});
+
+test("switching provider says what stops working", () => {
+  const said = (from: Parameters<typeof switchNotes>[0], to: Parameters<typeof switchNotes>[0]) => switchNotes(from, to).join(" ");
+  expect(switchNotes("codex", "claude")).toHaveLength(1);
+  expect(switchNotes("ollama", "claude")).toHaveLength(1);
+  expect(said("claude", "antigravity")).toContain("Local connectors, check-ins");
+  expect(said("claude", "antigravity")).not.toContain("only chat");
+  expect(said("codex", "ollama")).toContain("only chat");
+  expect(said("codex", "ollama")).toContain("Local connectors, check-ins");
+  expect(said("antigravity", "ollama")).not.toContain("check-ins");
+  expect(said("codex", "acp")).toContain("its own tools");
 });

@@ -383,6 +383,10 @@ pub fn skip_reason(db: &Db, agent: &Agent, busy: bool, tools_on: bool, codex: Op
     if agent.host.is_some() {
         return Some(format!("{} runs on another Mac, where Grimoire's tools don't reach yet.", agent.name));
     }
+    // Its settings stay when the familiar switches to another provider.
+    if !agent.provider.codex_or_claude() {
+        return Some("Check-ins need a Claude or Codex familiar.".into());
+    }
     if !tools_on {
         return Some("Grimoire's tools are off, so a check-in couldn't act.".into());
     }
@@ -1613,6 +1617,8 @@ mod tests {
         let agent = familiar(&db, "a", Access::Workspace);
         assert_eq!(skip_reason(&db, &agent, false, true, None, now_ms()), None);
         assert!(skip_reason(&db, &agent, true, true, None, now_ms()).unwrap().contains("middle of a turn"));
+        let switched = Agent { provider: Provider::Ollama, ..agent.clone() };
+        assert!(skip_reason(&db, &switched, false, true, None, now_ms()).unwrap().contains("Claude or Codex"));
         assert!(skip_reason(&db, &agent, false, false, None, now_ms()).unwrap().contains("tools are off"));
         let remote = Agent { host: Some("studio.local".into()), ..agent.clone() };
         assert!(skip_reason(&db, &remote, false, true, None, now_ms()).unwrap().contains("another Mac"));

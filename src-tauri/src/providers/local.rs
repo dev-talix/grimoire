@@ -151,7 +151,11 @@ impl Local {
         if let Some(memory) = crate::memory::session_prompt(agent) {
             messages.insert(0, json!({"role":"system", "content":memory}));
         }
-        messages.push(json!({"role":"user", "content":prompt}));
+        match messages.last_mut().filter(|last| last["role"] == "user") {
+            // An earlier message got no reply. Some models refuse two messages in a row from one side.
+            Some(last) => last["content"] = json!(format!("{}\n\n{prompt}", last["content"].as_str().unwrap_or_default())),
+            None => messages.push(json!({"role":"user", "content":prompt})),
+        }
         let (cancel, stopped) = oneshot::channel();
         let key = key.to_string();
         let local = self.clone();
@@ -190,30 +194,77 @@ impl Local {
     }
 }
 
+/// The most messages a turn carries from earlier in its chat.
+const HISTORY: usize = 24;
+
+/// The latest messages in the chat of `message_id`, from before it, the person's and the familiar's in turn.
 // Read only the selected chat. A later queued prompt must never reach the current turn.
 pub fn history(db: &Db, message_id: i64) -> Result<Vec<Value>, String> {
-    db.with(|c| {
+    // A coding agent's reply has a row for each stretch of text between its tools, so read more than HISTORY rows.
+    // Results still waiting in pending_notes reach the turn on their own.
+    let mut rows: Vec<(i64, i64, String, String)> = db.with(|c| {
         let mut stmt = c.prepare_cached(
-            "SELECT role, text FROM messages WHERE chat_id = (SELECT chat_id FROM messages WHERE id = ?1)
-             AND status = 'done' AND (role = 'assistant' OR (role = 'user' AND id < ?1))
-             ORDER BY id DESC LIMIT 24",
+            "SELECT CASE role WHEN 'user' THEN COALESCE(updated_at, created_at) ELSE created_at END, id, role, text FROM messages m
+             WHERE chat_id = (SELECT chat_id FROM messages WHERE id = ?1)
+             AND status = 'done' AND (role = 'assistant' OR (role = 'user' AND id < ?1)) AND TRIM(text) != ''
+             AND NOT EXISTS (SELECT 1 FROM pending_notes n WHERE n.chat_id = m.chat_id AND n.created_at = m.created_at AND n.text = m.text)
+             ORDER BY id DESC LIMIT 200",
         )?;
-        let rows = stmt.query_map([message_id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;
-        // Queued prompts can have smaller row ids than the replies to earlier prompts.
-        let mut replies = std::collections::VecDeque::new();
-        let mut history = Vec::new();
-        for row in rows {
-            let (role, text) = row?;
-            if role == "assistant" {
-                replies.push_back(text);
-            } else if let Some(reply) = replies.pop_front() {
-                history.push(json!({"role":"assistant", "content":reply}));
-                history.push(json!({"role":"user", "content":text}));
-            }
+        let rows = stmt.query_map([message_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+        rows.collect()
+    })?;
+    // A queued prompt has a smaller row id than the reply it waited for, and is updated when its own turn starts.
+    rows.sort();
+    let mut turns: Vec<(String, String)> = Vec::new();
+    for (_, _, role, text) in rows {
+        match turns.last_mut().filter(|(last, _)| *last == role) {
+            // A coding agent can write a lot between its tools, too much for a small local model.
+            Some((_, said)) => *said = shortened(&role, &format!("{said}\n\n{text}")),
+            None => turns.push((role, text)),
         }
-        history.reverse();
-        Ok(history)
-    })
+    }
+    let recent = turns.split_off(turns.len().saturating_sub(HISTORY));
+    Ok(recent.into_iter().skip_while(|(role, _)| role == "assistant").map(|(role, text)| json!({"role":role, "content":text})).collect())
+}
+
+/// `text` cut to MESSAGE characters: the start of a message, or the end of a reply, where its answer is.
+fn shortened(role: &str, text: &str) -> String {
+    let over = text.chars().count().saturating_sub(MESSAGE);
+    match (over, role) {
+        (0, _) => text.to_string(),
+        (_, "assistant") => format!("(cut) …{}", text.chars().skip(over).collect::<String>()),
+        _ => format!("{}… (cut)", text.chars().take(MESSAGE).collect::<String>()),
+    }
+}
+
+/// The most characters a handover carries.
+const HANDOVER: usize = 24_000;
+/// The most characters of one message in a handover, and of messages joined into one.
+const MESSAGE: usize = 4_000;
+
+/// The chat's latest messages as text, for a turn that starts a new session in a chat that already has some,
+/// like the first one after the familiar switched providers. None when there's nothing to pass on.
+pub fn handover(db: &Db, message_id: i64) -> Result<Option<String>, String> {
+    let mut lines: Vec<String> = Vec::new();
+    let mut size = 0;
+    for message in history(db, message_id)?.iter().rev() {
+        let role = message["role"].as_str().unwrap_or_default();
+        let who = if role == "user" { "Message to you" } else { "Your reply" };
+        let line = format!("{who}: {}", shortened(role, message["content"].as_str().unwrap_or_default()));
+        size += line.chars().count();
+        if size > HANDOVER {
+            break;
+        }
+        lines.insert(0, line);
+    }
+    Ok((!lines.is_empty()).then(|| {
+        format!(
+            "(Grimoire: this chat began in another session. Here are its latest messages, oldest first, so you can carry it on. \
+             Use them as context and reply only to the new message, which comes after them.)\n\
+             <earlier_messages>\n{}\n</earlier_messages>",
+            lines.join("\n\n")
+        )
+    }))
 }
 
 async fn reply(provider: &Provider, model: &str, messages: Vec<Value>, tx: &EventTx) -> Result<(), String> {

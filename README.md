@@ -185,6 +185,29 @@ up to 12 recent exchanges and the familiar's memory. The provider may charge for
 These familiars can't use files, tools or remote hosts. If the model disappears or OpenCode
 can't confirm that tools are off, Grimoire stops the turn before sending your message.
 
+### Switch a familiar's provider
+
+Open a familiar's settings, choose another **Provider** and model, then click **Save changes**. It keeps
+its name, look, coven, workspace, memory, skills, connectors, budget, rituals and chats. The form says
+what stops working on the new provider before you save. Those settings stay, and work again if you
+switch back:
+
+- Local connectors, check-ins and chat reviews need Codex or Claude. So does a familiar on another
+  computer, which can switch only between those two.
+- Chat-only providers can't use files, commands, apps, connectors, skills, projects or attachments.
+
+The new provider starts a session of its own in each chat. Your next message there carries the text of
+the latest messages, up to about 24,000 characters, with long ones cut. It leaves out older messages,
+attached files and what tools returned. The same happens when you switch back, because Grimoire
+doesn't return to the earlier session. In a room, the familiar reads the room again on its next turn.
+
+The open chat shows a line like "Switched to Claude" where the new provider takes over.
+
+You can't switch while the familiar is replying in a chat or a room, or during a check-in. Wait for it to
+finish or stop it first. A helper that's already running finishes on the old provider.
+
+### Other providers
+
 For **ACP agents**, open **Settings > Models & plans > Browse agents**. Search the
 [ACP Registry](https://agentclientprotocol.com/get-started/registry) or choose **Local ACP command**.
 Review the executable and arguments before adding it. Install the executable or package runner
@@ -448,7 +471,8 @@ Codex, Claude, Antigravity, Grok Build, OpenCode and Muse Code familiars on this
 Each familiar keeps a list of chats. The chat header shows the current chat's title, which comes from
 the first message you send in it. Click the title to filter past chats, open one, rename or delete it,
 or start a new chat (the pencil button does that too). Opening an older chat picks its conversation
-back up: your next message resumes that chat's Codex thread or Claude session. Deleting the open chat
+back up: your next message resumes that chat's Codex thread or Claude session, unless you
+[switched provider](#switch-a-familiars-provider) since. Deleting the open chat
 switches to the newest one left. You can't switch chats while the familiar is replying. Rituals and
 spells post into the familiar's current chat.
 
@@ -1036,7 +1060,8 @@ bunx tauri icon app-icon.png    # then delete the android and ios folders it add
 - **Sessions.** Each chat saves its Codex thread ID or Claude session ID, so a restart resumes the
   same conversation. "New chat" starts a chat with no session; opening an older chat loads its
   session for the next turn. The current chat's session is also kept on the familiar, which is what
-  the providers resume.
+  the providers resume. Switching provider clears them all, and the first turn in each chat hands the new
+  provider its latest messages.
 - **Search.** Messages are indexed in an SQLite FTS5 table that triggers keep in sync as messages are
   added, streamed, and deleted. Tool and error rows aren't indexed.
 - **Streaming.** Text goes to the window at most every 50 ms and to SQLite every 750 ms and at the

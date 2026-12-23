@@ -416,6 +416,10 @@ pub fn open_run(db: &Db, goal: &str, origin: &str, home: Option<&str>) -> Result
     if goal.chars().count() > GOAL_MAX {
         return Err(format!("Keep the goal under {GOAL_MAX} characters, and let the chief ask for details."));
     }
+    // It may have switched to a provider without tools since it was picked.
+    if let Some(chief) = db.get_agent(&config.agent_id)?.filter(|a| !can_use_tools(a)) {
+        return Err(format!("{} can't lead a goal on its current provider, which has no tools. Change its provider or pick another chief of staff.", chief.name));
+    }
     let now = now_ms();
     let run = Run {
         id: uuid::Uuid::new_v4().to_string(),
@@ -1049,6 +1053,8 @@ mod tests {
         // The same settings keep the grant; a change issues a new one.
         assert_eq!(save(&db, input(Autonomy::Ask, &["w1", "w2"], 4)).unwrap().unwrap().grant_id, saved.grant_id);
         assert_ne!(save(&db, input(Autonomy::Ask, &["w1"], 4)).unwrap().unwrap().grant_id, saved.grant_id);
+        db.with(|c| c.execute("UPDATE agents SET provider = 'ollama' WHERE id = 'c'", [])).unwrap();
+        assert!(open_run(&db, "Goal", "panel", None).unwrap_err().contains("no tools"), "it switched provider");
         let off = ConfigInput { agent_id: None, ..input(Autonomy::Auto, &[], 1) };
         assert_eq!(save(&db, off).unwrap(), None);
         assert_eq!(load(&db).unwrap(), None);

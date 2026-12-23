@@ -126,6 +126,9 @@ impl From<link::NewFamiliar> for NewAgent {
 #[serde(rename_all = "camelCase")]
 struct AgentChanges {
     name: String,
+    /// Left out keeps the provider.
+    #[serde(default)]
+    provider: Option<Provider>,
     model: Option<String>,
     access: Access,
     avatar: Avatar,
@@ -339,8 +342,10 @@ async fn update_agent(
     link::local_only(&agent_id)?;
     let mut agent = state.db.get_agent(&agent_id)?.ok_or("That familiar no longer exists.")?;
     changes.avatar.validate()?;
+    let switched = changes.provider.as_ref().is_some_and(|p| *p != agent.provider);
+    agent.provider = changes.provider.unwrap_or(agent.provider);
     providers::local::validate(&agent.provider, changes.model.as_deref(), agent.host.as_deref())?;
-    if agent.provider == Provider::Acp && changes.access == Access::Full {
+    if agent.provider == Provider::Acp && (switched || changes.access == Access::Full) {
         providers::acp_registry::resolve(&state.db, changes.model.as_deref().unwrap_or_default(), &changes.access)?;
     }
     let settings_changed = agent.model != clean_model(changes.model.clone()) || agent.access != changes.access;
@@ -350,6 +355,13 @@ async fn update_agent(
     agent.avatar = changes.avatar;
     agent.effort = clean_effort(changes.effort)?;
     agent.coven_id = next_coven(&state.db, agent.coven_id.take(), changes.coven_id)?;
+    if switched {
+        state.runtime.switch_provider(&agent)?;
+        agent.session_id = None;
+        agent.active_model = None;
+        let _ = app.emit("agents_changed", ());
+        return Ok(agent);
+    }
     state.db.update_agent(&agent)?;
     if settings_changed {
         if agent.provider == Provider::Acp {

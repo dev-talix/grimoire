@@ -641,7 +641,10 @@ impl<S: Speaker> Rooms<S> {
     async fn turn(&self, room_id: &str, agent_id: &str) {
         let Ok(Some(room)) = get(&self.db, room_id) else { return };
         let Some(member) = room.members.iter().find(|m| m.agent_id == agent_id).cloned() else { return };
+        // Set before the turn reads the familiar, so its provider can't change under the turn.
+        let _ = set_speaking(&self.db, room_id, agent_id, true);
         let outcome = self.speak(&room, &member).await;
+        let _ = set_speaking(&self.db, room_id, agent_id, false);
         let TurnOutcome::Done(reply) = outcome else { return };
         let passes: Vec<&Member> = mentions(&reply, &room.members)
             .into_iter()
@@ -717,7 +720,6 @@ impl<S: Speaker> Rooms<S> {
         let mut writer = Writer::new(self, room, member, &agent, &prompt);
         let (tx, rx) = mpsc::unbounded_channel();
         let key = lane.key.clone();
-        let _ = set_speaking(&self.db, &room.id, &agent.id, true);
         let outcome = match self.speaker.start(agent.clone(), lane, prompt.clone(), tx).await {
             Ok(()) => {
                 if self.floors().is_ok_and(|f| f.get(&room.id).is_some_and(|f| f.stopped)) {
@@ -731,7 +733,6 @@ impl<S: Speaker> Rooms<S> {
         if matches!(outcome, TurnOutcome::Done(_) | TurnOutcome::Stopped) {
             let _ = set_seen(&self.db, &room.id, &agent.id, covered);
         }
-        let _ = set_speaking(&self.db, &room.id, &agent.id, false);
         // The room or the familiar was deleted during this turn, and left its lane for the turn to let go of.
         let gone = get(&self.db, &room.id).is_ok_and(|r| r.is_none()) || self.db.get_agent(&agent.id).is_ok_and(|a| a.is_none());
         if gone {

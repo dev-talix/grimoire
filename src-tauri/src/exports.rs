@@ -18,7 +18,7 @@ use tauri_plugin_dialog::DialogExt;
 
 pub const VERSION: u32 = 1;
 const MAX_FILE: u64 = 64 * 1024 * 1024;
-const HISTORY_ROLES: [&str; 5] = ["user", "assistant", "tool", "error", "divider"];
+const HISTORY_ROLES: [&str; 6] = ["user", "assistant", "tool", "error", "divider", crate::db::SWITCH_ROLE];
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]

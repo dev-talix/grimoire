@@ -274,11 +274,12 @@ impl Claude {
         });
     }
 
-    pub fn forget_idle(&self) {
+    /// Ends the processes that aren't in a turn: every familiar's, or only those `of` one, in any of its chats.
+    pub fn forget_idle(&self, of: Option<&str>) {
         let idle: Vec<String> = self
             .processes
             .lock()
-            .map(|map| map.iter().filter(|(_, p)| p.route.lock().map(|r| r.is_none()).unwrap_or(false)).map(|(id, _)| id.clone()).collect())
+            .map(|map| map.iter().filter(|(key, p)| of.is_none_or(|id| crate::side::split(key).0 == id) && p.route.lock().map(|r| r.is_none()).unwrap_or(false)).map(|(id, _)| id.clone()).collect())
             .unwrap_or_default();
         for id in idle {
             self.forget(&id);
