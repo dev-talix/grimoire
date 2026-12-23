@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { existsSync } from "node:fs";
 import { addedFor, connectorStatus, ELSEWHERE, filterCatalog, filterElsewhere, suggestConnectors, toggleId, type CatalogEntry, type Connector } from "./connectors";
 
 const entry = (id: string, apps: string[]): CatalogEntry => ({ id, name: id, url: `https://mcp.${id}.com/mcp`, description: "", apps, exactApps: false, tokenHelp: null, docs: null });
@@ -67,6 +68,11 @@ describe("filterElsewhere", () => {
     expect(filterElsewhere("private")[0]?.setup).toBe("url");
     expect(filterElsewhere("WhatsApp")[0]?.section).toBe("channels");
     expect(filterElsewhere("tailnet")[0]?.section).toBe("links");
+  });
+
+  test("has a logo for every one", () => {
+    const file = (name: string) => existsSync(new URL(`./assets/connectors/${name}.svg`, import.meta.url));
+    expect(ELSEWHERE.filter((e) => !file(e.logo) && !file(`${e.logo}-color`)).map((e) => e.name)).toEqual([]);
   });
 
   test("never presents an app as connected or addable", () => {

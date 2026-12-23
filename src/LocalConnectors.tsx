@@ -2,6 +2,7 @@ import { listen } from "@tauri-apps/api/event";
 import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { api, errorText, onEvent, onMountAsync, type Agent } from "./api";
 import { eligibleAgents, localApi, localStatus, LOCAL_CONNECTORS_CHANGED, parseArgs, parseEnv, type LocalPreset, type LocalServer } from "./localServers";
+import ConnectorTile from "./ConnectorTile";
 import { ConfirmAction } from "./Shield";
 import { Toggle } from "./ui";
 import "./connectors.css";
@@ -92,9 +93,7 @@ export default function LocalConnectors(props: { agents: Agent[] }) {
             {(s) => (
               <div class="local-server">
                 <div class="list-row connector-row">
-                  <span class={["connector-tile", { on: !s.problem && !s.missingEnv.length && s.agents.length > 0 }]} aria-hidden="true">
-                    {s.name.charAt(0).toUpperCase()}
-                  </span>
+                  <ConnectorTile name={s.name} logo={s.preset} on={!s.problem && !s.missingEnv.length && s.agents.length > 0} />
                   <div class="list-main">
                     <span class="list-title">{s.name}</span>
                     <span class="list-sub" title={[s.command, ...s.args].join(" ")}>

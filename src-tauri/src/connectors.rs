@@ -1155,6 +1155,14 @@ mod tests {
     }
 
     #[test]
+    fn every_known_service_has_a_logo() {
+        let logos = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../src/assets/connectors");
+        let known = CATALOG.iter().map(|e| e.id).chain(crate::local_connectors::PRESETS.iter().map(|p| p.id));
+        let missing: Vec<_> = known.filter(|id| !["", "-color"].iter().any(|kind| ["svg", "png"].iter().any(|ext| logos.join(format!("{id}{kind}.{ext}")).is_file()))).collect();
+        assert!(missing.is_empty(), "add a logo to src/assets/connectors for {missing:?}");
+    }
+
+    #[test]
     fn catalog_entries_are_valid_and_unique() {
         let mut ids: Vec<&str> = CATALOG.iter().map(|e| e.id).collect();
         ids.sort();
