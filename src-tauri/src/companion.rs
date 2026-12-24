@@ -59,6 +59,12 @@ pub trait Actions: Send + Sync {
     fn send_with(&self, _agent_id: &str, _text: String, _source: &str, _staged: crate::attachments::Staged) -> Result<Message, String> {
         Err("Attachments can't be sent from here.".into())
     }
+    /// Sends what the person said on a voice call.
+    fn send_call(&self, _agent_id: &str, _text: String, _source: &str) -> Result<Message, String> {
+        Err("Calls can't be made from here.".into())
+    }
+    /// Whether the person on a call hears the reply to their message. If not, it goes in the chat.
+    fn heard(&self, _agent_id: &str, _message_id: i64, _heard: bool) {}
     /// Stops the familiar's current turn and drops the messages queued behind it.
     fn stop(&self, _agent_id: &str) -> BoxFuture<'_, Result<(), String>> {
         Box::pin(async { Err("Familiars can't be stopped from here.".into()) })
@@ -779,7 +785,7 @@ impl Companion {
         let name = self.mark_seen(&phone).unwrap_or_else(|| "your phone".into());
         let parts: Vec<&str> = head.path["/api/".len()..].split('/').collect();
         let result = match (head.method.as_str(), parts.as_slice()) {
-            ("GET", ["hello"]) => Ok(json!({ "mac": self.mac, "device": name, "deviceId": phone, "version": env!("CARGO_PKG_VERSION"), "companionVersion": 2 })),
+            ("GET", ["hello"]) => Ok(json!({ "mac": self.mac, "device": name, "deviceId": phone, "version": env!("CARGO_PKG_VERSION"), "companionVersion": 3 })),
             ("POST", ["unpair"]) => self.remove(&phone).await.map(|_| json!({})),
             ("GET", ["push"]) => self.push_settings(&phone, None),
             ("POST", ["push"]) => self.push_settings(&phone, Some(&request.body)),
@@ -799,6 +805,7 @@ impl Companion {
             }
             ("GET", ["familiars", id, "messages"]) => self.messages(id, &head.query),
             ("POST", ["familiars", id, "messages"]) => self.send(id, &name, &request.body),
+            ("POST", ["familiars", id, "heard"]) => self.heard(id, &request.body),
             ("POST", ["familiars", id, "stop"]) => self.stop(id, &request.body).await,
             ("GET", ["events"]) => {
                 let batch = self.events(&phone, &head.query).await;
@@ -1022,6 +1029,9 @@ impl Companion {
             text: String,
             #[serde(default)]
             attachment: Option<File>,
+            /// Said on a voice call, so it stays out of the chat.
+            #[serde(default)]
+            call: bool,
         }
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
@@ -1038,6 +1048,9 @@ impl Companion {
         if text.chars().count() > MAX_TEXT_CHARS {
             return Err(format!("Keep a message under {MAX_TEXT_CHARS} characters."));
         }
+        if send.call {
+            return self.actions.send_call(id, text, &format!("From {phone}")).and_then(to_value).map(phone_message);
+        }
         let Some(file) = send.attachment else {
             return self.actions.send(id, text, &format!("From {phone}")).and_then(to_value).map(phone_message);
         };
@@ -1050,6 +1063,19 @@ impl Companion {
             crate::attachments::unstage(&self.attachments, &staged.token);
         }
         sent.and_then(to_value).map(phone_message)
+    }
+
+    fn heard(&self, id: &str, body: &[u8]) -> Result<Value, String> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Heard {
+            message_id: i64,
+            heard: bool,
+        }
+        self.familiar_here(id)?;
+        let Heard { message_id, heard } = serde_json::from_slice(body).map_err(|_| "Bad request.")?;
+        self.actions.heard(id, message_id, heard);
+        Ok(json!({}))
     }
 
     /// Stops a familiar's turn on this Mac. The body is `{}`.
@@ -1111,6 +1137,14 @@ impl Actions for AppActions {
 
     fn send_with(&self, agent_id: &str, text: String, source: &str, staged: crate::attachments::Staged) -> Result<Message, String> {
         self.runtime.send_with(agent_id, text, Some(source), staged)
+    }
+
+    fn send_call(&self, agent_id: &str, text: String, source: &str) -> Result<Message, String> {
+        self.runtime.send_call(agent_id, text, source)
+    }
+
+    fn heard(&self, agent_id: &str, message_id: i64, heard: bool) {
+        self.runtime.heard(agent_id, message_id, heard);
     }
 
     fn stop(&self, agent_id: &str) -> BoxFuture<'_, Result<(), String>> {
@@ -1319,6 +1353,8 @@ mod tests {
         closed: Mutex<Vec<(String, bool, Option<Edits>)>>,
         with_files: Mutex<Vec<(String, String)>>,
         stopped: Mutex<Vec<String>>,
+        said: Mutex<Vec<(String, String, String)>>,
+        heard: Mutex<Vec<(String, i64, bool)>>,
     }
 
     impl Actions for FakeActions {
@@ -1334,6 +1370,13 @@ mod tests {
         fn send(&self, agent_id: &str, text: String, source: &str) -> Result<Message, String> {
             self.sent.lock().unwrap().push((agent_id.into(), text.clone(), source.into()));
             Ok(Message { id: 1, agent_id: agent_id.into(), role: "user".into(), text, status: "done".into(), source: Some(source.into()), created_at: 0, updated_at: None, attachments: Vec::new() })
+        }
+        fn send_call(&self, agent_id: &str, text: String, source: &str) -> Result<Message, String> {
+            self.said.lock().unwrap().push((agent_id.into(), text.clone(), source.into()));
+            Ok(Message { id: 3, agent_id: agent_id.into(), role: crate::calls::HEARD.into(), text, status: "done".into(), source: Some(source.into()), created_at: 0, updated_at: None, attachments: Vec::new() })
+        }
+        fn heard(&self, agent_id: &str, message_id: i64, heard: bool) {
+            self.heard.lock().unwrap().push((agent_id.into(), message_id, heard));
         }
         /// Refuses "lm" the way the runtime refuses a local model. Leaves the staged file in place.
         fn send_with(&self, agent_id: &str, text: String, source: &str, staged: Staged) -> Result<Message, String> {
@@ -1599,7 +1642,7 @@ mod tests {
         let hello = serde_json::from_str::<Value>(&body).unwrap();
         assert_eq!(hello["device"], "Pocket");
         assert_eq!(hello["deviceId"], phones[0].id);
-        assert_eq!(hello["companionVersion"], 2);
+        assert_eq!(hello["companionVersion"], 3);
 
         // The code is used up.
         let again = call(&address, "POST", "/api/pair", None, Some(json!({ "code": "ABCD2345", "name": "Other" }))).await;
@@ -1924,6 +1967,27 @@ mod tests {
         let (status, body) = send("ada", json!({ "text": "big", "attachment": { "name": "big.bin", "data": b64(&[limit, vec![7]].concat()) } })).await;
         assert_eq!((status, body.contains("4 MB")), (400, true), "{body}");
         assert!(staged_files(&s.attachments).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_call_is_sent_apart_from_messages() {
+        let s = setup();
+        familiar(&s.db, "ada");
+        let (address, token) = paired(&s).await;
+        let post = |path: &'static str, body: Value| {
+            let (address, token) = (address.clone(), token.clone());
+            async move { call(&address, "POST", path, Some(&token), Some(body)).await }
+        };
+        let (status, body) = post("/api/familiars/ada/messages", json!({ "text": " what's next? ", "call": true })).await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["role"], "heard");
+        assert_eq!(*s.actions.said.lock().unwrap(), [("ada".into(), "what's next?".into(), "From Pocket".into())]);
+        assert!(s.actions.sent.lock().unwrap().is_empty());
+
+        assert_eq!(post("/api/familiars/ada/heard", json!({ "messageId": 3, "heard": false })).await.0, 200);
+        assert_eq!(*s.actions.heard.lock().unwrap(), [("ada".into(), 3, false)]);
+        assert_eq!(post("/api/familiars/ada/heard", json!({ "messageId": 3 })).await.0, 400);
+        assert_eq!(post("/api/familiars/nobody/heard", json!({ "messageId": 3, "heard": true })).await.0, 400);
     }
 
     #[tokio::test]

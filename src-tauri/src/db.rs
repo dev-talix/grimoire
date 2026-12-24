@@ -1032,12 +1032,21 @@ impl Db {
         })
     }
 
-    /// A page of the familiar's current chat, oldest first.
+    pub fn message(&self, id: i64) -> Result<Option<Message>, String> {
+        self.with(|c| {
+            c.prepare_cached("SELECT id, agent_id, role, text, status, created_at, source, updated_at FROM messages WHERE id = ?1")?
+                .query_row([id], row_to_message)
+                .optional()
+        })
+    }
+
+    /// A page of the familiar's current chat, oldest first, without what was said on calls.
     pub fn list_messages(&self, agent_id: &str, before_id: Option<i64>, limit: i64) -> Result<Vec<Message>, String> {
         self.with(|c| {
             let mut stmt = c.prepare_cached(
                 "SELECT id, agent_id, role, text, status, created_at, source, updated_at FROM messages
-                 WHERE chat_id = (SELECT chat_id FROM agents WHERE id = ?1) AND id < ?2 ORDER BY id DESC LIMIT ?3",
+                 WHERE chat_id = (SELECT chat_id FROM agents WHERE id = ?1) AND id < ?2 AND role NOT IN ('heard', 'spoken')
+                 ORDER BY id DESC LIMIT ?3",
             )?;
             let rows = stmt.query_map(params![agent_id, before_id.unwrap_or(i64::MAX), limit], row_to_message)?;
             let mut messages: Vec<Message> = rows.collect::<rusqlite::Result<_>>()?;

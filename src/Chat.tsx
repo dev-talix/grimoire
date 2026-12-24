@@ -314,7 +314,7 @@ export default function Chat(props: {
   const workingSince = () => {
     for (let i = messages().length - 1; i >= 0; i--) {
       const m = messages()[i];
-      if (m.role === "user" && m.status !== "queued") return m.createdAt;
+      if ((m.role === "user" || m.role === "heard") && m.status !== "queued") return m.createdAt;
     }
     return null;
   };

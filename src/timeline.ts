@@ -80,6 +80,7 @@ export function buildRows(messages: readonly Message[], previous: Map<string, Ro
     tools = [];
   };
   for (const message of messages) {
+    if (message.role === "heard" || message.role === "spoken") continue;
     if (message.role === "tool") {
       tools.push(message);
       continue;
@@ -105,7 +106,7 @@ export function turnInfo(messages: readonly Message[]): Map<number, TurnInfo> {
     lastAgentId = null;
   };
   for (const message of messages) {
-    if (message.role === "user") {
+    if (message.role === "user" || message.role === "heard") {
       close();
       startedAt = message.createdAt;
     } else if (message.role === "assistant") {

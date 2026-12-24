@@ -28,6 +28,12 @@ describe("tool summaries", () => {
 });
 
 describe("rows", () => {
+  test("leave out what was said on a call, and time what it posted from the question", () => {
+    const list = [message(1, "user"), message(2, "assistant"), message(3, "heard", "What's on?", 50_000), message(4, "spoken", "Two things.", 52_000), message(5, "assistant", "- Review", 53_000)];
+    expect(buildRows(list, new Map()).map((r) => r.key)).toEqual(["user:1", "assistant:2", "assistant:5"]);
+    expect(turnInfo(list).get(5)).toEqual({ startedAt: 50_000, endsTurn: true });
+  });
+
   test("groups consecutive tool calls and reuses unchanged rows", () => {
     const list = [message(1, "user"), message(2, "tool", "$ ls"), message(3, "tool", "$ pwd"), message(4, "assistant")];
     const first = buildRows(list, new Map());
