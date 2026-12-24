@@ -784,6 +784,8 @@ pub struct TurnWriter<'a> {
     last_text: String,
     /// Whether the latest row this turn wrote is a reply, not a tool.
     replied: bool,
+    /// Whether the provider has said or done anything, which shows it took the message.
+    answered: bool,
     paused: bool,
     provider: Provider,
     /// "you", "ritual", or "spell".
@@ -814,6 +816,7 @@ impl<'a> TurnWriter<'a> {
             segment: None,
             last_text: String::new(),
             replied: false,
+            answered: false,
             paused: false,
             provider: agent.provider.clone(),
             origin: "you",
@@ -843,6 +846,7 @@ impl<'a> TurnWriter<'a> {
     }
 
     fn append(&mut self, chunk: &str) {
+        self.answered = true;
         let segment = match self.segment.as_mut() {
             Some(segment) => segment,
             None => {
@@ -886,6 +890,7 @@ impl<'a> TurnWriter<'a> {
     }
 
     fn tool(&mut self, label: &str) {
+        self.answered = true;
         self.end_segment("done");
         self.replied = false;
         // An empty label is a tool that adds its own row, like asking another familiar.
@@ -954,7 +959,13 @@ impl<'a> TurnWriter<'a> {
     }
 
     fn clear_delivered_notes(&self, held: &[i64], outcome: &TurnOutcome) {
-        if !held.is_empty() && !self.paused && (!self.provider.text_only() || matches!(outcome, TurnOutcome::Done(_))) {
+        let done = matches!(outcome, TurnOutcome::Done(_));
+        let delivered = match self.provider {
+            // Its CLI starts, signs in and opens the chat during the turn, and any of that can fail.
+            Provider::Agent(_) => done || self.answered,
+            _ => done || !self.provider.text_only(),
+        };
+        if !held.is_empty() && !self.paused && delivered {
             clear_notes(self.db, held);
         }
     }
@@ -1196,6 +1207,27 @@ mod tests {
         let outcome = retry.close("done");
         retry.clear_delivered_notes(&held, &outcome);
         assert_eq!(turn_notes(&db, &agent), (vec![], vec![]));
+    }
+
+    #[tokio::test]
+    async fn held_messages_wait_until_a_coding_agent_answers() {
+        let (db, agent) = setup();
+        let agent = Agent { provider: Provider::Agent(crate::db::AgentCli::Grok), ..agent };
+        hold(&db, "a", None, "Done.", "Reply from Scribe").unwrap();
+        let (notes, held) = turn_notes(&db, &agent);
+        let sink = Recorder::default();
+        for (events, left) in [
+            (vec![ProviderEvent::Failed("Sign in to Grok Build".into())], &notes[..]),
+            (vec![ProviderEvent::Session("s".into()), ProviderEvent::Stopped], &notes[..]),
+            (vec![ProviderEvent::Delta("Thanks".into()), ProviderEvent::Stopped], &[]),
+        ] {
+            let (tx, rx) = mpsc::unbounded_channel();
+            events.into_iter().for_each(|event| tx.send(event).unwrap());
+            let mut writer = TurnWriter::new(&db, &sink, &agent);
+            let outcome = stream_turn(&mut writer, rx).await;
+            writer.clear_delivered_notes(&held, &outcome);
+            assert_eq!(turn_notes(&db, &agent).0, left);
+        }
     }
 
     #[test]
