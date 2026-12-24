@@ -2,7 +2,7 @@ import { directory, type Mac } from "./directory";
 import { createEffect, createMemo, createSignal, flush, For, onCleanup, onSettled, Show } from "solid-js";
 import { renderMarkdown } from "../markdownCore";
 import { useMac, errorText, savedMic, savedVoice, saveMic, saveVoice, type Familiar, type Message } from "./api";
-import { CallBar, CallIcon } from "./Call";
+import { CallBar, CallIcon } from "../CallBar";
 import { device, haptic, keepScreenAwake, native } from "./native";
 import { type AudioPhase, MAX_MESSAGE_CHARS, type RestoreFileMode, type Sound, callNumber, canSubmit, displayModel, encodeFile, formatStamp, messageStatus, plainPreview, smallerPhoto, timeAgo, uploadLimit, voiceAnswer, voiceProgress } from "./logic";
 import { FamiliarFace } from "./Face";
@@ -699,7 +699,9 @@ export function Conversation(props: {
       </Show>
       <Show when={handsFree()}>
         <CallBar
-          familiar={props.familiar}
+          name={props.familiar.name}
+          face={<FamiliarFace familiar={props.familiar} size={38} working={audio() === "waiting"} />}
+          device="phone"
           phase={audio()}
           muted={muted()}
           sound={sound()}

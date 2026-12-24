@@ -14,6 +14,8 @@ import { ReplyCharts, ReplyOutputs } from "./ReplyOutputs";
 import { HostBadge, Sheet } from "./ui";
 import { homeOffline, isRemote, offlineNotice, remoteDeleteNotice, remoteSideLabel } from "./linked";
 import SideConversation from "./SideConversation";
+import { createCall } from "./call";
+import { CallBar, CallIcon } from "./CallBar";
 import { effortName, runningModelName } from "./models";
 import {
   CheckIcon,
@@ -397,8 +399,11 @@ export default function Chat(props: {
   onMountAsync(async (keep) => {
     keep(await onEvent("memory_changed", () => void refreshSuggestions()));
     keep(
-      await onEvent<{ agentId: string }>("chats_changed", ({ agentId }) => {
-        if (agentId === props.agent.id) void refreshChats();
+      await onEvent<{ agentId: string; switched: boolean }>("chats_changed", ({ agentId, switched }) => {
+        if (agentId !== props.agent.id) return;
+        // What's said goes to the current chat, so a call can't carry on into another one.
+        if (switched) call.end();
+        void refreshChats();
       }),
     );
   });
@@ -407,6 +412,7 @@ export default function Chat(props: {
     () => props.agent.id,
     () => {
       stickToBottom = true;
+      call.end();
       setActionError("");
       setChatsOpen(false);
       closeDelete();
@@ -574,6 +580,24 @@ export default function Chat(props: {
     setListening(true);
   };
 
+  const call = createCall({
+    agent: () => props.agent,
+    busy: () => props.busy,
+    messages,
+    // Its event may have come first, and may already say more.
+    onSent: (sent) => {
+      if (!messages().some((m) => m.id === sent.id)) props.store.onMessage(sent);
+    },
+    onEnded: (problem, unsent) => {
+      setActionError(problem);
+      if (unsent) setDraft([draft().trimEnd(), unsent].filter(Boolean).join(" "));
+    },
+  });
+  // The bar covers the top of the chat, which makes room for it.
+  createEffect(call.on, () => {
+    if (stickToBottom) requestAnimationFrame(() => { if (list) list.scrollTop = list.scrollHeight; });
+  });
+
   const canSend = () => !offline() && (!!draft().trim() || (filesAllowed() && files.items().length > 0));
 
   const send = () => {
@@ -615,7 +639,7 @@ export default function Chat(props: {
   };
 
   return (
-    <section ref={chatEl} class={["chat", { compact: !!props.compact }]} data-slot="chat" {...files.dropTarget}>
+    <section ref={chatEl} class={["chat", { compact: !!props.compact, "on-call": call.on() }]} data-slot="chat" {...files.dropTarget}>
       <Show when={files.dragging()}>
         <DropOverlay />
       </Show>
@@ -695,6 +719,20 @@ export default function Chat(props: {
           <Show when={filesAllowed() && !props.agent.host}>
             <BrowserPanel agent={props.agent} />
           </Show>
+          <Show when={!props.compact && !remote() && !call.on()}>
+            <button
+              class="icon-button call-start"
+              aria-label={`Call ${props.agent.name}`}
+              title={`Call ${props.agent.name}`}
+              onClick={() => {
+                stopDictation();
+                setActionError("");
+                call.start();
+              }}
+            >
+              <CallIcon />
+            </button>
+          </Show>
           <Show when={props.compact}>
             {(compact) => (
               <button class="icon-button" aria-label="Open in Grimoire" title="Open in Grimoire" onClick={compact().onOpenMain}>
@@ -768,6 +806,24 @@ export default function Chat(props: {
       </Show>
       <Show when={filesAllowed()}>
         <Ledger agentId={props.agent.id} name={props.agent.name} />
+      </Show>
+      <Show when={call.on()}>
+        <CallBar
+          name={props.agent.name}
+          face={<BotAvatar avatar={props.agent.avatar} size={36} working={call.phase() === "waiting"} />}
+          device="Mac"
+          phase={call.phase()}
+          muted={call.muted()}
+          sound={call.sound()}
+          mic={call.mic()}
+          voice={call.voice()}
+          onTrack={call.track}
+          onMute={call.mute}
+          onEnd={() => call.end()}
+          onOptions={call.loadSound}
+          onMic={call.pickMic}
+          onVoice={call.pickVoice}
+        />
       </Show>
 
       <div
@@ -948,7 +1004,7 @@ export default function Chat(props: {
                 aria-label={listening() ? "Stop dictation" : "Dictate a message"}
                 aria-pressed={listening() ? "true" : "false"}
                 title={listening() ? "Stop dictation" : "Dictate a message"}
-                disabled={offline()}
+                disabled={offline() || call.on()}
                 onClick={toggleDictation}
               >
                 <MicIcon />

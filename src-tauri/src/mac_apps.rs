@@ -8,7 +8,7 @@
 //! ask the person first. Mail is read only: replies go through `draft_message`.
 
 #[cfg(target_os = "macos")]
-mod native;
+pub(crate) mod native;
 mod scripts;
 
 use crate::approvals::{self, Decision};

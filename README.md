@@ -106,6 +106,9 @@
   points to. Only http and https pages open. Up to 4 run at once, each closes after 15 idle minutes,
   and deleting a familiar deletes its profile.
 - **Voice** dictation in the composer uses macOS speech recognition.
+- **Calls** let you talk with a familiar on this Mac. What you both say stays out of the chat, and it
+  posts there only what's worth keeping. The gear in the call bar picks the microphone and the
+  familiar's voice. Speech is turned into text on this Mac.
 - **Your phone** can pair with several Macs over your local network or Tailscale. Chat lists
   their familiars together. Turn on Summon for a phone to let it create familiars. You can also
   review decisions and drafts, stop a turn and read a shared brief.

@@ -1140,7 +1140,7 @@ impl Actions for AppActions {
     }
 
     fn send_call(&self, agent_id: &str, text: String, source: &str) -> Result<Message, String> {
-        self.runtime.send_call(agent_id, text, source)
+        self.runtime.send_call(agent_id, text, Some(source))
     }
 
     fn heard(&self, agent_id: &str, message_id: i64, heard: bool) {

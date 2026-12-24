@@ -76,6 +76,21 @@
   padding: 20px 24px 28px;
 }
 
+.call-start svg {
+  width: 15px;
+  height: 15px;
+}
+
+.on-call .timeline {
+  padding-top: 98px;
+}
+
+.chat .call-bar,
+.chat .call-options {
+  max-width: 440px;
+  margin-inline: auto;
+}
+
 .timeline-column {
   display: flex;
   flex-direction: column;

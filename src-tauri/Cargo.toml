@@ -58,3 +58,9 @@ block2 = "0.6"
 # Calendar, Reminders, and Contacts for familiars that have those Mac apps on. Same family as objc2 above.
 objc2-event-kit = { version = "0.3", default-features = false, features = ["std", "block2", "EKCalendar", "EKCalendarItem", "EKEvent", "EKEventStore", "EKObject", "EKReminder", "EKSource", "EKTypes"] }
 objc2-contacts = { version = "0.3", default-features = false, features = ["std", "block2", "CNContact", "CNContactStore", "CNContact_Predicates", "CNLabeledValue", "CNPhoneNumber"] }
+# Voice calls: speech recognition on this Mac, any microphone, and the installed voices. Same family as objc2 above.
+objc2-speech = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-core-media", "SFSpeechRecognitionRequest", "SFSpeechRecognitionResult", "SFSpeechRecognitionTask", "SFSpeechRecognizer", "SFTranscription"] }
+objc2-avf-audio = { version = "0.3", default-features = false, features = ["std", "AVSpeechSynthesis"] }
+objc2-av-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "dispatch2", "objc2-core-media", "AVCaptureAudioDataOutput", "AVCaptureDevice", "AVCaptureInput", "AVCaptureOutputBase", "AVCaptureSession", "AVMediaFormat"] }
+objc2-core-media = { version = "0.3", default-features = false, features = ["std", "objc2", "CMSampleBuffer"] }
+dispatch2 = "0.3"

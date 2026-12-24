@@ -56,6 +56,7 @@ mod tray;
 mod triggers;
 mod updates;
 mod vault;
+mod voice;
 mod workflow_runs;
 mod workflows;
 mod telegram;
@@ -444,6 +445,21 @@ async fn send_message(app: AppHandle, state: State<'_, AppState>, agent_id: Stri
     }
     let message = state.runtime.send_with(&agent_id, text.to_string(), None, staged)?;
     serde_json::to_value(message).map_err(|e| e.to_string())
+}
+
+/// Sends something said on a call, which stays out of the chat.
+#[tauri::command]
+fn send_call(state: State<'_, AppState>, agent_id: String, text: String) -> Result<db::Message, String> {
+    if link::is_remote(&agent_id) || text.trim().is_empty() {
+        return Err("Calls only reach familiars on this Mac.".into());
+    }
+    state.runtime.send_call(&agent_id, text.trim().to_string(), None)
+}
+
+/// Whether the person hears the reply to something said on a call. If not, both go in the chat.
+#[tauri::command]
+fn call_heard(state: State<'_, AppState>, agent_id: String, message_id: i64, heard: bool) {
+    state.runtime.heard(&agent_id, message_id, heard);
 }
 
 #[tauri::command]
@@ -931,6 +947,13 @@ pub fn run() {
             delete_agent,
             list_messages,
             send_message,
+            send_call,
+            call_heard,
+            voice::call_sound,
+            voice::call_listen,
+            voice::call_send_now,
+            voice::call_quiet,
+            voice::call_speak,
             attachments::stage_attachment,
             attachments::open_attachment,
             outputs::list_outputs,
@@ -1159,6 +1182,9 @@ pub fn run() {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 let app = window.app_handle();
                 let dock_on = app.state::<AppState>().dock.edge().is_some();
+                if window.label() == "main" {
+                    voice::hang_up(app);
+                }
                 if window.label() == "main" && (dock_on || background::on(app)) {
                     api.prevent_close();
                     let _ = window.hide();
