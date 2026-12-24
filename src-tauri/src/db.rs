@@ -81,6 +81,14 @@ impl AgentCli {
     }
 }
 
+/// The settings key for when a familiar last switched provider.
+pub fn switched_key(agent_id: &str) -> String {
+    format!("switched/{agent_id}")
+}
+
+/// The role of the row that says a familiar switched provider.
+pub const SWITCH_ROLE: &str = "switch";
+
 impl Provider {
     pub fn is_local(&self) -> bool {
         matches!(self, Self::Ollama | Self::LmStudio)
@@ -738,13 +746,38 @@ impl Db {
     }
 
     pub fn update_agent(&self, agent: &Agent) -> Result<(), String> {
+        self.with(|c| save_settings(c, agent))
+    }
+
+    /// Saves the familiar with its new provider and drops every session the old one made: in its chats, the
+    /// side conversations it answers, and its rooms. Each starts over from its messages on its next turn.
+    /// Changes nothing and returns false while the familiar has the floor in a room.
+    pub fn switch_provider(&self, agent: &Agent) -> Result<bool, String> {
         self.with(|c| {
-            c.execute(
-                "UPDATE agents SET name = ?2, model = ?3, access = ?4, avatar = ?5, effort = ?6, coven_id = ?7 WHERE id = ?1",
-                params![agent.id, agent.name, agent.model, agent.access.as_str(), agent.avatar.to_column(), agent.effort, agent.coven_id],
-            )
-            .map(|_| ())
+            let tx = c.unchecked_transaction()?;
+            if tx.query_row("SELECT EXISTS(SELECT 1 FROM room_members WHERE agent_id = ?1 AND speaking = 1)", params![agent.id], |r| r.get(0))? {
+                return Ok(false);
+            }
+            save_settings(&tx, agent)?;
+            tx.execute(
+                "UPDATE agents SET provider = ?2, session_id = NULL, active_model = NULL WHERE id = ?1",
+                params![agent.id, agent.provider.as_str()],
+            )?;
+            tx.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)", params![switched_key(&agent.id), now_ms().to_string()])?;
+            tx.execute("UPDATE chats SET session_id = NULL WHERE agent_id = ?1", params![agent.id])?;
+            tx.execute("UPDATE room_members SET session_id = NULL, seen = 0 WHERE agent_id = ?1", params![agent.id])?;
+            tx.commit()?;
+            Ok(true)
         })
+    }
+
+    /// Adds the row that marks a switch in the familiar's current chat, for the person. Its text is the new
+    /// provider's id. A chat without messages gets none, so it stays empty.
+    pub fn note_switch(&self, agent: &Agent) -> Result<Option<Message>, String> {
+        if self.list_messages(&agent.id, None, 1)?.is_empty() {
+            return Ok(None);
+        }
+        self.insert_message(&agent.id, SWITCH_ROLE, agent.provider.as_str(), "done").map(Some)
     }
 
     /// The remote familiars whose setup waits for their Mac to connect.
@@ -769,7 +802,7 @@ impl Db {
     pub fn delete_agent(&self, id: &str) -> Result<(), String> {
         self.with(|c| {
             let tx = c.unchecked_transaction()?;
-            tx.execute("DELETE FROM settings WHERE key = ?1", [crate::mailbox::tools_key(id)])?;
+            tx.execute("DELETE FROM settings WHERE key IN (?1, ?2)", [crate::mailbox::tools_key(id), switched_key(id)])?;
             tx.execute("DELETE FROM agents WHERE id = ?1", params![id])?;
             tx.commit()
         })
@@ -1012,6 +1045,14 @@ impl Db {
             Ok(messages)
         })
     }
+}
+
+fn save_settings(c: &Connection, agent: &Agent) -> rusqlite::Result<()> {
+    c.execute(
+        "UPDATE agents SET name = ?2, model = ?3, access = ?4, avatar = ?5, effort = ?6, coven_id = ?7 WHERE id = ?1",
+        params![agent.id, agent.name, agent.model, agent.access.as_str(), agent.avatar.to_column(), agent.effort, agent.coven_id],
+    )
+    .map(|_| ())
 }
 
 fn insert_into(
@@ -1355,5 +1396,44 @@ mod tests {
         conn.pragma_update(None, "user_version", SCHEMA_VERSION + 1).unwrap();
         let error = Db::init(conn).err().unwrap();
         assert_eq!(error.to_string(), "This database comes from a newer version of Grimoire. Update the app to open it.");
+    }
+
+    #[test]
+    fn switching_provider_drops_only_that_familiars_sessions() {
+        let db = Db::open_in_memory().unwrap();
+        for id in ["a", "b"] {
+            db.insert_agent(&Agent { name: id.into(), ..agent(id) }).unwrap();
+            db.insert_message(id, "user", "old chat", "done").unwrap();
+            db.set_session(id, Some("old")).unwrap();
+            crate::chats::start(&db, id).unwrap();
+            db.insert_message(id, "user", "hi", "done").unwrap();
+            db.set_session(id, Some("main")).unwrap();
+            db.set_active_model(id, "gpt-6.2-sol").unwrap();
+        }
+        let asked = crate::side::create(&db, "b", "a", "hello").unwrap();
+        let asking = crate::side::create(&db, "a", "b", "hello").unwrap();
+        db.set_chat_session(&asked.id, "side-a").unwrap();
+        db.set_chat_session(&asking.id, "side-b").unwrap();
+        crate::rooms::create(&db, "", &["a".into(), "b".into()]).unwrap();
+        db.with(|c| c.execute("UPDATE room_members SET session_id = 'room', seen = 3, speaking = agent_id = 'a'", [])).unwrap();
+
+        let next = Agent { provider: Provider::Claude, model: Some("opus".into()), effort: Some("high".into()), ..db.get_agent("a").unwrap().unwrap() };
+        assert!(!db.switch_provider(&next).unwrap(), "it has the floor in a room");
+        assert_eq!(db.get_agent("a").unwrap().unwrap().session_id.as_deref(), Some("main"));
+        db.with(|c| c.execute("UPDATE room_members SET speaking = 0", [])).unwrap();
+        assert!(db.switch_provider(&next).unwrap());
+
+        let left = |sql: &str| -> Vec<String> { db.with(|c| c.prepare(sql)?.query_map([], |r| r.get(0))?.collect()).unwrap() };
+        assert_eq!(left("SELECT agent_id FROM chats WHERE session_id IS NOT NULL"), ["b", "b", "b"]);
+        assert_eq!(left("SELECT agent_id FROM room_members WHERE session_id IS NOT NULL OR seen > 0"), ["b"]);
+        let saved = db.get_agent("a").unwrap().unwrap();
+        assert_eq!((saved.provider.clone(), saved.model.as_deref(), saved.effort.as_deref()), (Provider::Claude, Some("opus"), Some("high")));
+        assert_eq!((&saved.session_id, &saved.active_model), (&None, &None));
+        db.note_switch(&saved).unwrap();
+        let rows: Vec<(String, String)> = db.list_messages("a", None, 10).unwrap().into_iter().map(|m| (m.role, m.text)).collect();
+        assert_eq!(rows, [("user".into(), "hi".into()), (SWITCH_ROLE.into(), "claude".into())], "its messages stay");
+        crate::chats::start(&db, "a").unwrap();
+        assert_eq!(db.note_switch(&saved).unwrap(), None, "an empty chat stays empty");
+        assert_eq!(db.get_agent("b").unwrap().unwrap().session_id.as_deref(), Some("main"));
     }
 }

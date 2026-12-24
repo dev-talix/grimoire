@@ -371,7 +371,31 @@ impl Runtime {
     }
 
     pub fn claude_billing_changed(&self) {
-        self.claude.forget_idle();
+        self.claude.forget_idle(None);
+    }
+
+    /// Moves a familiar to the provider in `agent`, saving its other settings with it. Refuses while the
+    /// familiar has a turn that would lose its session: in its chat, a side conversation, a room, or a check-in.
+    /// Nothing can start one until this returns. A helper keeps going on the provider it started on.
+    pub fn switch_provider(&self, agent: &Agent) -> Result<(), String> {
+        let busy = || format!("{} is busy in a chat, a room or a check-in. Wait for it to finish, or stop it, then change the provider.", agent.name);
+        let _background = crate::checkins::claim(&agent.id).ok_or_else(busy)?;
+        let agents = self.agents.lock().map_err(|_| "runtime state poisoned")?;
+        if agents.get(&agent.id).is_some_and(|s| s.busy) {
+            return Err(busy());
+        }
+        let sides = self.sides.lock().map_err(|_| "runtime state poisoned")?;
+        let mine = sides.iter().filter(|(key, _)| crate::side::split(key).0 == agent.id);
+        let _idle: Vec<_> = mine.map(|(_, turn)| turn.try_lock().map_err(|_| busy())).collect::<Result<_, _>>()?;
+        if !self.db.switch_provider(agent)? {
+            return Err(busy());
+        }
+        self.reset_session(&agent.id);
+        self.claude.forget_idle(Some(&agent.id));
+        if let Ok(Some(row)) = self.db.note_switch(agent) {
+            self.app.message(&row);
+        }
+        Ok(())
     }
 
     pub fn reset_session(&self, agent_id: &str) {
@@ -514,8 +538,14 @@ impl Runtime {
         if let Err(outcome) = gate(&mut writer, &self.db, &agent, crate::remote::quick_setup).await {
             return outcome;
         }
+        let mut prompt = crate::side::framed(asker, message);
+        if session.is_none() && !agent.provider.text_only() {
+            if let Ok(Some(earlier)) = crate::providers::local::handover(&self.db, message_id) {
+                prompt = format!("{earlier}\n\n{prompt}");
+                writer.handover = true;
+            }
+        }
         let lane = Lane { key, session: lane_session(session, agent.session_id.clone()) };
-        let prompt = crate::side::framed(asker, message);
         let (tx, rx) = mpsc::unbounded_channel();
         let started = match agent.provider {
             Provider::Ollama | Provider::LmStudio | Provider::Copilot | Provider::Acp | Provider::Cloud(_) => crate::providers::local::history(&self.db, message_id)
@@ -527,7 +557,11 @@ impl Runtime {
         match started {
             Ok(()) => {
                 self.move_handoff(handoff, crate::handoffs::Status::Accepted);
-                stream_turn(&mut writer, rx).await
+                let outcome = stream_turn(&mut writer, rx).await;
+                if writer.handover {
+                    self.claude.forget(&lane.key);
+                }
+                outcome
             }
             Err(e) => writer.fail_explained(e).await,
         }
@@ -655,6 +689,16 @@ impl Runtime {
                 notes.push(context);
             }
         }
+        if agent.session_id.is_none() && !agent.provider.text_only() {
+            match crate::providers::local::handover(&self.db, message_id) {
+                Ok(Some(earlier)) => {
+                    notes.insert(0, earlier);
+                    writer.handover = true;
+                }
+                Ok(None) => {}
+                Err(e) => return writer.fail(&e),
+            }
+        }
         if !notes.is_empty() {
             input.text = format!("{}\n\n{}", notes.join("\n\n"), input.text);
         }
@@ -678,6 +722,10 @@ impl Runtime {
                     }
                 }
                 let outcome = stream_turn(&mut writer, rx).await;
+                if writer.handover {
+                    // Unanswered, so the next turn starts another session. A live process would keep this one.
+                    self.claude.forget(agent_id);
+                }
                 writer.clear_delivered_notes(&held, &outcome);
                 outcome
             }
@@ -779,6 +827,10 @@ pub struct TurnWriter<'a> {
     sink: &'a dyn Sink,
     agent_id: String,
     session: Option<String>,
+    /// The turn carries the chat's earlier messages. Its session is saved only once the provider answers,
+    /// so a turn that fails before that carries them again.
+    pub handover: bool,
+    new_session: Option<String>,
     active_model: Option<String>,
     segment: Option<Segment>,
     last_text: String,
@@ -812,6 +864,8 @@ impl<'a> TurnWriter<'a> {
             sink,
             agent_id: agent.id.clone(),
             session: agent.session_id.clone(),
+            handover: false,
+            new_session: None,
             active_model: agent.active_model.clone(),
             segment: None,
             last_text: String::new(),
@@ -845,8 +899,17 @@ impl<'a> TurnWriter<'a> {
         }
     }
 
-    fn append(&mut self, chunk: &str) {
+    /// The provider took the turn, so its session has the messages handed over.
+    fn answered(&mut self) {
         self.answered = true;
+        self.handover = false;
+        if let Some(id) = self.new_session.take() {
+            self.session(&id);
+        }
+    }
+
+    fn append(&mut self, chunk: &str) {
+        self.answered();
         let segment = match self.segment.as_mut() {
             Some(segment) => segment,
             None => {
@@ -890,7 +953,7 @@ impl<'a> TurnWriter<'a> {
     }
 
     fn tool(&mut self, label: &str) {
-        self.answered = true;
+        self.answered();
         self.end_segment("done");
         self.replied = false;
         // An empty label is a tool that adds its own row, like asking another familiar.
@@ -911,6 +974,10 @@ impl<'a> TurnWriter<'a> {
     }
 
     fn session(&mut self, id: &str) {
+        if self.handover {
+            self.new_session = Some(id.to_string());
+            return;
+        }
         if self.session.as_deref() != Some(id) {
             let _ = match &self.chat_id {
                 Some(chat) => self.db.set_chat_session(chat, id),
@@ -921,6 +988,9 @@ impl<'a> TurnWriter<'a> {
     }
 
     fn close(&mut self, status: &str) -> TurnOutcome {
+        if status == "done" {
+            self.answered();
+        }
         self.end_segment(status);
         // A side conversation shows a turn that ended after a tool, or with no text at all, as finished.
         if status == "done" && self.chat_id.is_some() && !self.replied {
@@ -1051,8 +1121,12 @@ mod tests {
         db.insert_message(&agent.id, "user", "unavailable", "paused").unwrap();
         db.insert_message(&agent.id, "assistant", "partial", "stopped").unwrap();
         db.insert_message(&agent.id, "user", "earlier", "done").unwrap();
-        db.insert_message(&agent.id, "user", "second", "done").unwrap();
+        let second = db.insert_message(&agent.id, "user", "second", "queued").unwrap();
         db.insert_message(&agent.id, "assistant", "first reply", "done").unwrap();
+        std::thread::sleep(Duration::from_millis(2));
+        // Its turn starts once the first reply is in.
+        db.update_message(second.id, "second", "done").unwrap();
+        std::thread::sleep(Duration::from_millis(2));
         let current = db.insert_message(&agent.id, "user", "current", "done").unwrap();
         db.insert_message(&agent.id, "user", "future", "queued").unwrap();
         db.insert_message(&agent.id, "assistant", "second reply", "done").unwrap();
@@ -1061,6 +1135,104 @@ mod tests {
             {"role":"user","content":"earlier"}, {"role":"assistant","content":"first reply"},
             {"role":"user","content":"second"}, {"role":"assistant","content":"second reply"}
         ]));
+    }
+
+    #[test]
+    fn history_keeps_every_part_of_a_reply_with_tools_and_messages_without_one() {
+        let (db, agent) = setup();
+        for (role, text) in [
+            ("user", "The office plant is called Fern"), ("assistant", "Let me note that."), ("tool", "$ ls"), ("assistant", "Noted."),
+            ("user", "It's in the kitchen"), ("error", "Connection lost"),
+        ] {
+            db.insert_message(&agent.id, role, text, "done").unwrap();
+        }
+        // Still waiting for a turn, which passes it on by itself.
+        hold(&db, &agent.id, None, "Tests pass", "Helper tests").unwrap();
+        let current = db.insert_message(&agent.id, "user", "What's its name?", "done").unwrap();
+        assert_eq!(serde_json::Value::Array(crate::providers::local::history(&db, current.id).unwrap()), serde_json::json!([
+            {"role":"user","content":"The office plant is called Fern"}, {"role":"assistant","content":"Let me note that.\n\nNoted."},
+            {"role":"user","content":"It's in the kitchen"}
+        ]));
+        let text = crate::providers::local::handover(&db, current.id).unwrap().unwrap();
+        assert!(text.contains("Message to you: The office plant is called Fern\n\nYour reply: Let me note that."), "{text}");
+        assert!(!text.contains("What's its name?"), "{text}");
+    }
+
+    #[test]
+    fn a_handover_is_short_and_keeps_the_latest_messages() {
+        let (db, agent) = setup();
+        let first = db.insert_message(&agent.id, "user", "very first", "done").unwrap();
+        assert_eq!(crate::providers::local::handover(&db, first.id).unwrap(), None, "a new chat has nothing to hand over");
+        for n in 0..12 {
+            db.insert_message(&agent.id, "assistant", &format!("{} answer {n}", "é".repeat(9000)), "done").unwrap();
+            db.insert_message(&agent.id, "user", &format!("question {n}"), "done").unwrap();
+        }
+        let current = db.insert_message(&agent.id, "user", "now", "done").unwrap();
+        let text = crate::providers::local::handover(&db, current.id).unwrap().unwrap();
+        assert!(text.chars().count() < 25_000);
+        assert!(!text.contains("very first") && text.contains("é answer 11\n") && text.contains("question 11"));
+    }
+
+    #[test]
+    fn a_text_only_provider_gets_a_cut_version_of_what_came_before_a_switch() {
+        let (db, agent) = setup();
+        let say = |role: &str, text: &str| {
+            std::thread::sleep(Duration::from_millis(2));
+            db.insert_message(&agent.id, role, text, "done").unwrap()
+        };
+        let long = |n: usize| format!("{} {n}", "é".repeat(9000));
+        for n in 0..10 {
+            say("user", &format!("question {n}"));
+            say("assistant", &long(n));
+        }
+        let size = |id: i64| crate::providers::local::history(&db, id).unwrap().iter().map(|m| m["content"].as_str().unwrap().chars().count()).collect::<Vec<_>>();
+        assert!(size(say("user", "before").id).iter().sum::<usize>() > 90_000, "a chat that stays with its provider goes whole");
+        std::thread::sleep(Duration::from_millis(2));
+        db.switch_provider(&Agent { provider: Provider::Ollama, ..agent.clone() }).unwrap();
+        assert!(size(say("user", "now").id).iter().sum::<usize>() <= 24_000);
+        say("assistant", "ok");
+        say("user", &long(11));
+        say("assistant", &long(12));
+        let after = size(say("user", "later").id);
+        assert_eq!(after[after.len() - 2..], [9003, 9003], "messages from after the switch go whole");
+        assert!(after[..after.len() - 2].iter().sum::<usize>() <= 24_010);
+    }
+
+    #[test]
+    fn messages_from_the_same_millisecond_stay_in_order() {
+        let (db, agent) = setup();
+        let first = db.insert_message(&agent.id, "user", "first", "done").unwrap();
+        let queued = db.insert_message(&agent.id, "user", "second", "done").unwrap();
+        let reply = db.insert_message(&agent.id, "assistant", "first reply", "done").unwrap();
+        let current = db.insert_message(&agent.id, "user", "current", "done").unwrap();
+        // The reply shares its millisecond with its own prompt, with the start of the queued one, then with everything.
+        for (asked, waiting, replied, started) in [(5, 6, 5, 9), (1, 2, 5, 5), (5, 5, 5, 5)] {
+            for (id, created, updated) in [(first.id, asked, None), (queued.id, waiting, Some(started)), (reply.id, replied, Some(replied))] {
+                db.with(|c| c.execute("UPDATE messages SET created_at = ?2, updated_at = ?3 WHERE id = ?1", rusqlite::params![id, created, updated])).unwrap();
+            }
+            let said: Vec<_> = crate::providers::local::history(&db, current.id).unwrap().iter().map(|m| m["content"].as_str().unwrap().to_string()).collect();
+            assert_eq!(said, ["first", "first reply", "second"], "{asked} {waiting} {replied} {started}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_handover_goes_again_until_the_provider_answers() {
+        let (db, agent) = setup();
+        let sink = Recorder::default();
+        let saved = || db.get_agent(&agent.id).unwrap().unwrap().session_id;
+        for (events, session) in [
+            (vec![ProviderEvent::Failed("Not signed in".into())], None),
+            (vec![ProviderEvent::Stopped], None),
+            (vec![ProviderEvent::Delta("Fern".into()), ProviderEvent::Failed("Lost".into())], Some("new")),
+        ] {
+            let (tx, rx) = mpsc::unbounded_channel();
+            tx.send(ProviderEvent::Session("new".into())).unwrap();
+            events.into_iter().for_each(|event| tx.send(event).unwrap());
+            let mut writer = TurnWriter::new(&db, &sink, &agent);
+            writer.handover = true;
+            stream_turn(&mut writer, rx).await;
+            assert_eq!(saved().as_deref(), session);
+        }
     }
 
     #[tokio::test]

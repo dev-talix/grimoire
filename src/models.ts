@@ -48,6 +48,16 @@ export function modelListHint(provider: Provider, catalog: ModelOption[] | null 
   return catalog === null ? "Could not load the model list. Default still works." : "";
 }
 
+/** What a familiar on `from` can't do any more, or does differently, once it runs on `to`. */
+export function switchNotes(from: Provider, to: Provider): string[] {
+  const notes = [`${PROVIDER_NAMES[to]} gets the text of each chat's latest messages. It won't see older messages, attached files or what tools returned.`];
+  if (to === "acp") notes.push("Grimoire's tools, connectors, skills, projects, chief of staff and attachments won't work. The agent uses its own tools.");
+  else if (isTextOnly(to) && (from === "acp" || !isTextOnly(from))) notes.push("It can only chat. Files, commands, apps, connectors, skills, projects, chief of staff and attachments won't work.");
+  if (isCli(from) && !isCli(to)) notes.push("Local connectors, check-ins and chat reviews stop. They need Codex or Claude.");
+  if (notes.length > 1) notes.push("Grimoire keeps those settings, so they work again if you switch back.");
+  return notes;
+}
+
 const EFFORT_NAMES: Record<string, string> = {
   low: "Low",
   medium: "Medium",

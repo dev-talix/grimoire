@@ -1,11 +1,11 @@
-import { createEffect, createSignal, For, onCleanup, onSettled, Show } from "solid-js";
+import { createEffect, createSignal, For, onCleanup, onSettled, Show, untrack } from "solid-js";
 import AvatarStudio from "./AvatarStudio";
 import { Segmented, Toggle } from "./ui";
 import { inkFor, randomAvatar, type Avatar } from "./avatar";
 import { api, createFetch, errorText, isCli, isCloud, isLocal, isTextOnly, onEvent, onMountAsync, PROVIDER_NAMES, shortPath, type Access, type Agent, type CliProvider, type Coven, type HostCheck, type MacApp, type Peer, type Provider } from "./api";
 import { runsOnOptions } from "./linked";
 import { familiarSourceLine, mailbox, type FamiliarSource } from "./mailbox";
-import { effortName, modelCatalog, modelListHint, modelName, preferredProvider, PROVIDERS } from "./models";
+import { effortName, modelCatalog, modelListHint, modelName, preferredProvider, PROVIDERS, switchNotes } from "./models";
 import { BudgetField } from "./BudgetControls";
 import { formatTokens, parseTokens, type BudgetPeriod } from "./budgets";
 import { ExportButton } from "./ImportExport";
@@ -59,6 +59,7 @@ export default function AgentForm(props: {
   const cli = () => isCli(provider());
   const cloud = () => isCloud(provider());
   const acp = () => provider() === "acp";
+  const switched = () => editing && provider() !== props.agent!.provider;
   const [refresh, setRefresh] = createSignal(0);
   const catalog = createFetch(() => [provider(), refresh()] as const, ([id]) => modelCatalog(id));
   const models = () => catalog() ?? [];
@@ -77,7 +78,7 @@ export default function AgentForm(props: {
     models().find((m) => m.id === model())?.efforts ??
     models().find((m) => m.isDefault)?.efforts ?? (cli() ? ["low", "medium", "high", "xhigh", "max"] : []);
   const defaultLabel = () => {
-    const fallback = props.agent?.activeModel ?? models().find((m) => m.isDefault)?.id;
+    const fallback = (switched() ? null : props.agent?.activeModel) ?? models().find((m) => m.isDefault)?.id;
     return fallback ? `Default (${modelName(fallback, models())})` : "Default";
   };
   const chooseProvider = (next: Provider) => {
@@ -85,8 +86,11 @@ export default function AgentForm(props: {
     if (!isCli(next)) setRunsOn("here");
     if (acp() || isTextOnly(next)) setAccess("workspace");
     setProvider(next);
-    setModel("");
-    setEffort("");
+    // Picking the familiar's own provider again brings back what it has.
+    const own = props.agent?.provider === next ? props.agent : undefined;
+    setModel(own?.model ?? "");
+    setEffort(own?.effort ?? "");
+    if (own) setAccess(own.access);
   };
   const [workspace, setWorkspace] = createSignal("");
   // "here", "ssh", or "peer:<id>" for a linked Mac.
@@ -133,10 +137,14 @@ export default function AgentForm(props: {
       () => props.agent!,
       (after) => {
         setName((v) => followUntouched(v, before.name, after.name));
-        setModel((v) => followUntouched(v, before.model ?? "", after.model ?? ""));
-        setEffort((v) => followUntouched(v, before.effort ?? "", after.effort ?? ""));
+        // A model picked in the chat belongs to the provider it's leaving.
+        if (untrack(provider) === before.provider) {
+          setProvider(after.provider);
+          setModel((v) => followUntouched(v, before.model ?? "", after.model ?? ""));
+          setEffort((v) => followUntouched(v, before.effort ?? "", after.effort ?? ""));
+          setAccess((v) => followUntouched(v, before.access, after.access));
+        }
         setCoven((v) => followUntouched(v, before.covenId ?? "", after.covenId ?? ""));
-        setAccess((v) => followUntouched(v, before.access, after.access));
         setAvatar((v) => followUntouched(v, before.avatar, after.avatar));
         before = after;
       },
@@ -201,7 +209,7 @@ export default function AgentForm(props: {
   let confirmTimer: number | undefined;
   onCleanup(() => clearTimeout(confirmTimer));
 
-  const needsAgent = () => acp() && (!editing || access() === "full") && (access() !== "full" || !models().some((m) => m.id === model()));
+  const needsAgent = () => acp() && (!editing || switched() || access() === "full") && (access() !== "full" || !models().some((m) => m.id === model()));
 
   const submit = async (e: SubmitEvent) => {
     e.preventDefault();
@@ -233,6 +241,7 @@ export default function AgentForm(props: {
       const saved = props.agent
         ? await api.updateAgent(props.agent.id, {
             name: name(),
+            provider: provider(),
             model: model(),
             access: access(),
             avatar: avatar(),
@@ -265,7 +274,7 @@ export default function AgentForm(props: {
       }
       const edited = checkins();
       const status = checkinStatus();
-      if (editing && edited && status && !sameSettings(edited, settingsOf(status))) {
+      if (editing && cli() && edited && status && !sameSettings(edited, settingsOf(status))) {
         setCheckinStatus(await api.saveCheckins(saved.id, edited));
         setCheckins(null);
       }
@@ -331,42 +340,36 @@ export default function AgentForm(props: {
             <input value={name()} onInput={(e) => setName(e.currentTarget.value)} placeholder="Site builder" autofocus required maxlength={60} />
           </label>
 
-          <Show
-            when={!editing}
-            fallback={
-              <>
-                <div class="field">
-                  <span>Runs on</span>
-                  <p class="readonly">
-                    {PROVIDER_NAMES[provider()]}
-                    {cloud() ? " via OpenCode" : local() && !acp() ? " on this Mac" : `${props.agent!.host ? ` on ${props.agent!.host}` : ""} in ${shortPath(props.agent!.workspace)}`}
+          <Show when={editing}>
+            <div class="field">
+              <span>Runs on</span>
+              <p class="readonly">
+                {props.agent!.host ?? "This Mac"}
+                {cloud() ? " via OpenCode" : local() && !acp() ? "" : ` in ${shortPath(props.agent!.workspace)}`}
+              </p>
+            </div>
+            <Show when={props.agent!.host}>
+              <div class="field">
+                <span>Connection</span>
+                <button type="button" class="ghost check-button" disabled={checking()} onClick={checkConnection}>
+                  {checking() ? "Checking..." : "Check connection"}
+                </button>
+              </div>
+              <Show when={check()}>
+                {(result) => (
+                  <p class="hint check-result" role="status">
+                    {checkSummary(result(), provider())}
                   </p>
-                </div>
-                <Show when={props.agent!.host}>
-                  <div class="field">
-                    <span>Connection</span>
-                    <button type="button" class="ghost check-button" disabled={checking()} onClick={checkConnection}>
-                      {checking() ? "Checking..." : "Check connection"}
-                    </button>
-                  </div>
-                  <Show when={check()}>
-                    {(result) => (
-                      <p class="hint check-result" role="status">
-                        {checkSummary(result(), provider())}
-                      </p>
-                    )}
-                  </Show>
-                </Show>
-              </>
-            }
-          >
-            <label class="field">
-              <span>Provider</span>
-              <select value={provider()} onChange={(e) => chooseProvider(e.currentTarget.value as Provider)}>
-                <For each={PROVIDERS}>{(id) => <option value={id}>{PROVIDER_NAMES[id]}{id === "acp" ? " (local command)" : isLocal(id) ? " (local)" : isTextOnly(id) ? " (chat only)" : ""}</option>}</For>
-              </select>
-            </label>
+                )}
+              </Show>
+            </Show>
           </Show>
+          <label class="field">
+            <span>Provider</span>
+            <select value={provider()} onChange={(e) => chooseProvider(e.currentTarget.value as Provider)}>
+              <For each={props.agent?.host ? PROVIDERS.filter(isCli) : PROVIDERS}>{(id) => <option value={id} selected={id === provider()}>{PROVIDER_NAMES[id]}{id === "acp" ? " (local command)" : isLocal(id) ? " (local)" : isTextOnly(id) ? " (chat only)" : ""}</option>}</For>
+            </select>
+          </label>
 
           <label class={["field", { wide: local() }]}>
             <span>{acp() ? "ACP agent" : "Model"}</span>
@@ -399,6 +402,17 @@ export default function AgentForm(props: {
                 <button type="button" class="ghost small" disabled={catalog() === undefined} onClick={() => setRefresh((n) => n + 1)}>{acp() ? "Refresh agents" : "Refresh models"}</button>
               </div>
             </div>
+          </Show>
+
+          <Show when={switched()}>
+            <div class="field wide hint" role="status">
+              <span>Switching to {PROVIDER_NAMES[provider()]}</span>
+              <For each={switchNotes(props.agent!.provider, provider())}>{(note) => <p>{note}</p>}</For>
+              <Show when={props.agent!.host}><p>{PROVIDER_NAMES[provider()]} must be installed and signed in on {props.agent!.host}.</p></Show>
+            </div>
+          </Show>
+          <Show when={props.agent?.host}>
+            <p class="hint field wide">Only Codex and Claude run on another computer.</p>
           </Show>
 
           <Show when={acp()}>
@@ -512,7 +526,7 @@ export default function AgentForm(props: {
             </div>
           </Show>
 
-          <Show when={editing && checkinValue()}>
+          <Show when={editing && cli() && checkinValue()}>
             {(value) => <CheckInsField agent={props.agent!} value={value()} status={checkinStatus()} onChange={setCheckins} />}
           </Show>
 

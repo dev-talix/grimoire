@@ -1,7 +1,7 @@
 import { createEffect, createMemo, createSignal, flush, For, Match, onCleanup, onSettled, Show, Switch } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import BotAvatar, { type Mood } from "./BotAvatar";
-import { api, changesFor, errorText, isTextOnly, onEvent, onMountAsync, PROVIDER_NAMES, type Agent, type Attachment, type ChatInfo, type Message } from "./api";
+import { api, changesFor, errorText, isTextOnly, onEvent, onMountAsync, PROVIDER_NAMES, type Agent, type Attachment, type ChatInfo, type Message, type Provider } from "./api";
 import ChatsMenu, { chatTitle } from "./ChatsMenu";
 import { RuleButton } from "./MemoryEditor";
 import { AttachButton, createComposerFiles, DropOverlay, MessageAttachments, PendingFiles } from "./ChatAttachments";
@@ -38,6 +38,7 @@ import {
   TerminalIcon,
   TrashIcon,
   WrenchIcon,
+  ShuffleIcon,
 } from "./icons";
 import { openLinks, renderMarkdown } from "./markdown";
 import "./chat.css";
@@ -820,6 +821,19 @@ export default function Chat(props: {
                   {(r) => <ToolGroup messages={(r() as Extract<Row, { kind: "tools" }>).messages} workspace={props.agent.workspace} />}
                 </Match>
                 <Match when={row.kind === "error" && row}>{(r) => <div class="row error-box">{(r() as Extract<Row, { kind: "error" }>).message.text}</div>}</Match>
+                <Match when={row.kind === "switch" && row}>
+                  {(r) => {
+                    const { id, text } = (r() as Extract<Row, { kind: "switch" }>).message;
+                    return (
+                      <div class="row tools" data-slot="message" data-role="switch" data-message-id={id}>
+                        <div class="tool-line">
+                          <ShuffleIcon />
+                          <span>Switched to {PROVIDER_NAMES[text as Provider] ?? text}</span>
+                        </div>
+                      </div>
+                    );
+                  }}
+                </Match>
                 <Match when={row.kind === "side" && row}>
                   {(r) => {
                     const message = (r() as Extract<Row, { kind: "side" }>).message;

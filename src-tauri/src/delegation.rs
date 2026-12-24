@@ -1583,7 +1583,7 @@ mod tests {
         }
 
         server.abort();
-        claude.forget_idle();
+        claude.forget_idle(None);
         let _ = std::fs::remove_file(&socket);
         let _ = std::fs::remove_dir_all(&workspace);
     }

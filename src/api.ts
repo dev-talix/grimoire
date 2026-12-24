@@ -234,8 +234,9 @@ export interface ModelOption {
 export interface Message {
   id: number;
   agentId: string;
-  /** "side" links to a side conversation with another familiar; its source holds that chat's id. */
-  role: "user" | "assistant" | "tool" | "error" | "side";
+  /** "side" links to a side conversation with another familiar; its source holds that chat's id.
+   *  "switch" marks where the familiar switched provider; its text is the new provider's id. */
+  role: "user" | "assistant" | "tool" | "error" | "side" | "switch";
   text: string;
   status: "done" | "streaming" | "queued" | "paused" | "cancelled" | "stopped" | "interrupted";
   source: string | null;
@@ -593,6 +594,8 @@ export interface NewAgentInput {
 
 export interface AgentChanges {
   name: string;
+  /** Left out keeps the provider. */
+  provider?: Provider;
   model: string;
   access: Access;
   avatar: Avatar;
