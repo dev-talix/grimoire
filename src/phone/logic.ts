@@ -197,11 +197,11 @@ export function voiceAnswer(messages: Message[], prompt: number, busy: boolean):
   if (request?.status === "queued") return undefined;
   if (!request || request.status !== "done") return null;
   const later = messages.filter((m) => m.id > prompt);
-  // The reply to something said on a call has its own role, so other messages can come and go around it.
+  // The reply to something said on a call names it, so other messages and calls can come and go around it.
   const said = request.role === "heard";
-  const replies = said ? later.filter((m) => m.role !== "user" && m.role !== "assistant") : later;
+  const replies = said ? later.filter((m) => (m.role === "spoken" || m.role === "error") && m.source === String(prompt)) : later;
   if (replies.some((m) => m.role === "user" || m.role === "heard" || m.role === "error" || (m.status !== "done" && m.status !== "streaming"))) return null;
-  const over = !busy || (said && later.some((m) => m.role === "user" && m.status === "done"));
+  const over = !busy || (said && later.some((m) => (m.role === "user" || m.role === "heard") && m.status === "done"));
   if (!over || !replies.length || replies.some((m) => m.status === "streaming")) return undefined;
   // On a call nothing else shows what was said, so read all of it. What's posted is already in the chat.
   const read = said ? replies.filter((m) => m.role === "spoken") : replies.filter((m) => m.role === "assistant" && m.status === "done").slice(-1);

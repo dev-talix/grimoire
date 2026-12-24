@@ -11,7 +11,8 @@ use crate::db::{Db, Message};
 
 /// What the person said on a call.
 pub const HEARD: &str = "heard";
-/// What the familiar said on a call.
+/// What the familiar said on a call. Its source is the id of the message it answers, since a second call
+/// can add its own message before the first one gets its reply.
 pub const SPOKEN: &str = "spoken";
 /// How long the phone has to say it got a finished reply before the reply goes in the chat.
 pub const UNHEARD: Duration = Duration::from_secs(10);
@@ -40,15 +41,14 @@ pub fn show(db: &Db, id: i64) -> Result<Vec<Message>, String> {
         let tx = c.unchecked_transaction()?;
         let ids = tx
             .prepare_cached(
-                "SELECT m.id FROM messages m JOIN messages p ON p.id = ?1 AND p.role = ?2 WHERE m.id = ?1
-                 OR (m.chat_id = p.chat_id AND m.role = ?3 AND m.id > ?1 AND NOT EXISTS
-                     (SELECT 1 FROM messages n WHERE n.chat_id = p.chat_id AND n.role = ?2 AND n.id > ?1 AND n.id < m.id))
+                "SELECT m.id FROM messages m JOIN messages p ON p.id = ?1 AND p.role = ?2
+                 WHERE m.id = ?1 OR (m.id > ?1 AND m.agent_id = p.agent_id AND m.role = ?3 AND m.source = CAST(?1 AS TEXT))
                  ORDER BY m.id",
             )?
             .query_map(params![id, HEARD, SPOKEN], |r| r.get(0))?
             .collect::<rusqlite::Result<Vec<i64>>>()?;
         for row in &ids {
-            tx.execute("UPDATE messages SET role = CASE role WHEN ?2 THEN 'user' ELSE 'assistant' END WHERE id = ?1", params![row, HEARD])?;
+            tx.execute("UPDATE messages SET role = iif(role = ?2, 'user', 'assistant'), source = iif(role = ?2, source, NULL) WHERE id = ?1", params![row, HEARD])?;
             // The search index only follows new messages and changed text.
             tx.execute("INSERT INTO messages_fts(rowid, text) SELECT id, text FROM messages WHERE id = ?1", [row])?;
         }

@@ -137,7 +137,10 @@ final class Bridge: NSObject, WKScriptMessageHandler {
             }
             guard text.count <= 100_000 else { throw BridgeError("That text is too long to read aloud.") }
             guard !dictation.isActive else { throw BridgeError("Grimoire can't read aloud while you dictate.") }
-            await voice.speak(text, voice: fields["voice"] as? String, mic: fields["mic"] as? String)
+            let page = self.page
+            await voice.speak(text, voice: fields["voice"] as? String, mic: fields["mic"] as? String) { [weak self] in
+                self?.started(Self.messageId(fields["id"]), page: page)
+            }
             return nil
         case "sound":
             if !dictation.isActive && !voice.isActive { Microphone.refresh() }
@@ -176,6 +179,17 @@ final class Bridge: NSObject, WKScriptMessageHandler {
             lightImpact.impactOccurred()
             lightImpact.prepare()
         }
+    }
+
+    /// Tells the page that speech it asked for can be heard.
+    private func started(_ id: Int64?, page: Int) {
+        guard let id, page == self.page, let webView else { return }
+        webView.callAsyncJavaScript(
+            "if (typeof window.grimoireStarted === 'function') window.grimoireStarted(id);",
+            arguments: ["id": NSNumber(value: id)],
+            in: nil,
+            in: .page
+        )
     }
 
     private func reply(_ id: Int64, page: Int, result: Any?, error: String?) {

@@ -170,14 +170,25 @@ test("typing works during a call, except while a reply is on its way", () => {
 
 test("a call reads everything said, but not what was posted", () => {
   const said = msg(8, "When?", { role: "heard" });
-  const spoken = [msg(9, "Let me look.", { role: "spoken" }), msg(10, "It's at nine.", { role: "spoken" })];
+  const spoken = [msg(9, "Let me look.", { role: "spoken", source: "8" }), msg(10, "It's at nine.", { role: "spoken", source: "8" })];
   expect(voiceAnswer([said, ...spoken, msg(11, "- 9:00 Review")], 8, false)).toBe("Let me look.\nIt's at nine.");
-  expect(voiceAnswer([said, ...spoken, { ...said, id: 11 }], 8, false)).toBeNull();
+  expect(voiceAnswer([said, ...spoken, msg(11, "Lost the connection.", { role: "error", source: "8" })], 8, false)).toBeNull();
+});
+
+test("two calls at once each get their own reply", () => {
+  const [one, two] = [msg(8, "When?", { role: "heard" }), msg(9, "Where?", { role: "heard", status: "queued" })];
+  const first = msg(10, "At nine.", { role: "spoken", source: "8" });
+  const second = msg(12, "In the office.", { role: "spoken", source: "9" });
+  expect(voiceAnswer([one, two, first], 8, true)).toBeUndefined();
+  const started = [one, { ...two, status: "done" as const }, first, msg(11, "Lost the connection.", { role: "error", source: "8" })];
+  expect(voiceAnswer(started.slice(0, 3), 8, true)).toBe("At nine.");
+  expect(voiceAnswer(started, 9, true)).toBeUndefined();
+  expect(voiceAnswer([...started, second], 9, false)).toBe("In the office.");
 });
 
 test("a call carries on around the familiar's other work", () => {
   const said = msg(8, "When?", { role: "heard" });
-  const spoken = msg(12, "At nine.", { role: "spoken" });
+  const spoken = msg(12, "At nine.", { role: "spoken", source: "8" });
   const other = msg(9, "The ritual is done.");
   expect(voiceAnswer([{ ...said, status: "queued" }, other], 8, true)).toBeUndefined();
   expect(voiceAnswer([said, other, spoken], 8, true)).toBeUndefined();

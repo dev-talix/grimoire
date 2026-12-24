@@ -250,7 +250,7 @@ export function Conversation(props: {
 
   const recording = () => audio() === "listening" || audio() === "finishing";
   const dictating = () => recording() && !handsFree();
-  // What was last said on a call, until its reply is read aloud.
+  // What was last said on a call, until its reply can be heard.
   let unheard: { agent: string; id: number } | null = null;
   let version = 0;
   let disposed = false;
@@ -350,14 +350,14 @@ export function Conversation(props: {
     },
   );
 
-  const tellMac = (heard: boolean) => {
-    if (unheard) void api.heard(unheard.agent, unheard.id, heard).catch(() => {});
+  const tellMac = (said: typeof unheard, heard: boolean) => {
+    if (said) void api.heard(said.agent, said.id, heard).catch(() => {});
+    if (unheard === said) unheard = null;
   };
 
-  const quiet = (missed = audio() !== "speaking") => {
+  const quiet = () => {
     version++;
-    if (missed) tellMac(false);
-    unheard = null;
+    tellMac(unheard, false);
     if (recording()) void device("cancel").catch(() => {});
     if (audio() === "speaking") void device("silence").catch(() => {});
     setAudio("idle");
@@ -388,7 +388,7 @@ export function Conversation(props: {
   createEffect(() => props.busy, (busy) => { if (!busy) setStopPrompt(false); });
 
   const failed = (e: unknown) => {
-    quiet(true);
+    quiet();
     setError(errorText(e));
   };
 
@@ -421,7 +421,8 @@ export function Conversation(props: {
     const body = rawText.trim();
     const selected = isDictated ? null : props.draft.file;
     const wasResized = isDictated ? false : props.draft.resized;
-    if ((!body && !selected) || sending() || resizing() || !props.active) return;
+    // A photo still being made smaller goes with the next typed message, not with what's said.
+    if ((!body && !selected) || sending() || (!isDictated && resizing()) || !props.active) return;
     if (!canSubmit(audio(), handsFree(), isDictated, !!selected)) return;
     const onCall = handsFree();
     const said = isDictated && props.quietCalls ? true : undefined;
@@ -432,7 +433,7 @@ export function Conversation(props: {
       setAudio("waiting");
     }
     const seq = props.claimSendSeq?.() ?? id;
-    filePickToken++;
+    if (!isDictated) filePickToken++;
     const agent = props.familiar.id;
     setSending(true);
     setError("");
@@ -451,10 +452,7 @@ export function Conversation(props: {
       if (said) {
         unheard = { agent, id: sent.id };
         // The call ended while this was on its way.
-        if (disposed || id !== version) {
-          tellMac(false);
-          unheard = null;
-        }
+        if (disposed || id !== version) tellMac(unheard, false);
       }
       if (disposed) return;
       setPendingSubmission(null);
@@ -531,17 +529,27 @@ export function Conversation(props: {
 
   const speak = async (words: string) => {
     const id = ++version;
+    const said = unheard;
     setAudio("speaking");
     setError("");
     try {
-      await device("speak", { text: words, voice: voice() || undefined, mic: (handsFree() && mic()) || undefined });
-      unheard = null;
+      await device("speak", { text: words, voice: voice() || undefined, mic: (handsFree() && mic()) || undefined }, () => tellMac(said, true));
+      // Stopped before any of it could be heard.
+      if (unheard === said) tellMac(said, false);
       if (id !== version) return;
       if (handsFree() && !muted()) void listen(true);
       else setAudio("idle");
     } catch (e) {
+      tellMac(said, false);
       if (id === version) failed(e);
     }
+  };
+
+  const interrupt = () => {
+    if (!muted()) return void listen(true);
+    version++;
+    void device("silence").catch(() => {});
+    setAudio("idle");
   };
 
   const loadSound = async () => {
@@ -617,7 +625,6 @@ export function Conversation(props: {
         setError("The call ended before the reply could be read aloud.");
         return;
       }
-      tellMac(true);
       void speak(answer);
     },
   );
@@ -696,7 +703,7 @@ export function Conversation(props: {
           sound={sound()}
           mic={mic()}
           voice={voice()}
-          onTrack={() => void (audio() === "speaking" ? listen(true) : finish())}
+          onTrack={() => (audio() === "speaking" ? interrupt() : void finish())}
           onMute={mute}
           onEnd={endCall}
           onOptions={openOptions}

@@ -71,7 +71,7 @@ page that has since reloaded are dropped.
 | `listen` | `continuous?` | The final transcript, once. With `continuous`, for calls, it's empty when nobody speaks. |
 | `finish` | | `null`. Stops recording so `listen` resolves. |
 | `cancel` | | `null`. Discards the recording and rejects `listen`. |
-| `speak` | `text` | `null` when speech finishes or is silenced |
+| `speak` | `text` | `null` when speech finishes or is silenced. `window.grimoireStarted(id)` runs once it can be heard. |
 | `silence` | | `null` |
 | `awake` | `on` (boolean) | `null`. Keeps the screen awake for voice, until released or the app leaves the foreground. |
 | `push` | | `{ platform: "android", token }` |

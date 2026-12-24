@@ -719,7 +719,7 @@ impl Runtime {
         };
         let mut writer = TurnWriter::new(&self.db, &self.app, &agent);
         writer.origin = origin_of(source);
-        writer.call = job.heard.is_some();
+        writer.call = job.heard.as_ref().map(|_| message_id);
         self.take_stop(agent_id);
         if let Err(outcome) = gate(&mut writer, &self.db, &agent, crate::remote::quick_setup).await {
             return outcome;
@@ -761,7 +761,7 @@ impl Runtime {
                 Err(e) => return writer.fail(&e),
             }
         }
-        if writer.call {
+        if writer.call.is_some() {
             notes.push(calls::NOTE.into());
         }
         if !notes.is_empty() {
@@ -907,8 +907,8 @@ pub struct TurnWriter<'a> {
     provider: Provider,
     /// "you", "ritual", or "spell".
     pub origin: &'static str,
-    /// Whether the reply is for a voice call, so its text is said instead of shown (see `calls`).
-    call: bool,
+    /// The message from a voice call this replies to. The text is then said instead of shown (see `calls`).
+    call: Option<i64>,
     usage: Option<(u64, u64)>,
     /// The side conversation this turn writes to, instead of the familiar's current chat.
     chat_id: Option<String>,
@@ -941,7 +941,7 @@ impl<'a> TurnWriter<'a> {
             paused: false,
             provider: agent.provider.clone(),
             origin: "you",
-            call: false,
+            call: None,
             usage: None,
             chat_id: None,
             remote: agent.host.clone().map(|host| (agent.name.clone(), host)),
@@ -955,9 +955,11 @@ impl<'a> TurnWriter<'a> {
     }
 
     fn insert(&self, role: &str, text: &str, status: &str) -> Result<Message, String> {
+        // The phone has to tell this call's reply, or its failure, from another's.
+        let source = self.call.filter(|_| role == calls::SPOKEN || role == "error").map(|id| id.to_string());
         match &self.chat_id {
-            Some(chat) => self.db.insert_message_in(chat, &self.agent_id, role, text, status, None),
-            None => self.db.insert_message(&self.agent_id, role, text, status),
+            Some(chat) => self.db.insert_message_in(chat, &self.agent_id, role, text, status, source.as_deref()),
+            None => self.db.insert_message_from(&self.agent_id, role, text, status, source.as_deref()),
         }
     }
 
@@ -985,7 +987,7 @@ impl<'a> TurnWriter<'a> {
                 if chunk.is_empty() {
                     return;
                 }
-                let Ok(message) = self.insert(if self.call { calls::SPOKEN } else { "assistant" }, chunk, "streaming") else {
+                let Ok(message) = self.insert(if self.call.is_some() { calls::SPOKEN } else { "assistant" }, chunk, "streaming") else {
                     return;
                 };
                 self.sink.message(&message);
@@ -1012,7 +1014,7 @@ impl<'a> TurnWriter<'a> {
         if let Some(mut segment) = self.segment.take() {
             segment.message.text.truncate(segment.message.text.trim_end().len());
             let mut post = String::new();
-            if self.call {
+            if self.call.is_some() {
                 let (spoken, rest) = calls::split(&segment.message.text);
                 post = rest.to_string();
                 segment.message.text = spoken.to_string();
@@ -1395,7 +1397,7 @@ mod tests {
         }
         tx.send(ProviderEvent::Done).unwrap();
         let mut writer = TurnWriter::new(&db, &recorder, &agent);
-        writer.call = true;
+        writer.call = Some(said.id);
         assert_eq!(stream_turn(&mut writer, rx).await, TurnOutcome::Done("- Flour\n- Milk\n- Eggs".into()));
 
         let rows = |db: &Db| db.list_messages("a", None, 10).unwrap().into_iter().map(|m| (m.role, m.text)).collect::<Vec<_>>();
@@ -1421,14 +1423,17 @@ mod tests {
     }
 
     #[test]
-    fn showing_one_exchange_leaves_the_rest_of_the_call_hidden() {
+    fn showing_one_exchange_leaves_other_calls_hidden() {
         let (db, _) = setup();
-        for (role, text) in [(calls::HEARD, "one"), (calls::SPOKEN, "first"), (calls::HEARD, "two"), (calls::SPOKEN, "second"), (calls::HEARD, "three"), (calls::SPOKEN, "third")] {
-            db.insert_message("a", role, text, "done").unwrap();
+        // The second call came in before the first one had its reply.
+        let [one, two] = ["one", "two"].map(|text| db.insert_message("a", calls::HEARD, text, "done").unwrap().id);
+        for (text, prompt) in [("first", one), ("more first", one), ("second", two)] {
+            db.insert_message_from("a", calls::SPOKEN, text, "done", Some(&prompt.to_string())).unwrap();
         }
-        let two: i64 = db.with(|c| c.query_row("SELECT id FROM messages WHERE text = 'two'", [], |r| r.get(0))).unwrap();
-        calls::show(&db, two).unwrap();
-        assert_eq!(db.list_messages("a", None, 10).unwrap().into_iter().map(|m| m.text).collect::<Vec<_>>(), ["two", "second"]);
+        let shown = |id| calls::show(&db, id).unwrap().into_iter().map(|m| (m.text, m.source)).collect::<Vec<_>>();
+        assert_eq!(shown(one), [("one".to_string(), None), ("first".into(), None), ("more first".into(), None)]);
+        assert_eq!(db.list_messages("a", None, 10).unwrap().len(), 3);
+        assert_eq!(shown(two), [("two".to_string(), None), ("second".into(), None)]);
     }
 
     #[tokio::test(start_paused = true)]

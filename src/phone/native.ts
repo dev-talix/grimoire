@@ -13,6 +13,7 @@ declare global {
     Grimoire?: Bridge;
     webkit?: { messageHandlers?: { grimoire?: Bridge } };
     grimoireReply?: (id: number, value: unknown, error: string | null) => void;
+    grimoireStarted?: (id: number) => void;
     grimoireOpen?: (tab: NativeTab, deviceId?: string) => void;
     grimoireBack?: () => boolean;
     grimoireSwipe?: (progress: number, phase: SwipePhase) => void;
@@ -22,6 +23,7 @@ declare global {
 // Only the bundled app may ask native code to use the paired Mac's credentials.
 export const native = import.meta.env.MODE === "mobile";
 const pending = new Map<number, (value: unknown, error: string | null) => void>();
+const starting = new Map<number, () => void>();
 let serial = 0;
 let waiting: AlertDestination | undefined;
 let navigate: ((target: AlertDestination) => void) | undefined;
@@ -32,6 +34,11 @@ if (native) {
   window.grimoireReply = (id, value, error) => {
     pending.get(id)?.(value, error);
     pending.delete(id);
+    starting.delete(id);
+  };
+  window.grimoireStarted = (id) => {
+    starting.get(id)?.();
+    starting.delete(id);
   };
   window.grimoireOpen = (tab, deviceId) => {
     if (!["chat", "drafts", "inbox"].includes(tab)) return;
@@ -88,16 +95,19 @@ export function haptic(style: HapticStyle) {
   void device("haptic", { style }).catch(() => {});
 }
 
-export function device<T = null>(action: Action, fields: Record<string, unknown> = {}): Promise<T> {
+/** Asks native code to do something. `onStart` runs once speech can be heard, for "speak". */
+export function device<T = null>(action: Action, fields: Record<string, unknown> = {}, onStart?: () => void): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const bridge = native && (window.webkit?.messageHandlers?.grimoire ?? window.Grimoire);
     if (!bridge) return reject(new Error("Open Grimoire on your phone to use this feature."));
     const id = ++serial;
     pending.set(id, (value, error) => error ? reject(new Error(error)) : resolve(value as T));
+    if (onStart) starting.set(id, onStart);
     try {
       bridge.postMessage(JSON.stringify({ id, action, ...fields }));
     } catch (error) {
       pending.delete(id);
+      starting.delete(id);
       reject(error);
     }
   });

@@ -5,7 +5,7 @@ import AVFoundation
 @MainActor
 final class Voice: NSObject, AVSpeechSynthesizerDelegate {
     private let synthesizer = AVSpeechSynthesizer()
-    private var waiting: [ObjectIdentifier: CheckedContinuation<Void, Never>] = [:]
+    private var waiting: [ObjectIdentifier: (started: () -> Void, ended: CheckedContinuation<Void, Never>)] = [:]
 
     var isActive: Bool { !waiting.isEmpty }
 
@@ -26,7 +26,7 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate {
             }
     }
 
-    func speak(_ text: String, voice: String?, mic: String?) async {
+    func speak(_ text: String, voice: String?, mic: String?, started: @escaping () -> Void) async {
         stop()
         let utterance = AVSpeechUtterance(string: text)
         utterance.voice = voice.flatMap { AVSpeechSynthesisVoice(identifier: $0) } ?? AVSpeechSynthesisVoice(language: AVSpeechSynthesisVoice.currentLanguageCode())
@@ -36,7 +36,7 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate {
         }
         try? audio.setActive(true)
         await withCheckedContinuation { continuation in
-            waiting[ObjectIdentifier(utterance)] = continuation
+            waiting[ObjectIdentifier(utterance)] = (started, continuation)
             synthesizer.speak(utterance)
         }
     }
@@ -46,13 +46,18 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate {
         waiting.removeAll()
         if synthesizer.isSpeaking { synthesizer.stopSpeaking(at: .immediate) }
         if !stopped.isEmpty { Microphone.release() }
-        stopped.forEach { $0.resume() }
+        stopped.forEach { $0.ended.resume() }
     }
 
     private func ended(_ id: ObjectIdentifier) {
-        guard let continuation = waiting.removeValue(forKey: id) else { return }
+        guard let speech = waiting.removeValue(forKey: id) else { return }
         if waiting.isEmpty { Microphone.release() }
-        continuation.resume()
+        speech.ended.resume()
+    }
+
+    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didStart utterance: AVSpeechUtterance) {
+        let id = ObjectIdentifier(utterance)
+        Task { @MainActor in self.waiting[id]?.started() }
     }
 
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {

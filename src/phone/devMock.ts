@@ -166,10 +166,11 @@ const REPLIES = [
 const SAID = "You have two meetings, and the first is at nine. I put the list in the chat.";
 const POSTED = "**Today**\n\n- 9:00 Design review\n- 14:30 Call with the clinic";
 
-function reply(agentId: string, call = false) {
+function reply(agentId: string, call?: Message) {
   busy.add(agentId);
   emit({ kind: "status", payload: { agentId, busy: true } });
   const out = message(agentId, call ? "spoken" : "assistant", "", 0, "streaming");
+  if (call) out.source = String(call.id);
   messages.push(out);
   emit({ kind: "message", payload: { ...out } });
   const words = (call ? SAID : REPLIES[out.id % REPLIES.length]).split(/(?<= )/);
@@ -281,10 +282,10 @@ export async function handle(method: string, rawUrl: string, auth: string | unde
 
   m = path.match(/^\/api\/familiars\/([^/]+)\/heard$/);
   if (m && method === "POST") {
-    const said = messages.findIndex((x) => x.id === input.messageId);
-    if (input.heard === false && said >= 0) for (const row of messages.slice(said)) {
-      if (row.role !== "heard" && row.role !== "spoken") continue;
-      row.role = row.role === "heard" ? "user" : "assistant";
+    if (input.heard === false) for (const row of messages) {
+      if (row.role === "heard" && row.id === input.messageId) row.role = "user";
+      else if (row.role === "spoken" && row.source === String(input.messageId)) row.role = "assistant";
+      else continue;
       emit({ kind: "message", payload: { ...row } });
     }
     return ok({});
@@ -311,7 +312,7 @@ export async function handle(method: string, rawUrl: string, auth: string | unde
       }
       messages.push(sent);
       emit({ kind: "message", payload: sent });
-      setTimeout(() => reply(agentId, !!input.call), 600);
+      setTimeout(() => reply(agentId, input.call ? sent : undefined), 600);
       return ok(sent);
     }
   }

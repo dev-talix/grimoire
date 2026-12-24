@@ -563,6 +563,14 @@ public final class MainActivity extends ComponentActivity {
         AtomicBoolean sent = new AtomicBoolean();
         return new Reply() {
             @Override
+            public void started() {
+                runOnUiThread(() -> {
+                    if (destroyed || web == null || page != asked) return;
+                    web.evaluateJavascript("window.grimoireStarted&&window.grimoireStarted(" + id + ")", null);
+                });
+            }
+
+            @Override
             public void ok(String json) {
                 send("JSON.parse(" + Rules.jsString(json) + ")", "null");
             }

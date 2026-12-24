@@ -64,7 +64,7 @@ argument serialization, never string building.
 | `listen` | `continuous?`, `mic?` (an id from `sound`) | One final transcript. With `continuous`, for calls, it finishes after a two-second pause, and is empty after 12 seconds without speech. |
 | `finish` | | `null`. Ends the recording so `listen` resolves |
 | `cancel` | | `null`. Discards the recording, and `listen` fails |
-| `speak` | `text`, `voice?` and `mic?` (ids from `sound`) | `null` when the speech ends or `silence` stops it |
+| `speak` | `text`, `voice?` and `mic?` (ids from `sound`) | `null` when the speech ends or `silence` stops it. `window.grimoireStarted(id)` runs once it can be heard. |
 | `sound` | | `{ mics: [{ id, name }], voices: [{ id, name }] }`: the connected microphones, and the installed voices for the phone's language |
 | `silence` | | `null` |
 | `awake` | `on` (boolean) | `null`. Keeps the screen awake for voice, until released or the app leaves the foreground. Releasing it also ends a call's hold on the microphone and speaker. |

@@ -273,9 +273,9 @@ mod tests {
     fn a_call_cut_off_by_quitting_shows_in_the_chat() {
         let db = setup();
         let heard = db.insert_message("a", crate::calls::HEARD, "What's on today?", "done").unwrap();
-        db.insert_message("a", crate::calls::SPOKEN, "Two meetings.", "done").unwrap();
+        db.insert_message_from("a", crate::calls::SPOKEN, "Two meetings.", "done", Some(&heard.id.to_string())).unwrap();
         let open = db.insert_message("a", crate::calls::HEARD, "Move the second one", "done").unwrap();
-        db.insert_message("a", crate::calls::SPOKEN, "I'll move", "interrupted").unwrap();
+        db.insert_message_from("a", crate::calls::SPOKEN, "I'll move", "interrupted", Some(&open.id.to_string())).unwrap();
         queue(&db, heard.id, true).unwrap();
         end(&db, heard.id).unwrap();
         queue(&db, open.id, true).unwrap();
