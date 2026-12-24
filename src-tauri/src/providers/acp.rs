@@ -106,7 +106,7 @@ async fn turn(
 }
 
 // Package runners can leave the actual agent running after their own stdin closes.
-struct AgentGroup(u32);
+pub(super) struct AgentGroup(pub(super) u32);
 
 impl Drop for AgentGroup {
     fn drop(&mut self) {

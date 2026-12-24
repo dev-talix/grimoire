@@ -234,8 +234,8 @@ pub fn get(db: &Db, agent_id: &str) -> Result<Status, String> {
 /// Saves a familiar's settings and works out its next check-in. Saving never runs one.
 pub fn save(db: &Db, agent_id: &str, settings: Settings, now: i64) -> Result<Status, String> {
     let agent = db.get_agent(agent_id)?.ok_or("That familiar no longer exists.")?;
-    if (settings.enabled || settings.review_chats) && agent.provider.text_only() {
-        return Err("Check-ins and chat reviews require a provider with tools.".into());
+    if (settings.enabled || settings.review_chats) && !agent.provider.codex_or_claude() {
+        return Err("Check-ins and chat reviews need a Claude or Codex familiar.".into());
     }
     let settings = settings.checked()?;
     let mut current = get(db, agent_id)?;
@@ -417,8 +417,8 @@ pub fn review_skip_reason(db: &Db, agent: &Agent, busy: bool, tools_on: bool, co
             agent.name
         )));
     }
-    if agent.provider.text_only() {
-        return Some(ReviewSkip::Ineligible("Chat reviews require a local provider with tools.".into()));
+    if !agent.provider.codex_or_claude() {
+        return Some(ReviewSkip::Ineligible("Chat reviews need a Claude or Codex familiar.".into()));
     }
     if !tools_on {
         return Some(ReviewSkip::Deferred("Grimoire's tools are off, so a chat review couldn't run.".into()));
@@ -434,7 +434,7 @@ pub fn review_skip_reason(db: &Db, agent: &Agent, busy: bool, tools_on: bool, co
 }
 
 fn eligible_for_review(db: &Db, agent: &Agent) -> bool {
-    agent.host.is_none() && !agent.provider.text_only() && get(db, &agent.id).is_ok_and(|s| s.settings.review_chats)
+    agent.host.is_none() && agent.provider.codex_or_claude() && get(db, &agent.id).is_ok_and(|s| s.settings.review_chats)
 }
 
 fn short(text: &str, max: usize) -> String {
@@ -970,7 +970,7 @@ fn due_reviews_filtered(db: &Db, now: i64, only_agent: Option<&str>) -> Result<(
             db.get_agent(&row.agent_id)
                 .ok()
                 .flatten()
-                .is_some_and(|agent| agent.host.is_none() && !agent.provider.text_only())
+                .is_some_and(|agent| agent.host.is_none() && agent.provider.codex_or_claude())
         });
         if !allowed {
             continue;

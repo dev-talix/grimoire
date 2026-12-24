@@ -245,10 +245,20 @@ pub fn definitions_for(db: &Db, agent_id: &str) -> Value {
     list
 }
 
-/// Tool names as Claude's `--allowedTools` expects them. The Mac app, Gmail, and Slack tools are listed
-/// too: a familiar only sees the ones it has on, and the app refuses the rest.
+/// Every tool a familiar can have in any chat. The Mac app, Gmail, and Slack tools are listed too: a
+/// familiar only sees the ones it has on, and the app refuses the rest.
+fn tool_names() -> impl Iterator<Item = &'static str> {
+    TOOL_NAMES.iter().chain(&memory::TOOL_NAMES).chain(&inbox::TOOL_NAMES).chain(&ledger::TOOL_NAMES).chain(&crate::helpers::TOOL_NAMES).chain(&[crate::drafts::TOOL, crate::chat_channels::TOOL]).chain(&crate::browser::TOOL_NAMES).chain(&crate::mac_apps::TOOL_NAMES).chain(&crate::mailbox::TOOL_NAMES).copied()
+}
+
+/// Tool names as Claude's `--allowedTools` expects them.
 pub fn claude_tool_names() -> String {
-    TOOL_NAMES.iter().chain(&memory::TOOL_NAMES).chain(&inbox::TOOL_NAMES).chain(&ledger::TOOL_NAMES).chain(&crate::helpers::TOOL_NAMES).chain(&[crate::drafts::TOOL, crate::chat_channels::TOOL]).chain(&crate::browser::TOOL_NAMES).chain(&crate::mac_apps::TOOL_NAMES).chain(&crate::mailbox::TOOL_NAMES).map(|name| format!("mcp__{SERVER_NAME}__{name}")).collect::<Vec<_>>().join(",")
+    tool_names().map(|name| format!("mcp__{SERVER_NAME}__{name}")).collect::<Vec<_>>().join(",")
+}
+
+/// Whether `name` is one of Grimoire's own tools.
+pub fn is_tool(name: &str) -> bool {
+    tool_names().chain(main_tool_names()).any(|tool| tool == name)
 }
 
 /// How a CLI starts the Grimoire tool server for one familiar.

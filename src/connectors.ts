@@ -65,6 +65,8 @@ export function filterCatalog(catalog: CatalogEntry[], query: string): CatalogEn
 /** A service people look for among connectors that Grimoire reaches another way, or can't reach yet. */
 export interface Elsewhere {
   name: string;
+  /** Its file in `assets/connectors`, without the ending. */
+  logo: string;
   /** Other words people search for it by, lowercase. */
   keywords: string;
   /** What to do instead, or why there's nothing to add. */
@@ -77,24 +79,24 @@ export interface Elsewhere {
 const MAC_APPS = "in a familiar's settings, under Mac apps";
 
 export const ELSEWHERE: Elsewhere[] = [
-  { name: "Gmail", keywords: "google mail email", detail: "Use Gmail headers for unread mail and rituals. To search Mail on this Mac, turn on Mail " + MAC_APPS + ".", section: "channels" },
-  { name: "Slack", keywords: "chat messages", detail: "Read mentions, search messages or run a ritual on a new mention.", section: "channels" },
-  { name: "Google Calendar", keywords: "gcal events schedule", detail: "Add the Google account to the Calendar app on this Mac, then turn on Calendar " + MAC_APPS + "." },
-  { name: "Outlook", keywords: "microsoft office 365 exchange email calendar", detail: "Add the account to Mail and Calendar on this Mac, then turn them on " + MAC_APPS + "." },
-  { name: "Contacts", keywords: "address book people phone numbers", detail: "Turn on Contacts " + MAC_APPS + "." },
-  { name: "Reminders", keywords: "todo tasks", detail: "Turn on Reminders " + MAC_APPS + "." },
-  { name: "Messages", keywords: "imessage sms texts mac messages", detail: "Grimoire can't read or send Messages yet." },
-  { name: "Location", keywords: "gps where maps", detail: "Grimoire doesn't share your location with familiars." },
-  { name: "Microsoft Teams", keywords: "teams chat", detail: "There's no Teams connector yet." },
-  { name: "Tailscale", keywords: "tailnet vpn", detail: "Grimoire uses Tailscale to link your Macs and phone. There's no connector for managing a tailnet.", section: "links" },
-  { name: "Skills", keywords: "skill plugin skill.md", detail: "Import your own SKILL.md files under Skills.", section: "skills" },
-  { name: "Asana", keywords: "tasks projects", detail: "Asana's MCP server only signs in apps registered in its developer console, so Grimoire can't sign in for you." },
-  { name: "shadcn/ui", keywords: "shadcn components registry", detail: "Use the shadcn/ui preset with your installed CLI.", setup: "local" },
-  { name: "Convex", keywords: "database backend", detail: "Use the Convex preset with your project's CLI.", setup: "local" },
-  { name: "Mailgun", keywords: "email sending", detail: "Use the Mailgun preset with your installed MCP server.", setup: "local" },
-  { name: "Discord", keywords: "webhook chat", detail: "Review and confirm messages to a Discord channel.", section: "channels" },
-  { name: "WhatsApp", keywords: "whatsapp chat", detail: "Prepare a message for a contact and confirm it before sending.", section: "channels" },
-  { name: "Custom MCP server", keywords: "private url remote", setup: "url", detail: "Add a trusted HTTPS endpoint for your own service." },
+  { name: "Gmail", logo: "gmail", keywords: "google mail email", detail: "Use Gmail headers for unread mail and rituals. To search Mail on this Mac, turn on Mail " + MAC_APPS + ".", section: "channels" },
+  { name: "Slack", logo: "slack", keywords: "chat messages", detail: "Read mentions, search messages or run a ritual on a new mention.", section: "channels" },
+  { name: "Google Calendar", logo: "google-calendar", keywords: "gcal events schedule", detail: "Add the Google account to the Calendar app on this Mac, then turn on Calendar " + MAC_APPS + "." },
+  { name: "Outlook", logo: "outlook", keywords: "microsoft office 365 exchange email calendar", detail: "Add the account to Mail and Calendar on this Mac, then turn them on " + MAC_APPS + "." },
+  { name: "Contacts", logo: "contacts", keywords: "address book people phone numbers", detail: "Turn on Contacts " + MAC_APPS + "." },
+  { name: "Reminders", logo: "reminders", keywords: "todo tasks", detail: "Turn on Reminders " + MAC_APPS + "." },
+  { name: "Messages", logo: "messages", keywords: "imessage sms texts mac messages", detail: "Grimoire can't read or send Messages yet." },
+  { name: "Location", logo: "location", keywords: "gps where maps", detail: "Grimoire doesn't share your location with familiars." },
+  { name: "Microsoft Teams", logo: "microsoft-teams", keywords: "teams chat", detail: "There's no Teams connector yet." },
+  { name: "Tailscale", logo: "tailscale", keywords: "tailnet vpn", detail: "Grimoire uses Tailscale to link your Macs and phone. There's no connector for managing a tailnet.", section: "links" },
+  { name: "Skills", logo: "skills", keywords: "skill plugin skill.md", detail: "Import your own SKILL.md files under Skills.", section: "skills" },
+  { name: "Asana", logo: "asana", keywords: "tasks projects", detail: "Asana's MCP server only signs in apps registered in its developer console, so Grimoire can't sign in for you." },
+  { name: "shadcn/ui", logo: "shadcn", keywords: "shadcn components registry", detail: "Use the shadcn/ui preset with your installed CLI.", setup: "local" },
+  { name: "Convex", logo: "convex", keywords: "database backend", detail: "Use the Convex preset with your project's CLI.", setup: "local" },
+  { name: "Mailgun", logo: "mailgun", keywords: "email sending", detail: "Use the Mailgun preset with your installed MCP server.", setup: "local" },
+  { name: "Discord", logo: "discord", keywords: "webhook chat", detail: "Review and confirm messages to a Discord channel.", section: "channels" },
+  { name: "WhatsApp", logo: "whatsapp", keywords: "whatsapp chat", detail: "Prepare a message for a contact and confirm it before sending.", section: "channels" },
+  { name: "Custom MCP server", logo: "mcp", keywords: "private url remote", setup: "url", detail: "Add a trusted HTTPS endpoint for your own service." },
 ];
 
 /** The `ELSEWHERE` entries a search matches. An empty search matches none, so the catalog stays short. */

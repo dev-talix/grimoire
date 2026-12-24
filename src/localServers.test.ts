@@ -33,7 +33,7 @@ describe("parseEnv", () => {
 describe("eligibleAgents", () => {
   test("keeps Claude and Codex familiars on this Mac", () => {
     const agent = (id: string, provider: Agent["provider"], host: string | null = null) => ({ id, name: id, provider, host }) as Agent;
-    const found = eligibleAgents([agent("a", "claude"), agent("b", "codex"), agent("c", "claude", "me@studio"), agent("d", "ollama"), agent("peer:mac:e", "claude")]);
+    const found = eligibleAgents([agent("a", "claude"), agent("b", "codex"), agent("c", "claude", "me@studio"), agent("d", "ollama"), agent("f", "grok"), agent("peer:mac:e", "claude")]);
     expect(found.map((a) => a.id)).toEqual(["a", "b"]);
   });
 });

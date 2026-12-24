@@ -108,7 +108,7 @@ fn local_familiar(db: &Db, caller: &str) -> Result<Agent, String> {
     }
     let agent = db.get_agent(caller)?.ok_or("Only a familiar can control the computer.")?;
     if agent.host.is_some() || agent.provider.text_only() {
-        return Err("Computer control needs a Claude or Codex familiar on this Mac.".into());
+        return Err("Computer control needs a familiar with tools on this Mac.".into());
     }
     Ok(agent)
 }

@@ -1805,8 +1805,8 @@ impl Local for AppLocal {
 
     fn create(&self, input: NewFamiliar) -> BoxFuture<'_, Result<Value, String>> {
         Box::pin(async move {
-            if input.provider.text_only() {
-                return Err("Create text-only familiars on the Mac that runs them.".into());
+            if !input.provider.codex_or_claude() {
+                return Err("Only Codex and Claude familiars can be made from a linked Mac.".into());
             }
             let status = crate::new_agent(&self.db, input.into()).await?;
             let _ = tauri::Emitter::emit(&self.app, "agents_changed", ());

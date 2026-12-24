@@ -1,7 +1,8 @@
-import { api, CLOUD_NAMES, isCloud, isLocal, isTextOnly, PROVIDER_NAMES, type CloudProvider, type Agent, type ModelOption, type Provider } from "./api";
+import { AGENT_NAMES, api, CLOUD_NAMES, isCli, isCloud, isLocal, isTextOnly, PROVIDER_NAMES, type AgentProvider, type CloudProvider, type Agent, type ModelOption, type Provider } from "./api";
 
 export const CLOUD_PROVIDERS = Object.keys(CLOUD_NAMES) as CloudProvider[];
-export const PROVIDERS = ["codex", "claude", "copilot", "ollama", "lmstudio", ...CLOUD_PROVIDERS, "acp"] as const;
+export const AGENT_PROVIDERS = Object.keys(AGENT_NAMES) as AgentProvider[];
+export const PROVIDERS = ["codex", "claude", ...AGENT_PROVIDERS, "copilot", "ollama", "lmstudio", ...CLOUD_PROVIDERS, "acp"] as const;
 export const DEFAULT_PROVIDER_KEY = "grimoire-new-provider";
 
 export function preferredProvider(): Provider {
@@ -26,6 +27,9 @@ export function modelCatalog(provider: Provider): Promise<ModelOption[]> {
   return catalog;
 }
 
+/** Lists models again next time, since a new sign-in can change them. */
+export const forgetModels = () => catalogs.clear();
+
 export function modelListHint(provider: Provider, catalog: ModelOption[] | null | undefined, retry: string): string {
   if (catalog === undefined) return provider === "acp" ? "Checking agents…" : "Checking models…";
   if (catalog?.length) return "";
@@ -40,6 +44,7 @@ export function modelListHint(provider: Provider, catalog: ModelOption[] | null 
   if (isLocal(provider)) return catalog === null
     ? `Start ${name} on this Mac, then ${retry}.`
     : `Download a chat model, then ${retry}.`;
+  if (!isCli(provider)) return catalog === null ? `Check ${name} in Models & plans, then ${retry}.` : "";
   return catalog === null ? "Could not load the model list. Default still works." : "";
 }
 
@@ -50,6 +55,7 @@ const EFFORT_NAMES: Record<string, string> = {
   xhigh: "Extra high",
   max: "Max",
   ultra: "Ultra",
+  persistent: "Persistent",
 };
 
 export const effortName = (effort: string) => EFFORT_NAMES[effort] ?? effort;

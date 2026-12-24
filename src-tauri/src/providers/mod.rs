@@ -1,5 +1,6 @@
 pub mod acp;
 pub mod acp_registry;
+pub mod agent;
 pub mod claude;
 pub mod codex;
 pub mod opencode;
@@ -59,15 +60,15 @@ pub struct ModelOption {
     pub is_default: bool,
 }
 
-pub const EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max", "ultra"];
-
 static LOGIN_PATH: OnceLock<Option<String>> = OnceLock::new();
 
 pub static USE_CLAUDE_SUBSCRIPTION: AtomicBool = AtomicBool::new(true);
 
 const SUBSCRIPTION_OVERRIDES: &[&str] = &["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"];
 
-pub fn inherited_vars_to_drop(names: impl Iterator<Item = String>, use_subscription: bool) -> Vec<String> {
+/// OpenCode keeps the Anthropic keys, because it uses them for its own models and has no Claude sign-in to prefer.
+pub fn inherited_vars_to_drop(program: &str, names: impl Iterator<Item = String>, use_subscription: bool) -> Vec<String> {
+    let use_subscription = use_subscription && program != "opencode";
     names
         .filter(|name| {
             name == "CLAUDECODE"
@@ -97,7 +98,8 @@ pub(crate) fn login_shell_path() -> Option<String> {
 /// Grimoire runs, or one whose installer only edited `.zshrc`, is still found.
 pub fn with_install_dirs(path: &str, home: &str) -> String {
     let mut dirs: Vec<String> = path.split(':').filter(|d| !d.is_empty()).map(String::from).collect();
-    for extra in [format!("{home}/.local/bin"), "/opt/homebrew/bin".into(), "/usr/local/bin".into()] {
+    let own = [".local/bin", ".opencode/bin", ".grok/bin"].map(|dir| format!("{home}/{dir}"));
+    for extra in own.into_iter().chain(["/opt/homebrew/bin".into(), "/usr/local/bin".into()]) {
         if !dirs.contains(&extra) {
             dirs.push(extra);
         }
@@ -115,7 +117,7 @@ pub fn command(program: &str, cwd: &str) -> Command {
     let mut cmd = Command::new(program);
     cmd.env("PATH", cli_path());
     let use_subscription = USE_CLAUDE_SUBSCRIPTION.load(Ordering::Relaxed);
-    for name in inherited_vars_to_drop(std::env::vars().map(|(k, _)| k), use_subscription) {
+    for name in inherited_vars_to_drop(program, std::env::vars().map(|(k, _)| k), use_subscription) {
         cmd.env_remove(name);
     }
     cmd.current_dir(cwd)
@@ -208,19 +210,22 @@ mod tests {
 
     #[test]
     fn adds_installer_folders_once() {
-        assert_eq!(with_install_dirs("/usr/bin:/bin", "/Users/me"), "/usr/bin:/bin:/Users/me/.local/bin:/opt/homebrew/bin:/usr/local/bin");
-        assert_eq!(with_install_dirs("/opt/homebrew/bin:/usr/bin", "/Users/me"), "/opt/homebrew/bin:/usr/bin:/Users/me/.local/bin:/usr/local/bin");
+        assert_eq!(with_install_dirs("/usr/bin:/bin", "/Users/me"), "/usr/bin:/bin:/Users/me/.local/bin:/Users/me/.opencode/bin:/Users/me/.grok/bin:/opt/homebrew/bin:/usr/local/bin");
+        assert_eq!(with_install_dirs("/opt/homebrew/bin:/Users/me/.grok/bin", "/Users/me"), "/opt/homebrew/bin:/Users/me/.grok/bin:/Users/me/.local/bin:/Users/me/.opencode/bin:/usr/local/bin");
     }
 
     #[test]
     fn drops_nested_session_and_key_overrides() {
         let names = ["PATH", "CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "HOME"]
             .map(String::from);
-        let mut dropped = inherited_vars_to_drop(names.clone().into_iter(), true);
+        let mut dropped = inherited_vars_to_drop("claude", names.clone().into_iter(), true);
         dropped.sort();
         assert_eq!(dropped, ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDECODE", "CLAUDE_CODE_SESSION_ID"]);
-        let kept_keys = inherited_vars_to_drop(names.into_iter(), false);
-        assert!(!kept_keys.iter().any(|n| n.starts_with("ANTHROPIC")));
+        for (program, use_subscription) in [("claude", false), ("opencode", true)] {
+            let mut dropped = inherited_vars_to_drop(program, names.clone().into_iter(), use_subscription);
+            dropped.sort();
+            assert_eq!(dropped, ["CLAUDECODE", "CLAUDE_CODE_SESSION_ID"], "{program}");
+        }
     }
 
     #[tokio::test]

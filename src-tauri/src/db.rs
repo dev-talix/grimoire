@@ -15,6 +15,8 @@ pub enum Provider {
     Acp,
     #[serde(untagged)]
     Cloud(Cloud),
+    #[serde(untagged)]
+    Agent(AgentCli),
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
@@ -54,9 +56,39 @@ impl Cloud {
     }
 }
 
+/// Coding agents Grimoire runs with its tools on (see `providers::agent`).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum AgentCli {
+    Antigravity,
+    Grok,
+    /// `opencode` alone is OpenCode Zen, the text chat.
+    #[serde(rename = "opencode-agent")]
+    OpenCode,
+    Muse,
+}
+
+impl AgentCli {
+    pub const ALL: [Self; 4] = [Self::Antigravity, Self::Grok, Self::OpenCode, Self::Muse];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Antigravity => "antigravity",
+            Self::Grok => "grok",
+            Self::OpenCode => "opencode-agent",
+            Self::Muse => "muse",
+        }
+    }
+}
+
 impl Provider {
     pub fn is_local(&self) -> bool {
         matches!(self, Self::Ollama | Self::LmStudio)
+    }
+
+    /// Only these two run on other Macs, in check-ins and chat reviews, and with local connectors.
+    pub fn codex_or_claude(&self) -> bool {
+        matches!(self, Self::Codex | Self::Claude)
     }
 
     /// No Grimoire tools, attachments or remote hosts. ACP processes have their own OS access.
@@ -73,6 +105,7 @@ impl Provider {
             Provider::Copilot => "copilot",
             Provider::Acp => "acp",
             Provider::Cloud(service) => service.id(),
+            Provider::Agent(cli) => cli.id(),
         }
     }
 
@@ -1068,9 +1101,10 @@ mod tests {
     }
 
     #[test]
-    fn text_only_providers_use_the_same_name_in_backups_and_storage() {
-        for provider in [Provider::Ollama, Provider::LmStudio, Provider::Copilot, Provider::Acp].into_iter().chain(Cloud::ALL.map(Provider::Cloud)) {
-            assert!(provider.text_only());
+    fn providers_use_the_same_name_in_backups_and_storage() {
+        let text = [Provider::Ollama, Provider::LmStudio, Provider::Copilot, Provider::Acp].into_iter().chain(Cloud::ALL.map(Provider::Cloud));
+        for (provider, text_only) in text.map(|p| (p, true)).chain(AgentCli::ALL.map(|cli| (Provider::Agent(cli), false))) {
+            assert_eq!(provider.text_only(), text_only);
             assert_eq!(serde_json::from_value::<Provider>(serde_json::to_value(&provider).unwrap()).unwrap(), provider);
             let name = provider.as_str();
             assert_eq!(serde_json::to_value(&provider).unwrap(), name);

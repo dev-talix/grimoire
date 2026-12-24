@@ -2,7 +2,7 @@ import { createEffect, createSignal, For, onCleanup, onSettled, Show } from "sol
 import AvatarStudio from "./AvatarStudio";
 import { Segmented, Toggle } from "./ui";
 import { inkFor, randomAvatar, type Avatar } from "./avatar";
-import { api, createFetch, errorText, isCloud, isLocal, isTextOnly, onEvent, onMountAsync, PROVIDER_NAMES, shortPath, type Access, type Agent, type CliProvider, type Coven, type HostCheck, type MacApp, type Peer, type Provider } from "./api";
+import { api, createFetch, errorText, isCli, isCloud, isLocal, isTextOnly, onEvent, onMountAsync, PROVIDER_NAMES, shortPath, type Access, type Agent, type CliProvider, type Coven, type HostCheck, type MacApp, type Peer, type Provider } from "./api";
 import { runsOnOptions } from "./linked";
 import { familiarSourceLine, mailbox, type FamiliarSource } from "./mailbox";
 import { effortName, modelCatalog, modelListHint, modelName, preferredProvider, PROVIDERS } from "./models";
@@ -27,12 +27,16 @@ const ACCESS_HELP: Record<CliProvider, Record<Access, string>> = {
     full: "Runs any command without asking.",
   },
 };
+const AGENT_ACCESS_HELP: Record<Access, string> = {
+  workspace: "Edits files in its workspace. Asks you before every command.",
+  full: "Changes any file and runs commands without asking, unless your Permissions rules say to ask.",
+};
 
 function checkSummary(result: HostCheck | string, provider: Provider): string {
   if (typeof result === "string") return result;
   if (!result.reachable) return result.error ?? "Could not connect.";
   const where = (path: string | null) => path ?? "not found";
-  const missing = isTextOnly(provider) || result[provider] ? "" : ` Install ${PROVIDER_NAMES[provider]} on that computer before you summon this familiar.`;
+  const missing = !isCli(provider) || result[provider] ? "" : ` Install ${PROVIDER_NAMES[provider]} on that computer before you summon this familiar.`;
   return `Connected. Codex: ${where(result.codex)}. Claude: ${where(result.claude)}.${missing}`;
 }
 
@@ -52,6 +56,7 @@ export default function AgentForm(props: {
   const [effort, setEffort] = createSignal(props.agent?.effort ?? "");
   const [coven, setCoven] = createSignal(props.agent?.covenId ?? "");
   const local = () => isTextOnly(provider());
+  const cli = () => isCli(provider());
   const cloud = () => isCloud(provider());
   const acp = () => provider() === "acp";
   const [refresh, setRefresh] = createSignal(0);
@@ -70,17 +75,15 @@ export default function AgentForm(props: {
   };
   const efforts = () =>
     models().find((m) => m.id === model())?.efforts ??
-    models().find((m) => m.isDefault)?.efforts ?? ["low", "medium", "high", "xhigh", "max"];
+    models().find((m) => m.isDefault)?.efforts ?? (cli() ? ["low", "medium", "high", "xhigh", "max"] : []);
   const defaultLabel = () => {
     const fallback = props.agent?.activeModel ?? models().find((m) => m.isDefault)?.id;
     return fallback ? `Default (${modelName(fallback, models())})` : "Default";
   };
   const chooseProvider = (next: Provider) => {
     if (provider() === next) return;
-    if (acp() || isTextOnly(next)) {
-      setRunsOn("here");
-      setAccess("workspace");
-    }
+    if (!isCli(next)) setRunsOn("here");
+    if (acp() || isTextOnly(next)) setAccess("workspace");
     setProvider(next);
     setModel("");
     setEffort("");
@@ -166,7 +169,7 @@ export default function AgentForm(props: {
   const [checkinStatus, setCheckinStatus] = createSignal<CheckInStatus | null>(null);
   const loadCheckins = () => {
     const id = props.agent?.id;
-    if (id && connectorsHere()) api.getCheckins(id).then(setCheckinStatus, () => undefined);
+    if (id && cli() && connectorsHere()) api.getCheckins(id).then(setCheckinStatus, () => undefined);
   };
   onSettled(loadCheckins);
   onMountAsync(async (keep) => keep(await onEvent("checkins_changed", loadCheckins)));
@@ -380,15 +383,16 @@ export default function AgentForm(props: {
             </select>
           </label>
 
-          <Show when={local()} fallback={
+          <Show when={!local()}>
             <label class="field">
               <span>Effort</span>
-              <select value={effort()} onChange={(e) => setEffort(e.currentTarget.value)}>
+              <select value={effort()} disabled={!efforts().length} onChange={(e) => setEffort(e.currentTarget.value)}>
                 <option value="">Default</option>
                 <For each={efforts()}>{(level) => <option value={level}>{effortName(level)}</option>}</For>
               </select>
             </label>
-          }>
+          </Show>
+          <Show when={local() || (!cli() && !catalog())}>
             <div class="field wide">
               <div class="model-heading">
                 <p class="hint" role="status">{chatHint()}</p>
@@ -417,7 +421,7 @@ export default function AgentForm(props: {
             </label>
           </Show>
 
-          <Show when={!editing && !local()}>
+          <Show when={!editing && cli()}>
             <div class="field wide">
               <span>Runs on</span>
               <Segmented label="Runs on" value={runsOn()} options={runsOnOptions(peers())} onChange={setRunsOn} />
@@ -592,7 +596,7 @@ export default function AgentForm(props: {
                 ]}
                 onChange={setAccess}
               />
-              <p class="hint">{ACCESS_HELP[provider() as CliProvider][access()]}</p>
+              <p class="hint">{(cli() ? ACCESS_HELP[provider() as CliProvider] : AGENT_ACCESS_HELP)[access()]}</p>
             </div>
           </Show>
         </div>

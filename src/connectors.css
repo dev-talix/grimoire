@@ -15,6 +15,28 @@
   color: color-mix(in srgb, var(--tint, var(--muted)) 36%, var(--text));
 }
 
+.connector-tile.branded {
+  background: var(--surface);
+  color: var(--text);
+}
+
+.connector-logo {
+  width: 22px;
+  height: 22px;
+  object-fit: contain;
+}
+
+/* Some brands draw a full square, so its corners follow the tile's. */
+img.connector-logo {
+  border-radius: 4px;
+}
+
+span.connector-logo {
+  background: currentColor;
+  -webkit-mask: center / contain no-repeat;
+  mask: center / contain no-repeat;
+}
+
 .connector-catalog {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(344px, 100%), 1fr));
@@ -57,6 +79,9 @@
 .connector-tile.on {
   border-color: color-mix(in srgb, var(--success) 48%, var(--line));
   background: color-mix(in srgb, var(--success) 10%, var(--surface));
+}
+
+.connector-tile.on:not(.branded) {
   color: var(--success);
 }
 

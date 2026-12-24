@@ -163,7 +163,7 @@ export default function ComputerPanel(props: { agents: Agent[] }) {
 
             <h2 class="section-title">Familiars</h2>
             <div class="list">
-              <For each={familiars()} fallback={<div class="list-row computer-none">Add a Claude or Codex familiar on this Mac to use computer control.</div>}>
+              <For each={familiars()} fallback={<div class="list-row computer-none">Add a familiar with tools, like a Claude or Codex one, on this Mac to use computer control.</div>}>
                 {(agent) => (
                   <div class="list-row">
                     <BotAvatar avatar={agent.avatar} size={26} />

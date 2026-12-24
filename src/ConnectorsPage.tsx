@@ -1,18 +1,10 @@
 import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { api, errorText, onEvent, onMountAsync, type Agent } from "./api";
 import { addedFor, connectorStatus, filterCatalog, filterElsewhere, type CatalogEntry, type Connector, type Elsewhere } from "./connectors";
-import { PALETTE } from "./avatar";
+import ConnectorTile from "./ConnectorTile";
 import { Page, Sheet } from "./ui";
 import LocalConnectors from "./LocalConnectors";
 import "./connectors.css";
-
-function Tile(props: { name: string; on?: boolean }) {
-  return (
-    <span class={["connector-tile", { on: props.on }]} style={{ "--tint": PALETTE[props.name.charCodeAt(0) % PALETTE.length].value }} aria-hidden="true">
-      {props.name.charAt(0).toUpperCase()}
-    </span>
-  );
-}
 
 const SECTION_LABELS: Record<NonNullable<Elsewhere["section"]>, string> = { channels: "Channels", skills: "Skills", links: "Linked Macs" };
 
@@ -117,7 +109,7 @@ export default function ConnectorsPage(props: { agents: Agent[]; onOpenSection?:
             <For each={connectors()}>
               {(c) => (
                 <div class="list-row connector-row">
-                  <Tile name={c.name} on={!!c.auth} />
+                  <ConnectorTile name={c.name} logo={entryFor(c)?.id} on={!!c.auth} />
                   <div class="list-main">
                     <span class="list-title">{c.name}</span>
                     <span class="list-sub" title={c.url}>
@@ -178,7 +170,7 @@ export default function ConnectorsPage(props: { agents: Agent[]; onOpenSection?:
             >
               {(entry) => (
                 <div class="list-row connector-row">
-                  <Tile name={entry.name} />
+                  <ConnectorTile name={entry.name} logo={entry.id} />
                   <div class="list-main">
                     <span class="list-title">{entry.name}</span>
                     <span class="list-sub">{entry.tokenHelp ? `${entry.description}. Requires a token.` : entry.description}</span>
@@ -199,7 +191,7 @@ export default function ConnectorsPage(props: { agents: Agent[]; onOpenSection?:
             <For each={elsewhere()}>
               {(item) => (
                 <div class="list-row connector-row connector-elsewhere">
-                  <Tile name={item.name} />
+                  <ConnectorTile name={item.name} logo={item.logo} />
                   <div class="list-main">
                     <span class="list-title">{item.name}</span>
                     <span class="list-sub">{item.detail}</span>

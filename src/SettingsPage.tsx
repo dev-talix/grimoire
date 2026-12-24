@@ -300,7 +300,7 @@ export type SettingsSection = "general" | "models" | "appearance" | "notificatio
 /** The sections, with words the ⌘K palette also finds them by. */
 export const SETTINGS_SECTIONS: { id: SettingsSection; label: string; icon: () => JSX.Element; keywords: string }[] = [
   { id: "general", label: "General", icon: GearIcon, keywords: "dock about menu bar quick ask shortcut hotkey background login awake sleep" },
-  { id: "models", label: "Models & plans", icon: KeyIcon, keywords: "accounts providers subscriptions sign in codex chatgpt claude github copilot opencode zen google gemini xai grok deepseek openrouter mistral groq moonshot kimi zai glm minimax acp registry agents local command billing api key local ollama lm studio" },
+  { id: "models", label: "Models & plans", icon: KeyIcon, keywords: "accounts providers subscriptions sign in codex chatgpt claude antigravity grok build muse code meta github copilot opencode zen google gemini xai deepseek openrouter mistral groq moonshot kimi zai glm minimax acp registry agents local command billing api key local ollama lm studio" },
   { id: "appearance", label: "Appearance", icon: PaletteIcon, keywords: "theme dark light mode app icon colors" },
   { id: "notifications", label: "Notifications", icon: BellIcon, keywords: "alerts banners finished approvals rituals" },
   { id: "vault", label: "Vault", icon: VaultIcon, keywords: "keychain passwords logins api keys cards secrets" },
