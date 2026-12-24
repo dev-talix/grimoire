@@ -332,8 +332,10 @@ Antigravity, Grok Build, OpenCode and Muse Code run through the
 answers its questions.
 
 - **Workspace only** lets them read, and edit files in the workspace. They ask you before every
-  command, web page, hidden file and file outside the workspace. Muse Code's own sandbox decides about
-  files instead: it can also write in the temp folder, and refuses other places.
+  command, web page, hidden file and file outside the workspace, whether to read or to change it.
+  Searching the workspace can still show lines from its hidden files, and Antigravity reads the temp
+  folder without asking. Muse Code's own sandbox decides about files instead: it can read any file and
+  also write in the temp folder, but nowhere else.
 - **Full access** goes ahead without asking, except where your [Permissions](#permissions) rules say to ask.
 - What you've already allowed in the CLI's own global settings stays allowed.
 - They run on this Mac only, without SSH, linked Macs, check-ins, chat reviews or local connectors.

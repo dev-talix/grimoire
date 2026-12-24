@@ -66,7 +66,9 @@ pub static USE_CLAUDE_SUBSCRIPTION: AtomicBool = AtomicBool::new(true);
 
 const SUBSCRIPTION_OVERRIDES: &[&str] = &["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"];
 
-pub fn inherited_vars_to_drop(names: impl Iterator<Item = String>, use_subscription: bool) -> Vec<String> {
+/// OpenCode keeps the Anthropic keys, because it uses them for its own models and has no Claude sign-in to prefer.
+pub fn inherited_vars_to_drop(program: &str, names: impl Iterator<Item = String>, use_subscription: bool) -> Vec<String> {
+    let use_subscription = use_subscription && program != "opencode";
     names
         .filter(|name| {
             name == "CLAUDECODE"
@@ -115,7 +117,7 @@ pub fn command(program: &str, cwd: &str) -> Command {
     let mut cmd = Command::new(program);
     cmd.env("PATH", cli_path());
     let use_subscription = USE_CLAUDE_SUBSCRIPTION.load(Ordering::Relaxed);
-    for name in inherited_vars_to_drop(std::env::vars().map(|(k, _)| k), use_subscription) {
+    for name in inherited_vars_to_drop(program, std::env::vars().map(|(k, _)| k), use_subscription) {
         cmd.env_remove(name);
     }
     cmd.current_dir(cwd)
@@ -216,11 +218,14 @@ mod tests {
     fn drops_nested_session_and_key_overrides() {
         let names = ["PATH", "CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "HOME"]
             .map(String::from);
-        let mut dropped = inherited_vars_to_drop(names.clone().into_iter(), true);
+        let mut dropped = inherited_vars_to_drop("claude", names.clone().into_iter(), true);
         dropped.sort();
         assert_eq!(dropped, ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDECODE", "CLAUDE_CODE_SESSION_ID"]);
-        let kept_keys = inherited_vars_to_drop(names.into_iter(), false);
-        assert!(!kept_keys.iter().any(|n| n.starts_with("ANTHROPIC")));
+        for (program, use_subscription) in [("claude", false), ("opencode", true)] {
+            let mut dropped = inherited_vars_to_drop(program, names.clone().into_iter(), use_subscription);
+            dropped.sort();
+            assert_eq!(dropped, ["CLAUDECODE", "CLAUDE_CODE_SESSION_ID"], "{program}");
+        }
     }
 
     #[tokio::test]
