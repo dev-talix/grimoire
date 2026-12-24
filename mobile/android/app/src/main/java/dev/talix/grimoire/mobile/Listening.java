@@ -17,13 +17,15 @@ final class Listening implements RecognitionListener {
     private final Permissions permissions;
     private Reply pending;
     private SpeechRecognizer recognizer;
+    private boolean continuous;
 
     Listening(Context context, Permissions permissions) {
         this.context = context;
         this.permissions = permissions;
     }
 
-    void listen(Reply reply) {
+    /** With {@code continuous}, for a call, hearing nothing resolves with an empty transcript. */
+    void listen(boolean continuous, Reply reply) {
         if (pending != null) {
             reply.fail("Already listening.");
             return;
@@ -33,6 +35,7 @@ final class Listening implements RecognitionListener {
             return;
         }
         pending = reply;
+        this.continuous = continuous;
         permissions.request(Manifest.permission.RECORD_AUDIO, granted -> {
             if (pending != reply) return;
             if (!granted) {
@@ -89,7 +92,9 @@ final class Listening implements RecognitionListener {
 
     @Override
     public void onError(int code) {
-        end(null, describe(code));
+        boolean silence = code == SpeechRecognizer.ERROR_NO_MATCH || code == SpeechRecognizer.ERROR_SPEECH_TIMEOUT;
+        if (continuous && silence) end("", null);
+        else end(null, describe(code));
     }
 
     static String describe(int code) {

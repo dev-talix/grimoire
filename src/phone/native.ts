@@ -3,7 +3,7 @@ import { createEffect, createMemo } from "solid-js";
 type Bridge = { postMessage: (message: string) => void };
 type NativeTab = "inbox" | "drafts" | "chat";
 export type AlertDestination = { tab: NativeTab; deviceId?: string };
-type Action = "state" | "connection" | "request" | "scan" | "listen" | "finish" | "cancel" | "speak" | "silence" | "awake" | "push" | "forget" | "haptic" | "nav";
+type Action = "state" | "connection" | "request" | "scan" | "listen" | "finish" | "cancel" | "speak" | "silence" | "sound" | "awake" | "push" | "forget" | "haptic" | "nav";
 export type HapticStyle = "light" | "medium" | "success" | "warning" | "error";
 export type SwipePhase = "move" | "commit" | "cancel";
 export type Registration = { platform: "ios" | "android"; token: string };

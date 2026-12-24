@@ -402,7 +402,7 @@ public final class MainActivity extends ComponentActivity {
                 speaking.silence();
                 listening.cancel(getString(R.string.listen_cancelled));
                 listening = new Listening(this, permissions);
-                listening.listen(reply);
+                listening.listen(message.optBoolean("continuous"), reply);
                 break;
             case "finish":
                 listening.finish();

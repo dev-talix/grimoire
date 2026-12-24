@@ -7,17 +7,33 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate {
     private let synthesizer = AVSpeechSynthesizer()
     private var waiting: [ObjectIdentifier: CheckedContinuation<Void, Never>] = [:]
 
+    var isActive: Bool { !waiting.isEmpty }
+
     override init() {
         super.init()
         synthesizer.delegate = self
     }
 
-    func speak(_ text: String) async {
+    /// The installed voices for the phone's language, best first. The old robotic ones are left out.
+    static func installed() -> [[String: String]] {
+        let current = AVSpeechSynthesisVoice.currentLanguageCode()
+        return AVSpeechSynthesisVoice.speechVoices()
+            .filter { $0.language.prefix(2) == current.prefix(2) && !$0.identifier.contains("speech.synthesis") && !$0.identifier.contains("eloquence") }
+            .sorted { ($1.quality.rawValue, $0.name) < ($0.quality.rawValue, $1.name) }
+            .map { voice in
+                let region = voice.language == current ? nil : Locale(identifier: voice.language).region.flatMap { Locale.current.localizedString(forRegionCode: $0.identifier) }
+                return ["id": voice.identifier, "name": [voice.name, region].compactMap { $0 }.joined(separator: ", ")]
+            }
+    }
+
+    func speak(_ text: String, voice: String?, mic: String?) async {
         stop()
         let utterance = AVSpeechUtterance(string: text)
-        utterance.voice = AVSpeechSynthesisVoice(language: AVSpeechSynthesisVoice.currentLanguageCode())
+        utterance.voice = voice.flatMap { AVSpeechSynthesisVoice(identifier: $0) } ?? AVSpeechSynthesisVoice(language: AVSpeechSynthesisVoice.currentLanguageCode())
         let audio = AVAudioSession.sharedInstance()
-        try? audio.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
+        if (try? Microphone.useHeadset(mic)) != true {
+            try? audio.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
+        }
         try? audio.setActive(true)
         await withCheckedContinuation { continuation in
             waiting[ObjectIdentifier(utterance)] = continuation
@@ -29,13 +45,13 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate {
         let stopped = waiting.values
         waiting.removeAll()
         if synthesizer.isSpeaking { synthesizer.stopSpeaking(at: .immediate) }
-        if !stopped.isEmpty { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) }
+        if !stopped.isEmpty { Microphone.release() }
         stopped.forEach { $0.resume() }
     }
 
     private func ended(_ id: ObjectIdentifier) {
         guard let continuation = waiting.removeValue(forKey: id) else { return }
-        if waiting.isEmpty { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) }
+        if waiting.isEmpty { Microphone.release() }
         continuation.resume()
     }
 

@@ -1,9 +1,10 @@
 import { directory, type Mac } from "./directory";
-import { createEffect, createMemo, createSignal, For, onCleanup, onSettled, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, flush, For, onCleanup, onSettled, Show } from "solid-js";
 import { renderMarkdown } from "../markdownCore";
-import { useMac, errorText, type Familiar, type Message } from "./api";
+import { useMac, errorText, savedMic, savedVoice, saveMic, saveVoice, type Familiar, type Message } from "./api";
+import { CallBar, CallIcon } from "./Call";
 import { device, haptic, keepScreenAwake, native } from "./native";
-import { type AudioPhase, MAX_MESSAGE_CHARS, type RestoreFileMode, callNumber, canSubmit, displayModel, encodeFile, formatStamp, messageStatus, plainPreview, smallerPhoto, timeAgo, uploadLimit, voiceAnswer, voiceProgress } from "./logic";
+import { type AudioPhase, MAX_MESSAGE_CHARS, type RestoreFileMode, type Sound, callNumber, canSubmit, displayModel, encodeFile, formatStamp, messageStatus, plainPreview, smallerPhoto, timeAgo, uploadLimit, voiceAnswer, voiceProgress } from "./logic";
 import { FamiliarFace } from "./Face";
 
 export type ChatDraft = { text: string; file: File | null; resized: boolean };
@@ -181,6 +182,9 @@ export function ChatList(props: {
   );
 }
 
+/** How long a call stays open without a word. */
+const SILENCE_MS = 120_000;
+
 const VISIBLE_ROLES = new Set<Message["role"]>(["user", "assistant", "error"]);
 
 function sameDay(a: number, b: number) {
@@ -192,6 +196,8 @@ function sameDay(a: number, b: number) {
 export function Conversation(props: {
   familiar: Familiar;
   canStop: boolean;
+  /** Whether the Mac keeps what's said on a call out of the chat. */
+  quietCalls: boolean;
   active: boolean;
   offline: boolean;
   pendingCount: number;
@@ -225,7 +231,10 @@ export function Conversation(props: {
   const [stopPrompt, setStopPrompt] = createSignal(false);
   const [audio, setAudio] = createSignal<AudioPhase>("idle");
   const [handsFree, setHandsFree] = createSignal(false);
-  const [explain, setExplain] = createSignal(false);
+  const [muted, setMuted] = createSignal(false);
+  const [sound, setSound] = createSignal<Sound | null>(null);
+  const [mic, setMic] = createSignal(savedMic());
+  const [voice, setVoice] = createSignal(savedVoice(props.familiar.id));
   const [awaiting, setAwaiting] = createSignal<number | null>(null);
   const [entering, setEntering] = createSignal(
     (props.animateEnter ?? true) && !window.matchMedia("(prefers-reduced-motion: reduce)").matches,
@@ -240,6 +249,9 @@ export function Conversation(props: {
   const setResized = (next: boolean) => props.onDraftChange({ resized: next });
 
   const recording = () => audio() === "listening" || audio() === "finishing";
+  const dictating = () => recording() && !handsFree();
+  // What was last said on a call, until its reply is read aloud.
+  let unheard: { agent: string; id: number } | null = null;
   let version = 0;
   let disposed = false;
   let picker!: HTMLInputElement;
@@ -338,14 +350,20 @@ export function Conversation(props: {
     },
   );
 
-  const quiet = () => {
+  const tellMac = (heard: boolean) => {
+    if (unheard) void api.heard(unheard.agent, unheard.id, heard).catch(() => {});
+  };
+
+  const quiet = (missed = audio() !== "speaking") => {
     version++;
+    if (missed) tellMac(false);
+    unheard = null;
     if (recording()) void device("cancel").catch(() => {});
     if (audio() === "speaking") void device("silence").catch(() => {});
     setAudio("idle");
     setHandsFree(false);
     setAwaiting(null);
-    setExplain(false);
+    setMuted(false);
   };
 
   keepScreenAwake(() => handsFree() || audio() !== "idle");
@@ -354,7 +372,7 @@ export function Conversation(props: {
     if (value === null) return;
     const timer = setTimeout(() => {
       quiet();
-      setError("Voice chat ended after two minutes without an update. The reply will still appear here.");
+      setError("The call ended after two minutes without an update. The reply will show up here.");
     }, 120_000);
     return () => clearTimeout(timer);
   });
@@ -370,14 +388,13 @@ export function Conversation(props: {
   createEffect(() => props.busy, (busy) => { if (!busy) setStopPrompt(false); });
 
   const failed = (e: unknown) => {
-    quiet();
+    quiet(true);
     setError(errorText(e));
   };
 
   let filePickToken = 0;
   const selectFile = async (selected: File) => {
     const pick = ++filePickToken;
-    setExplain(false);
     setFile(null);
     setError("");
     setResized(false);
@@ -406,7 +423,14 @@ export function Conversation(props: {
     const wasResized = isDictated ? false : props.draft.resized;
     if ((!body && !selected) || sending() || resizing() || !props.active) return;
     if (!canSubmit(audio(), handsFree(), isDictated, !!selected)) return;
+    const onCall = handsFree();
+    const said = isDictated && props.quietCalls ? true : undefined;
     const id = ++version;
+    if (onCall) {
+      if (!isDictated && audio() === "listening") void device("cancel").catch(() => {});
+      if (audio() === "speaking") void device("silence").catch(() => {});
+      setAudio("waiting");
+    }
     const seq = props.claimSendSeq?.() ?? id;
     filePickToken++;
     const agent = props.familiar.id;
@@ -419,11 +443,19 @@ export function Conversation(props: {
       // Keep the in-flight submission local to this mounted conversation and clear the shared
       // editable draft immediately so resets, hands-free turns, and chat switches never leave stale text.
       claimedDraft = true;
-      setPendingSubmission({ text: rawText, file: selected, resized: wasResized });
+      if (!onCall) setPendingSubmission({ text: rawText, file: selected, resized: wasResized });
       if (!isDictated) {
         props.onDraftChange({ text: "", file: null, resized: false });
       }
-      const sent = await api.post(agent, body, upload);
+      const sent = await api.post(agent, body, upload, said);
+      if (said) {
+        unheard = { agent, id: sent.id };
+        // The call ended while this was on its way.
+        if (disposed || id !== version) {
+          tellMac(false);
+          unheard = null;
+        }
+      }
       if (disposed) return;
       setPendingSubmission(null);
       haptic("light");
@@ -431,10 +463,7 @@ export function Conversation(props: {
       props.onSent(sent);
       if (textareaEl) textareaEl.style.height = "";
       stick = true;
-      if (id === version && handsFree()) {
-        setAudio("waiting");
-        setAwaiting(sent.id);
-      }
+      if (id === version && onCall) setAwaiting(sent.id);
     } catch (e) {
       const errMsg = errorText(e);
       const leaving = disposed || props.swipePhase === "committing";
@@ -454,19 +483,24 @@ export function Conversation(props: {
     }
   };
 
-  const listen = async (continuous: boolean) => {
-    if (!props.active || document.hidden || sending() || (continuous && (props.busy || file() || text().trim()))) return quiet();
+  const listen = async (continuous: boolean, since = Date.now()) => {
+    if (!props.active || document.hidden || sending()) return quiet();
     const id = ++version;
-    setExplain(false);
+    // A problem during a call stays up while it goes on.
+    if (!handsFree()) setError("");
     setHandsFree(continuous);
-    setError("");
     setAudio("listening");
     try {
-      const words = (await device<string>("listen", { continuous })).trim();
+      const words = (await device<string>("listen", { continuous, mic: mic() || undefined })).trim();
       if (id !== version || document.hidden) return;
-      setAudio("idle");
+      if (continuous && !words) {
+        if (Date.now() - since < SILENCE_MS) return void listen(true, since);
+        quiet();
+        return setError("The call ended after two minutes of silence.");
+      }
+      if (!continuous) setAudio("idle");
       if (!words) return quiet();
-      if (continuous && props.active && !props.busy) {
+      if (continuous && props.active) {
         await send(words);
       } else {
         setText((current) => [current.trimEnd(), words].filter(Boolean).join(" "));
@@ -500,22 +534,91 @@ export function Conversation(props: {
     setAudio("speaking");
     setError("");
     try {
-      await device("speak", { text: words });
+      await device("speak", { text: words, voice: voice() || undefined, mic: (handsFree() && mic()) || undefined });
+      unheard = null;
       if (id !== version) return;
-      if (handsFree()) void listen(true);
+      if (handsFree() && !muted()) void listen(true);
       else setAudio("idle");
     } catch (e) {
       if (id === version) failed(e);
     }
   };
 
+  const loadSound = async () => {
+    try {
+      const found = await device<Sound>("sound");
+      if (!disposed) setSound(found);
+    } catch {
+      // Android and older iPhone apps have no choices to offer.
+    }
+  };
+
+  const startCall = () => {
+    haptic("medium");
+    void loadSound();
+    void listen(true);
+  };
+
+  const openOptions = () => {
+    // The phone can only look for microphones while it isn't using one.
+    const listening = audio() === "listening";
+    if (listening) void device("cancel").catch(() => {});
+    void loadSound();
+    if (listening) void listen(true);
+  };
+
+  const endCall = () => {
+    haptic("medium");
+    quiet();
+  };
+
+  const mute = () => {
+    const on = !muted();
+    haptic("light");
+    setMuted(on);
+    if (on && audio() === "listening") {
+      version++;
+      void device("cancel").catch(() => {});
+      setAudio("idle");
+    } else if (!on && audio() === "idle") void listen(true);
+  };
+
+  const pickMic = (id: string) => {
+    saveMic(id);
+    setMic(id);
+    flush();
+    if (audio() !== "listening") return;
+    void device("cancel").catch(() => {});
+    void listen(true);
+  };
+
+  const pickVoice = (id: string) => {
+    saveVoice(props.familiar.id, id);
+    setVoice(id);
+    flush();
+    if (audio() !== "listening" && audio() !== "idle") return;
+    // Names say little about how a voice sounds.
+    if (audio() === "listening") void device("cancel").catch(() => {});
+    void speak(`Hi, it’s ${props.familiar.name}. This is how I sound.`);
+  };
+
+  // The bar covers the top of the chat, which makes room for it.
+  createEffect(handsFree, () => {
+    if (stick) requestAnimationFrame(() => list && (list.scrollTop = list.scrollHeight));
+  });
+
   createEffect(
     () => awaiting() === null ? undefined : voiceAnswer(props.messages, awaiting()!, props.busy),
     (answer) => {
       if (answer === undefined) return;
       setAwaiting(null);
-      if (answer && handsFree() && props.active && !document.hidden) void speak(answer);
-      else quiet();
+      if (!answer || !handsFree() || !props.active || document.hidden) {
+        quiet();
+        setError("The call ended before the reply could be read aloud.");
+        return;
+      }
+      tellMac(true);
+      void speak(answer);
     },
   );
 
@@ -543,6 +646,7 @@ export function Conversation(props: {
           dragging: props.swipePhase === "dragging",
           committing: props.swipePhase === "committing",
           cancelling: props.swipePhase === "cancelling",
+          "on-call": handsFree(),
         },
       ]}
       onAnimationEnd={() => setEntering(false)}
@@ -573,7 +677,9 @@ export function Conversation(props: {
           <button class="ghost danger head-action" disabled={!props.active} onClick={() => setStopPrompt(true)}>Stop</button>
         </Show>
         <Show when={native && !props.busy && !handsFree() && audio() === "idle"}>
-          <button class="ghost head-action" disabled={!props.active || sending() || resizing() || !!text().trim() || !!file()} onClick={() => setExplain(!explain())}>Voice chat</button>
+          <button class="icon-button call-start" aria-label={`Call ${props.familiar.name}`} disabled={!props.active || sending() || resizing()} onClick={startCall}>
+            <CallIcon />
+          </button>
         </Show>
       </div>
       <Show when={props.pendingCount > 0}>
@@ -581,6 +687,22 @@ export function Conversation(props: {
           <span>{props.familiar.name} has {props.pendingCount === 1 ? "a request" : `${props.pendingCount} requests`} waiting</span>
           <span class="conversation-banner-action">Review ›</span>
         </button>
+      </Show>
+      <Show when={handsFree()}>
+        <CallBar
+          familiar={props.familiar}
+          phase={audio()}
+          muted={muted()}
+          sound={sound()}
+          mic={mic()}
+          voice={voice()}
+          onTrack={() => void (audio() === "speaking" ? listen(true) : finish())}
+          onMute={mute}
+          onEnd={endCall}
+          onOptions={openOptions}
+          onMic={pickMic}
+          onVoice={pickVoice}
+        />
       </Show>
       <div
         class="messages"
@@ -663,23 +785,13 @@ export function Conversation(props: {
             <button class="ghost danger" disabled={!props.active} onClick={() => void stop()}>Stop turn</button>
           </div>
         </Show>
-        <Show when={explain()}>
-          <div class="speech-controls">
-            <span>Pause to send each transcript automatically. Grimoire reads the reply and listens again while you stay in this chat.</span>
-            <button class="ghost" onClick={quiet}>Cancel</button>
-            <button class="primary" disabled={!props.active || props.busy} onClick={() => void listen(true)}>Start voice chat</button>
-          </div>
-        </Show>
-        <Show when={handsFree() || audio() !== "idle"}>
+        <Show when={!handsFree() && audio() !== "idle"}>
           <div class="speech-controls" role="status">
-            <span>{recording() ? "Listening…" : audio() === "speaking" ? "Reading aloud" : "Waiting for a reply…"}</span>
+            <span>{recording() ? "Listening…" : "Reading aloud"}</span>
             <Show when={recording()}>
               <button class="ghost" disabled={audio() === "finishing"} onClick={() => void finish()}>Done</button>
             </Show>
-            <Show when={audio() === "speaking" && handsFree()}>
-              <button class="ghost" onClick={() => void listen(true)}>Interrupt</button>
-            </Show>
-            <button class="ghost" onClick={quiet}>{handsFree() ? "End voice chat" : recording() ? "Cancel" : "Stop reading"}</button>
+            <button class="ghost" onClick={() => quiet()}>{recording() ? "Cancel" : "Stop reading"}</button>
           </div>
         </Show>
         <Show when={resizing()}><p class="hint" role="status">Making a smaller copy…</p></Show>
@@ -756,7 +868,7 @@ export function Conversation(props: {
             e.currentTarget.value = "";
             if (selected) void selectFile(selected);
           }} />
-          <button type="button" class="compose-icon" aria-label="Attach a photo or file" disabled={sending() || resizing() || handsFree() || recording()} onClick={() => picker.click()}>
+          <button type="button" class="compose-icon" aria-label="Attach a photo or file" disabled={sending() || resizing() || dictating()} onClick={() => picker.click()}>
             <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
               <path d="M12 5v14M5 12h14" />
             </svg>
@@ -764,14 +876,13 @@ export function Conversation(props: {
         </Show>
         <textarea
           ref={textareaEl}
-          disabled={sending() || resizing() || handsFree() || recording()}
+          disabled={(sending() && !handsFree()) || resizing() || dictating()}
           maxlength={MAX_MESSAGE_CHARS}
           rows={1}
           aria-label={`Message ${props.familiar.name}`}
           placeholder={props.familiar.name.length > 18 ? "Message" : `Message ${props.familiar.name}`}
           value={text()}
           onInput={(e) => {
-            setExplain(false);
             if (error()) setError("");
             setText(e.currentTarget.value);
             syncComposerHeight();

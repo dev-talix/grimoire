@@ -84,21 +84,29 @@ a send can leave the outcome uncertain. Check the chat before sending again.
 - **Files** are available for Claude and Codex running on this Mac. Attach one file up to 4 MiB.
   For larger supported photos up to 32 MiB, the phone tries to make a smaller JPEG and labels it
   before you send. The original stays on your phone. The Mac stores the attachment with the chat.
-- **Dictate** puts the transcript into the composer for review. **Voice chat** asks once before
-  starting. It sends each utterance when you pause or tap **Done**, reads the reply aloud and
-  listens again. Interrupt playback to speak, or end voice chat to stop listening. Transcription
-  runs on the phone. The transcript goes to the familiar’s provider like a typed message.
-- The screen stays awake while you dictate, use voice chat or listen. Locking the phone or
-  leaving the app ends voice mode. Dictation stops after a minute for review. On iPhone, voice
-  chat ends after 12 seconds without speech at the start of a recording. Two minutes without
-  new output ends voice chat, but the reply still appears in the chat. Use **Stop** separately
-  to cancel work on the Mac.
+- **Dictate** puts the transcript into the composer for review. Dictation stops after a minute.
+- The phone button starts a **voice call** with the familiar. A bar over the chat shows whose turn
+  it is. Each thing you say is sent when you pause. The reply is read aloud, then the phone listens
+  again. Tap the line in the bar to send right away or to interrupt. You can mute the microphone,
+  and scroll or type in the chat during the call.
+- What you and the familiar say on a call stays out of the chat. The familiar still remembers it,
+  and posts an outcome such as a list, a link or a decision as a normal message. If you hang up
+  before a reply is read, your question and the reply show up in the chat. The Mac still shows the
+  tools the familiar uses. With an older Mac app, or a familiar on a linked Mac, everything said on
+  the call shows in the chat.
+- On iPhone, the gear in the call bar picks the **microphone**, such as the iPhone’s own, AirPods or
+  a USB one, and the familiar’s **voice**. Dictation uses the same microphone. The list has the
+  voices installed on the phone. You can download more under **Accessibility** in its Settings.
+- Transcription runs on the phone. The transcript goes to the familiar’s provider like a typed
+  message. The screen stays awake while you dictate, call or listen. Locking the phone or leaving
+  the app ends the call. So do two minutes of silence, or two minutes without news of a reply. The
+  reply then appears in the chat. Use **Stop** separately to cancel work on the Mac.
 - **Today** shows waiting decisions, drafts and active turns. A shared brief contains the latest
   snapshot for the Mac’s current day, including selected email and Slack details. The phone can
   read it aloud. It cannot start a refresh, change sources, or retrieve earlier days.
-- **Calls** stay with you. Ask a familiar to include a line such as `Call: +1 212 555 0103` in
+- **Phone calls** to other people stay with you. Ask a familiar to include a line such as `Call: +1 212 555 0103` in
   its reply. Tap **Open Phone** to review the number in the system dialer. You decide whether
-  to place the call. Voice chat never places calls.
+  to place the call.
 - **Inbox** puts time-sensitive approvals first. Allow once, deny, answer a question or dismiss it.
   Lasting permissions can only be granted on the Mac.
 - **Drafts** lets you edit a message and open it in Mail or copy it to another app. You press

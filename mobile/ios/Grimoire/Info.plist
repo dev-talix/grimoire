@@ -38,7 +38,7 @@
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Grimoire connects to your paired Mac over your local Wi-Fi network or Tailscale, and uses Bonjour to find your Mac when its local IP address changes.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Grimoire listens while you dictate or use voice chat. Voice chat sends completed transcripts to your familiar automatically.</string>
+	<string>Grimoire listens while you dictate or call a familiar. A call sends what you say to your familiar as text each time you pause.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>Grimoire turns your dictation into text on this iPhone. Audio never leaves the device.</string>
 	<key>UIApplicationSceneManifest</key>

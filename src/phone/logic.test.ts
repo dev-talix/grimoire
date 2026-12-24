@@ -162,6 +162,30 @@ test("only hands-free mode can submit a final transcript before the audio state 
   expect(canSubmit("idle", false, false, true)).toBe(true);
 });
 
+test("typing works during a call, except while a reply is on its way", () => {
+  expect(canSubmit("listening", false, false, false)).toBe(false);
+  for (const phase of ["idle", "listening", "speaking"] as const) expect(canSubmit(phase, true, false, true)).toBe(true);
+  for (const phase of ["waiting", "finishing"] as const) expect(canSubmit(phase, true, false, false)).toBe(false);
+});
+
+test("a call reads everything said, but not what was posted", () => {
+  const said = msg(8, "When?", { role: "heard" });
+  const spoken = [msg(9, "Let me look.", { role: "spoken" }), msg(10, "It's at nine.", { role: "spoken" })];
+  expect(voiceAnswer([said, ...spoken, msg(11, "- 9:00 Review")], 8, false)).toBe("Let me look.\nIt's at nine.");
+  expect(voiceAnswer([said, ...spoken, { ...said, id: 11 }], 8, false)).toBeNull();
+});
+
+test("a call carries on around the familiar's other work", () => {
+  const said = msg(8, "When?", { role: "heard" });
+  const spoken = msg(12, "At nine.", { role: "spoken" });
+  const other = msg(9, "The ritual is done.");
+  expect(voiceAnswer([{ ...said, status: "queued" }, other], 8, true)).toBeUndefined();
+  expect(voiceAnswer([said, other, spoken], 8, true)).toBeUndefined();
+  const next = msg(11, "From Telegram", { role: "user", status: "queued" });
+  expect(voiceAnswer([said, other, next, spoken], 8, true)).toBeUndefined();
+  expect(voiceAnswer([said, other, { ...next, status: "done" }, spoken], 8, true)).toBe("At nine.");
+});
+
 test("only new output resets the voice chat wait", () => {
   const part = msg(9, "The", { status: "streaming" });
   const progress = voiceProgress([part], 8);

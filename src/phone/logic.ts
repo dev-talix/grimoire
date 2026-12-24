@@ -173,9 +173,13 @@ export function displayModel(model: string | null | undefined, provider: string)
 
 export type AudioPhase = "idle" | "listening" | "finishing" | "speaking" | "waiting";
 
+/** The microphones and voices this phone has. */
+export type Sound = Record<"mics" | "voices", { id: string; name: string }[]>;
+
 // A final transcript arrives before Solid commits the change from listening to idle.
 export function canSubmit(phase: AudioPhase, handsFree: boolean, transcript: boolean, hasFile: boolean) {
-  if (!transcript) return !handsFree && phase === "idle";
+  // Typing during a call takes the turn from the microphone, but waits while a reply is on its way.
+  if (!transcript) return handsFree ? phase !== "waiting" && phase !== "finishing" : phase === "idle";
   return handsFree && !hasFile && (phase === "listening" || phase === "finishing" || phase === "idle");
 }
 
@@ -189,11 +193,19 @@ export function voiceProgress(messages: Message[], prompt: number | null) {
 // Never read another speaker's reply into an open microphone session.
 export function voiceAnswer(messages: Message[], prompt: number, busy: boolean): string | null | undefined {
   const request = messages.find((m) => m.id === prompt);
+  // The familiar is busy with something else first.
+  if (request?.status === "queued") return undefined;
   if (!request || request.status !== "done") return null;
-  const replies = messages.filter((m) => m.id > prompt);
-  if (replies.some((m) => m.role === "user" || m.role === "error" || (m.status !== "done" && m.status !== "streaming"))) return null;
-  if (busy || !replies.length || replies.some((m) => m.status === "streaming")) return undefined;
-  return replies.filter((m) => m.role === "assistant" && m.status === "done").at(-1)?.text.trim() || null;
+  const later = messages.filter((m) => m.id > prompt);
+  // The reply to something said on a call has its own role, so other messages can come and go around it.
+  const said = request.role === "heard";
+  const replies = said ? later.filter((m) => m.role !== "user" && m.role !== "assistant") : later;
+  if (replies.some((m) => m.role === "user" || m.role === "heard" || m.role === "error" || (m.status !== "done" && m.status !== "streaming"))) return null;
+  const over = !busy || (said && later.some((m) => m.role === "user" && m.status === "done"));
+  if (!over || !replies.length || replies.some((m) => m.status === "streaming")) return undefined;
+  // On a call nothing else shows what was said, so read all of it. What's posted is already in the chat.
+  const read = said ? replies.filter((m) => m.role === "spoken") : replies.filter((m) => m.role === "assistant" && m.status === "done").slice(-1);
+  return read.map((m) => m.text).join("\n").trim() || null;
 }
 
 export const uploadLimit = 4 * 1024 * 1024;
