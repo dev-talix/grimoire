@@ -332,13 +332,21 @@ impl Claude {
         tauri::async_runtime::spawn(async move {
             let mut lines = BufReader::new(stdout).lines();
             let mut parser = ClaudeParser::default();
+            let mut asked: Vec<String> = Vec::new();
             while let Ok(Some(line)) = lines.next_line().await {
                 let Ok(value) = serde_json::from_str::<Value>(&line) else { continue };
+                if value["type"] == "control_cancel_request" {
+                    // Claude gave up on the command, as it does on Stop; take its card down.
+                    crate::permissions::withdraw(value["request_id"].as_str().unwrap_or_default());
+                    continue;
+                }
                 if value["type"] == "control_request" && value["request"]["callback_id"] == BASH_HOOK {
                     let (agent, process, lane) = (familiar.clone(), reader.clone(), agent_id.clone());
+                    let id = value["request_id"].as_str().unwrap_or_default().to_string();
+                    asked.push(id.clone());
                     tauri::async_runtime::spawn(async move {
                         let command = value["request"]["input"]["tool_input"]["command"].as_str().unwrap_or_default();
-                        let allowed = may_run(&agent, &lane, workspace_only, command).await;
+                        let allowed = may_run(&agent, &lane, workspace_only, command, id).await;
                         let output = json!({ "hookSpecificOutput": {
                             "hookEventName": "PreToolUse",
                             "permissionDecision": if allowed { "allow" } else { "deny" },
@@ -383,6 +391,7 @@ impl Claude {
                     }
                 }
             }
+            asked.iter().for_each(|id| crate::permissions::withdraw(id));
             if let Some(tx) = reader.take_route() {
                 let detail = stderr.final_text().await;
                 let message = if detail.is_empty() { "claude stopped unexpectedly.".to_string() } else { detail };
@@ -401,10 +410,11 @@ impl Claude {
 }
 
 /// Decides on a command from `agent_id` in the chat `lane` names. The answer replaces Claude's own rules.
-async fn may_run(agent_id: &str, lane: &str, workspace_only: bool, command: &str) -> bool {
+/// `id` is Claude's for the request, so a cancel can find the question.
+async fn may_run(agent_id: &str, lane: &str, workspace_only: bool, command: &str, id: String) -> bool {
     // Nobody is there to approve a command in a check-in or memory review.
     !crate::checkins::unattended(lane)
-        && crate::permissions::check_command_in(agent_id, command, None, workspace_only, uuid::Uuid::new_v4().to_string()).await
+        && crate::permissions::check_command_in(agent_id, command, None, workspace_only, id).await
 }
 
 #[derive(Default)]
@@ -651,8 +661,8 @@ mod tests {
     #[tokio::test]
     async fn a_workspace_only_familiar_needs_an_answer_for_every_command() {
         // Tests have nobody to ask, so a command that needs an answer is refused.
-        assert!(!may_run("a", "a", true, "ls").await);
-        assert!(may_run("a", "a", false, "ls").await);
+        assert!(!may_run("a", "a", true, "ls", "1".into()).await);
+        assert!(may_run("a", "a", false, "ls", "2".into()).await);
     }
 
     #[test]
