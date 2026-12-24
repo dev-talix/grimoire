@@ -186,6 +186,15 @@ test("two calls at once each get their own reply", () => {
   expect(voiceAnswer([...started, second], 9, false)).toBe("In the office.");
 });
 
+test("a typed message on a call gets its answer when another call comes in", () => {
+  const typed = msg(8, "12 Elm St", { role: "user" });
+  const other = msg(10, "Where?", { role: "heard", status: "queued" });
+  expect(voiceAnswer([typed, msg(9, "Got", { status: "streaming" }), other], 8, true)).toBeUndefined();
+  const started = [typed, msg(9, "Got it."), { ...other, status: "done" as const }];
+  expect(voiceAnswer(started, 8, true)).toBe("Got it.");
+  expect(voiceAnswer([...started, msg(11, "In the office.", { role: "spoken", source: "10" })], 8, false)).toBe("Got it.");
+});
+
 test("a call carries on around the familiar's other work", () => {
   const said = msg(8, "When?", { role: "heard" });
   const spoken = msg(12, "At nine.", { role: "spoken", source: "8" });
@@ -205,6 +214,9 @@ test("only new output resets the voice chat wait", () => {
   expect(voiceProgress([{ ...part, text: "The answer" }], 8)).not.toBe(progress);
   expect(voiceProgress([part, msg(10, "The")], 8)).not.toBe(progress);
   expect(voiceProgress([part], 11)).toBe(voiceProgress([], 11));
+  // Another call's question can come in after the reply starts.
+  const other = msg(10, "Where?", { role: "heard", status: "queued" });
+  expect(voiceProgress([{ ...part, text: "The answer" }, other], 8)).not.toBe(voiceProgress([part, other], 8));
 });
 
 test("voice waits for the final reply and stops when another prompt intervenes", () => {

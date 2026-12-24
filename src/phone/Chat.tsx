@@ -492,6 +492,8 @@ export function Conversation(props: {
       const words = (await device<string>("listen", { continuous, mic: mic() || undefined })).trim();
       if (id !== version || document.hidden) return;
       if (continuous && !words) {
+        // Muted while it settled.
+        if (muted()) return setAudio("idle");
         if (Date.now() - since < SILENCE_MS) return void listen(true, since);
         quiet();
         return setError("The call ended after two minutes of silence.");

@@ -186,8 +186,8 @@ export function canSubmit(phase: AudioPhase, handsFree: boolean, transcript: boo
 // A long reply can keep streaming. Identical history refreshes must not extend the wait.
 export function voiceProgress(messages: Message[], prompt: number | null) {
   if (prompt === null) return null;
-  const last = messages.at(-1);
-  return last && last.id > prompt ? `${prompt}:${last.id}:${last.text.length}` : String(prompt);
+  const later = messages.filter((m) => m.id > prompt);
+  return `${prompt}:${later.length}:${later.reduce((length, m) => length + m.text.length, 0)}`;
 }
 
 // Never read another speaker's reply into an open microphone session.
@@ -199,9 +199,10 @@ export function voiceAnswer(messages: Message[], prompt: number, busy: boolean):
   const later = messages.filter((m) => m.id > prompt);
   // The reply to something said on a call names it, so other messages and calls can come and go around it.
   const said = request.role === "heard";
-  const replies = said ? later.filter((m) => (m.role === "spoken" || m.role === "error") && m.source === String(prompt)) : later;
-  if (replies.some((m) => m.role === "user" || m.role === "heard" || m.role === "error" || (m.status !== "done" && m.status !== "streaming"))) return null;
-  const over = !busy || (said && later.some((m) => (m.role === "user" || m.role === "heard") && m.status === "done"));
+  const ofCall = (m: Message) => m.role === "heard" || m.role === "spoken" || (m.role === "error" && !!m.source);
+  const replies = later.filter((m) => (said ? ofCall(m) && m.source === String(prompt) : !ofCall(m)));
+  if (replies.some((m) => m.role === "user" || m.role === "error" || (m.status !== "done" && m.status !== "streaming"))) return null;
+  const over = !busy || later.some((m) => (m.role === "heard" || (said && m.role === "user")) && m.status === "done");
   if (!over || !replies.length || replies.some((m) => m.status === "streaming")) return undefined;
   // On a call nothing else shows what was said, so read all of it. What's posted is already in the chat.
   const read = said ? replies.filter((m) => m.role === "spoken") : replies.filter((m) => m.role === "assistant" && m.status === "done").slice(-1);
