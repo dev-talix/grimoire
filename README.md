@@ -321,9 +321,10 @@ The owl, candle, tome, cauldron, crystal ball, and bat [in every mood](docs/scre
 The gear in the chat header changes a familiar's avatar, name, model, effort, or access, or deletes
 it. The model chip in the composer shows the model it is running and switches it.
 
-**Access.** "Workspace only" keeps Codex in its `workspace-write` sandbox and runs Claude in
-`acceptEdits` mode, so it can edit files but shell commands are refused. "Full access" uses Codex
-`danger-full-access` and Claude `bypassPermissions`. Neither asks for approval during a turn.
+**Access.** "Workspace only" keeps Codex in its `workspace-write` sandbox. Claude runs in
+`acceptEdits` mode, so it can edit files there, and asks you before every command. "Full access" uses
+Codex `danger-full-access` and Claude `bypassPermissions`, which ask only where your
+[Permissions](#permissions) rules say to.
 
 ### Other coding agents
 
@@ -404,8 +405,8 @@ the account and hostname, then press **Check connection**. Verify that Grimoire 
 before you summon the familiar.
 
 Keep the Mac awake and Grimoire running. SSH does not install Grimoire on the Pi or give the
-familiar Grimoire's browser or desktop controls. Claude's workspace setting blocks shell commands.
-Check the provider and permissions before assigning a task that needs them.
+familiar Grimoire's browser or desktop controls. A Claude familiar with workspace access asks you
+before every command. Check the provider and permissions before assigning a task that needs them.
 
 For the proposed standalone version, see [Grimoire on Raspberry Pi](docs/raspberry-pi.md).
 
@@ -828,7 +829,7 @@ command. Codex asks through its approval requests (Grimoire sets its approval po
 `untrusted`, so commands it knows only read run without asking); Claude asks through a `PreToolUse`
 hook on Bash that Grimoire registers, which runs even for commands your own Claude settings allow.
 Antigravity, Grok Build, OpenCode and Muse Code ask through the Agent Client Protocol. With workspace
-access they ask before every command in all three modes, unless an allow rule matches.
+access, they and Claude ask before every command in all three modes, unless an allow rule matches.
 
 ## Telegram
 

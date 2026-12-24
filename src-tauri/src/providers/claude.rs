@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin};
+use tokio::sync::oneshot;
 
 const IDLE_EXIT: Duration = Duration::from_secs(5 * 60);
 const INTERRUPT_GRACE: Duration = Duration::from_secs(5);
@@ -326,20 +327,32 @@ impl Claude {
 
         let agent_id = id.clone();
         let familiar = agent.id.clone();
+        let workspace_only = agent.access == Access::Workspace;
         let registry = self.processes.clone();
         let reader = process.clone();
         tauri::async_runtime::spawn(async move {
             let mut lines = BufReader::new(stdout).lines();
             let mut parser = ClaudeParser::default();
+            // The commands Claude may still be waiting on, by its id for the request. Dropping one takes its question down.
+            let mut asked: HashMap<String, oneshot::Sender<()>> = HashMap::new();
             while let Ok(Some(line)) = lines.next_line().await {
                 let Ok(value) = serde_json::from_str::<Value>(&line) else { continue };
+                if value["type"] == "control_cancel_request" {
+                    asked.remove(value["request_id"].as_str().unwrap_or_default());
+                    continue;
+                }
                 if value["type"] == "control_request" && value["request"]["callback_id"] == BASH_HOOK {
                     let (agent, process, lane) = (familiar.clone(), reader.clone(), agent_id.clone());
+                    let (waiting, gone) = oneshot::channel();
+                    asked.retain(|_, waiting| !waiting.is_closed());
+                    asked.insert(value["request_id"].as_str().unwrap_or_default().to_string(), waiting);
                     tauri::async_runtime::spawn(async move {
                         let command = value["request"]["input"]["tool_input"]["command"].as_str().unwrap_or_default();
-                        // Nobody is there to approve a command in a check-in or memory review.
-                        let allowed = !crate::checkins::unattended(&lane)
-                            && crate::permissions::check_command(&agent, command, uuid::Uuid::new_v4().to_string()).await;
+                        let allowed = tokio::select! {
+                            biased;
+                            _ = gone => return,
+                            allowed = may_run(&agent, &lane, workspace_only, command) => allowed,
+                        };
                         let output = json!({ "hookSpecificOutput": {
                             "hookEventName": "PreToolUse",
                             "permissionDecision": if allowed { "allow" } else { "deny" },
@@ -384,6 +397,7 @@ impl Claude {
                     }
                 }
             }
+            drop(asked);
             if let Some(tx) = reader.take_route() {
                 let detail = stderr.final_text().await;
                 let message = if detail.is_empty() { "claude stopped unexpectedly.".to_string() } else { detail };
@@ -399,6 +413,13 @@ impl Claude {
         });
         Ok(process)
     }
+}
+
+/// Decides on a command from `agent_id` in the chat `lane` names. The answer replaces Claude's own rules.
+async fn may_run(agent_id: &str, lane: &str, workspace_only: bool, command: &str) -> bool {
+    // Nobody is there to approve a command in a check-in or memory review.
+    !crate::checkins::unattended(lane)
+        && crate::permissions::check_command_in(agent_id, command, None, workspace_only, uuid::Uuid::new_v4().to_string()).await
 }
 
 #[derive(Default)]
@@ -640,6 +661,13 @@ mod tests {
         assert!(args(&agent, Some(&lane(LaneSession::Resume("s2".into())))).join(" ").ends_with("--resume s2"));
         assert!(!args(&agent, Some(&lane(LaneSession::Fresh))).contains(&"--resume".to_string()));
         assert!(!args(&agent, Some(&lane(LaneSession::Fresh))).contains(&"--strict-mcp-config".to_string()));
+    }
+
+    #[tokio::test]
+    async fn a_workspace_only_familiar_needs_an_answer_for_every_command() {
+        // Tests have nobody to ask, so a command that needs an answer is refused.
+        assert!(!may_run("a", "a", true, "ls").await);
+        assert!(may_run("a", "a", false, "ls").await);
     }
 
     #[test]

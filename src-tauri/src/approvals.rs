@@ -36,22 +36,36 @@ pub struct Approvals {
     pending: Mutex<HashMap<String, (Request, oneshot::Sender<Decision>)>>,
 }
 
+/// A question on screen. Dropping it takes it down.
+struct Card<'a> {
+    approvals: &'a Approvals,
+    app: &'a AppHandle,
+    request: Request,
+}
+
+impl Drop for Card<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut pending) = self.approvals.pending.lock() {
+            pending.remove(&self.request.id);
+        }
+        let _ = self.app.emit("approval_closed", &self.request.id);
+        crate::notify::approval_closed(&self.request);
+    }
+}
+
 impl Approvals {
-    /// Asks every window and waits for an answer. No answer in time counts as a denial.
+    /// Asks every window and waits for an answer. No answer in time counts as a denial, and dropping
+    /// this before then takes the question down.
     pub async fn ask(&self, app: &AppHandle, request: Request) -> Decision {
         let (tx, rx) = oneshot::channel();
-        let id = request.id.clone();
-        self.pending.lock().unwrap().insert(id.clone(), (request.clone(), tx));
-        let _ = app.emit("approval_requested", &request);
-        crate::notify::approval_requested(app, &request);
+        self.pending.lock().unwrap().insert(request.id.clone(), (request.clone(), tx));
+        let card = Card { approvals: self, app, request };
+        let _ = app.emit("approval_requested", &card.request);
+        crate::notify::approval_requested(app, &card.request);
         if let Some(main) = app.get_webview_window("main") {
             let _ = main.request_user_attention(Some(tauri::UserAttentionType::Informational));
         }
-        let decision = tokio::time::timeout(TIMEOUT, rx).await.ok().and_then(Result::ok).unwrap_or(Decision::Deny);
-        self.pending.lock().unwrap().remove(&id);
-        let _ = app.emit("approval_closed", &id);
-        crate::notify::approval_closed(&request);
-        decision
+        tokio::time::timeout(TIMEOUT, rx).await.ok().and_then(Result::ok).unwrap_or(Decision::Deny)
     }
 
     pub fn answer(&self, id: &str, decision: Decision) -> Result<(), String> {
