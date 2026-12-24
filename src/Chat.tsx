@@ -351,7 +351,6 @@ export default function Chat(props: {
     if (switched) await props.store.reload();
   };
   const showChat = async (chat: ChatInfo) => {
-    call.end();
     shown = chat.id;
     chatsToken++;
     setChatsOpen(false);
@@ -400,8 +399,11 @@ export default function Chat(props: {
   onMountAsync(async (keep) => {
     keep(await onEvent("memory_changed", () => void refreshSuggestions()));
     keep(
-      await onEvent<{ agentId: string }>("chats_changed", ({ agentId }) => {
-        if (agentId === props.agent.id) void refreshChats();
+      await onEvent<{ agentId: string; switched: boolean }>("chats_changed", ({ agentId, switched }) => {
+        if (agentId !== props.agent.id) return;
+        // What's said goes to the current chat, so a call can't carry on into another one.
+        if (switched) call.end();
+        void refreshChats();
       }),
     );
   });

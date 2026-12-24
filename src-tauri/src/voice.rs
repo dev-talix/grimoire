@@ -22,7 +22,7 @@ use objc2_speech::{
 use serde::Serialize;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Emitter};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Mutex};
 
 /// How long to wait for the first word.
 const SILENCE: Duration = Duration::from_secs(12);
@@ -57,6 +57,9 @@ enum Cue {
     SendNow,
     Cancel,
 }
+
+/// Only one microphone is open at a time: a cancelled one stops before the next one starts.
+static MIC: Mutex<()> = Mutex::const_new(());
 
 /// What a call is doing now.
 enum Now {
@@ -185,7 +188,7 @@ impl Speech {
     }
 }
 
-/// An open microphone, and the recognition it feeds.
+/// A microphone, and the recognition it feeds.
 struct Ear {
     session: Retained<AVCaptureSession>,
     request: Retained<SFSpeechAudioBufferRecognitionRequest>,
@@ -199,8 +202,8 @@ unsafe impl Send for Ear {}
 unsafe impl Sync for Ear {}
 
 impl Ear {
-    /// Blocks until the microphone runs.
-    fn open(mic: Option<&str>, heard: mpsc::UnboundedSender<Heard>) -> Result<Self, String> {
+    /// Gets everything ready, with the microphone still off.
+    fn new(mic: Option<&str>, heard: mpsc::UnboundedSender<Heard>) -> Result<Self, String> {
         unsafe {
             let recognizer = SFSpeechRecognizer::init(SFSpeechRecognizer::alloc()).ok_or("Speech recognition doesn't support this Mac's language.")?;
             if !recognizer.supportsOnDeviceRecognition() {
@@ -247,9 +250,13 @@ impl Ear {
                 let _ = heard.send(event);
             });
             let task = recognizer.recognitionTaskWithRequest_resultHandler(&request, &results);
-            session.startRunning();
             Ok(Self { session, request, task, _recognizer: recognizer, _feed: feed })
         }
+    }
+
+    /// Blocks until the microphone is on.
+    fn start(&self) {
+        unsafe { self.session.startRunning() };
     }
 
     /// Turns the microphone off and lets the recognition finish with what it has.
@@ -355,11 +362,16 @@ pub fn call_listen(mic: Option<String>, heard: Channel<Result<Option<String>, St
 async fn listen(mic: Option<String>, cued: mpsc::UnboundedReceiver<Cue>) -> Result<Option<String>, String> {
     let (tx, heard) = mpsc::unbounded_channel();
     tokio::task::spawn_blocking(allow).await.map_err(|e| e.to_string())??;
-    // The person hung up while macOS was asking.
-    if cued.is_closed() {
-        return Ok(None);
-    }
-    let ear = tokio::task::spawn_blocking(move || Ear::open(mic.as_deref(), tx)).await.map_err(|e| e.to_string())??;
+    let _only = MIC.lock().await;
+    let ready = move || {
+        let ear = Ear::new(mic.as_deref(), tx)?;
+        // The person may have muted or hung up by now.
+        if !cued.is_closed() {
+            ear.start();
+        }
+        Ok::<_, String>((ear, cued))
+    };
+    let (ear, cued) = tokio::task::spawn_blocking(ready).await.map_err(|e| e.to_string())??;
     let said = one_thing(heard, cued, || ear.stop()).await;
     let _ = tokio::task::spawn_blocking(move || drop(ear)).await;
     said
