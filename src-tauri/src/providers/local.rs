@@ -215,7 +215,7 @@ fn latest(db: &Db, message_id: i64, cut: bool) -> Result<Vec<(String, String)>, 
     let mut rows: Vec<(i64, bool, i64, bool, String)> = db.with(|c| {
         let mut stmt = c.prepare_cached(
             "SELECT CASE role WHEN 'user' THEN COALESCE(updated_at, created_at) ELSE created_at END,
-             role = 'user' AND COALESCE(updated_at, created_at) > created_at, id, role = 'user', text FROM messages m
+             role = 'user' AND updated_at IS NOT NULL, id, role = 'user', text FROM messages m
              WHERE chat_id = (SELECT chat_id FROM messages WHERE id = ?1)
              AND status = 'done' AND (role = 'assistant' OR (role = 'user' AND id < ?1)) AND TRIM(text) != ''
              AND NOT EXISTS (SELECT 1 FROM pending_notes n WHERE n.chat_id = m.chat_id AND n.created_at = m.created_at AND n.text = m.text)
@@ -224,8 +224,8 @@ fn latest(db: &Db, message_id: i64, cut: bool) -> Result<Vec<(String, String)>, 
         let rows = stmt.query_map([message_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?;
         rows.collect()
     })?;
-    // A queued prompt has a smaller row id than the reply it waited for, and is updated when its own turn starts.
-    // That can be in the millisecond the reply was added, so at the same time a prompt that waited comes last.
+    // A queued prompt has a smaller row id than the reply it waited for. Only queued prompts are updated, when their
+    // turn starts. That can be in the millisecond the reply was added, so at the same time they come last.
     rows.sort();
     let mut turns: Vec<(bool, String, String)> = Vec::new();
     for (at, _, _, user, text) in rows {

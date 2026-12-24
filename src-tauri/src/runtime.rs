@@ -1205,13 +1205,13 @@ mod tests {
         let queued = db.insert_message(&agent.id, "user", "second", "done").unwrap();
         let reply = db.insert_message(&agent.id, "assistant", "first reply", "done").unwrap();
         let current = db.insert_message(&agent.id, "user", "current", "done").unwrap();
-        // The reply shares its millisecond with its own prompt, then with the start of the queued one.
-        for (asked, replied, started) in [(5, 5, 9), (1, 5, 5)] {
-            for (id, created, updated) in [(first.id, asked, asked), (queued.id, 2, started), (reply.id, replied, replied)] {
-                db.with(|c| c.execute("UPDATE messages SET created_at = ?2, updated_at = ?3 WHERE id = ?1", [id, created, updated])).unwrap();
+        // The reply shares its millisecond with its own prompt, with the start of the queued one, then with everything.
+        for (asked, waiting, replied, started) in [(5, 6, 5, 9), (1, 2, 5, 5), (5, 5, 5, 5)] {
+            for (id, created, updated) in [(first.id, asked, None), (queued.id, waiting, Some(started)), (reply.id, replied, Some(replied))] {
+                db.with(|c| c.execute("UPDATE messages SET created_at = ?2, updated_at = ?3 WHERE id = ?1", rusqlite::params![id, created, updated])).unwrap();
             }
             let said: Vec<_> = crate::providers::local::history(&db, current.id).unwrap().iter().map(|m| m["content"].as_str().unwrap().to_string()).collect();
-            assert_eq!(said, ["first", "first reply", "second"], "{asked} {replied} {started}");
+            assert_eq!(said, ["first", "first reply", "second"], "{asked} {waiting} {replied} {started}");
         }
     }
 
