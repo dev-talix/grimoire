@@ -47,6 +47,7 @@ final class Bridge: NSObject, WKScriptMessageHandler {
         UIApplication.shared.isIdleTimerDisabled = false
         dictation.stop(reason: "Dictation stopped because the page reloaded.")
         voice.stop()
+        endCall()
     }
 
     func willEnterForeground() {
@@ -57,7 +58,14 @@ final class Bridge: NSObject, WKScriptMessageHandler {
         UIApplication.shared.isIdleTimerDisabled = false
         dictation.stop(reason: "Dictation stopped because Grimoire went to the background.")
         voice.stop()
+        endCall()
         macs.didEnterBackground()
+    }
+
+    private func endCall() {
+        guard Microphone.onCall else { return }
+        Microphone.onCall = false
+        if !dictation.isActive && !voice.isActive { Microphone.release() }
     }
 
     // MARK: Messages
@@ -103,6 +111,8 @@ final class Bridge: NSObject, WKScriptMessageHandler {
             return try await scan()
         case "awake":
             guard let on = fields["on"] as? Bool else { throw BridgeError("awake needs a boolean.") }
+            // The page lets the screen sleep once a call ends.
+            if !on { endCall() }
             let scene = presenter?.view.window?.windowScene
             UIApplication.shared.isIdleTimerDisabled = on && (scene?.activationState == .foregroundActive || scene?.activationState == .foregroundInactive)
             return nil
@@ -111,7 +121,7 @@ final class Bridge: NSObject, WKScriptMessageHandler {
             guard presenter?.view.window?.windowScene?.activationState == .foregroundActive else {
                 throw BridgeError("Return to Grimoire to start dictation.")
             }
-            return try await dictation.listen(continuous: fields["continuous"] as? Bool == true)
+            return try await dictation.listen(continuous: fields["continuous"] as? Bool == true, mic: fields["mic"] as? String)
         case "finish":
             try dictation.finish()
             return nil
@@ -127,8 +137,14 @@ final class Bridge: NSObject, WKScriptMessageHandler {
             }
             guard text.count <= 100_000 else { throw BridgeError("That text is too long to read aloud.") }
             guard !dictation.isActive else { throw BridgeError("Grimoire can't read aloud while you dictate.") }
-            await voice.speak(text)
+            let page = self.page
+            await voice.speak(text, voice: fields["voice"] as? String, mic: fields["mic"] as? String) { [weak self] in
+                self?.started(Self.messageId(fields["id"]), page: page)
+            }
             return nil
+        case "sound":
+            if !dictation.isActive && !voice.isActive { Microphone.refresh() }
+            return ["mics": Microphone.inputs.map { ["id": $0.uid, "name": $0.portName] }, "voices": Voice.installed()]
         case "silence":
             voice.stop()
             return nil
@@ -163,6 +179,17 @@ final class Bridge: NSObject, WKScriptMessageHandler {
             lightImpact.impactOccurred()
             lightImpact.prepare()
         }
+    }
+
+    /// Tells the page that speech it asked for can be heard.
+    private func started(_ id: Int64?, page: Int) {
+        guard let id, page == self.page, let webView else { return }
+        webView.callAsyncJavaScript(
+            "if (typeof window.grimoireStarted === 'function') window.grimoireStarted(id);",
+            arguments: ["id": NSNumber(value: id)],
+            in: nil,
+            in: .page
+        )
     }
 
     private func reply(_ id: Int64, page: Int, result: Any?, error: String?) {

@@ -114,6 +114,7 @@ function Home(props: {
   const [mac, setMac] = createSignal(props.profile.name);
   // Older Macs have the same app version but only serve the original web companion routes.
   const [mobile, setMobile] = createSignal<boolean>();
+  const [quietCalls, setQuietCalls] = createSignal(false);
   const [connection, setConnection] = createSignal<Connection>("connecting");
   const [tab, setTab] = createSignal<Tab>(native ? "chat" : "inbox");
   const [revision, setRevision] = createSignal(0);
@@ -319,6 +320,7 @@ function Home(props: {
     setMac(h.mac);
     setDeviceId(h.deviceId);
     setMobile((h.companionVersion ?? 1) >= 2);
+    setQuietCalls((h.companionVersion ?? 1) >= 3);
   };
   const loadInbox = async () => {
     const req = ++inboxRequest;
@@ -988,6 +990,7 @@ function Home(props: {
                   <Conversation
                     familiar={open() ?? mountedFamiliar}
                     canStop={mobile() === true && !(open() ?? mountedFamiliar).home}
+                    quietCalls={quietCalls() && !(open() ?? mountedFamiliar).home}
                     active={
                       connection() === "online" &&
                       !settings() &&

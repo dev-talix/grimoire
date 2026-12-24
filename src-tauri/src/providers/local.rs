@@ -214,10 +214,10 @@ fn latest(db: &Db, message_id: i64, cut: bool) -> Result<Vec<(String, String)>, 
     // Results still waiting in pending_notes reach the turn on their own.
     let mut rows: Vec<(i64, bool, i64, bool, String)> = db.with(|c| {
         let mut stmt = c.prepare_cached(
-            "SELECT CASE role WHEN 'user' THEN COALESCE(updated_at, created_at) ELSE created_at END,
-             role = 'user' AND updated_at IS NOT NULL, id, role = 'user', text FROM messages m
+            "SELECT CASE WHEN role IN ('user', 'heard') THEN COALESCE(updated_at, created_at) ELSE created_at END,
+             role IN ('user', 'heard') AND updated_at IS NOT NULL, id, role IN ('user', 'heard'), text FROM messages m
              WHERE chat_id = (SELECT chat_id FROM messages WHERE id = ?1)
-             AND status = 'done' AND (role = 'assistant' OR (role = 'user' AND id < ?1)) AND TRIM(text) != ''
+             AND status = 'done' AND (role IN ('assistant', 'spoken') OR (role IN ('user', 'heard') AND id < ?1)) AND TRIM(text) != ''
              AND NOT EXISTS (SELECT 1 FROM pending_notes n WHERE n.chat_id = m.chat_id AND n.created_at = m.created_at AND n.text = m.text)
              ORDER BY id DESC LIMIT 200",
         )?;

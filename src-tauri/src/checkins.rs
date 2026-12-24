@@ -748,7 +748,7 @@ fn chat_activity_on(c: &Connection, chat_id: &str, through: i64, chat_updated_at
             activity.has_in_flight_turn = true;
         }
         match role.as_str() {
-            "user" => {
+            "user" | crate::calls::HEARD => {
                 if let Some(turn) = open_turn.take() {
                     finish_human_turn(turn, &mut activity.completed_user_turns);
                 }

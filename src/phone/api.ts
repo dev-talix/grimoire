@@ -47,6 +47,13 @@ export const token = () => storage()?.getItem(TOKEN_KEY) ?? null;
 export const saveToken = (value: string) => storage()?.setItem(TOKEN_KEY, value);
 export const clearToken = () => storage()?.removeItem(TOKEN_KEY);
 
+/** The microphone picked for calls, or "" to let the phone choose. */
+export const savedMic = () => storage()?.getItem("grimoire.phone.mic") ?? "";
+export const saveMic = (id: string) => storage()?.setItem("grimoire.phone.mic", id);
+/** The voice picked for a familiar, or "" for the phone's default. */
+export const savedVoice = (agentId: string) => storage()?.getItem(`grimoire.phone.voice.${agentId}`) ?? "";
+export const saveVoice = (agentId: string, id: string) => storage()?.setItem(`grimoire.phone.voice.${agentId}`, id);
+
 /** Raised for a 401, after the token is cleared, so the app can go back to pairing. */
 export class Unauthorized extends Error {}
 
@@ -113,7 +120,10 @@ export function companion(profileId?: string, onUnauthorized = () => {}) {
     familiars: () => call<{ familiars: Familiar[]; busy: string[]; installId?: string; summon?: Target[] }>("GET", "/api/familiars"),
     summon: (input: Summon) => call<Familiar>("POST", "/api/familiars", input),
     messages: (agentId: string) => call<Message[]>("GET", `/api/familiars/${id(agentId)}/messages?limit=50`),
-    post: (agentId: string, text: string, attachment?: Upload) => call<Message>("POST", `/api/familiars/${id(agentId)}/messages`, { text, attachment }),
+    /** `said` marks something said on a call, which stays out of the chat. */
+    post: (agentId: string, text: string, attachment?: Upload, said?: true) => call<Message>("POST", `/api/familiars/${id(agentId)}/messages`, { text, attachment, call: said }),
+    /** Whether the person hears the reply to something said on a call. If not, the Mac puts both in the chat. */
+    heard: (agentId: string, messageId: number, heard: boolean) => call<object>("POST", `/api/familiars/${id(agentId)}/heard`, { messageId, heard }),
     stop: (agentId: string) => call<object>("POST", `/api/familiars/${id(agentId)}/stop`, {}),
     events: (after: number | null, signal?: AbortSignal) =>
       call<EventBatch>("GET", after === null ? "/api/events" : `/api/events?after=${after}&wait=25`, undefined, signal),

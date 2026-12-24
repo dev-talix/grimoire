@@ -162,6 +162,51 @@ test("only hands-free mode can submit a final transcript before the audio state 
   expect(canSubmit("idle", false, false, true)).toBe(true);
 });
 
+test("typing works during a call, except while a reply is on its way", () => {
+  expect(canSubmit("listening", false, false, false)).toBe(false);
+  for (const phase of ["idle", "listening", "speaking"] as const) expect(canSubmit(phase, true, false, true)).toBe(true);
+  for (const phase of ["waiting", "finishing"] as const) expect(canSubmit(phase, true, false, false)).toBe(false);
+});
+
+test("a call reads everything said, but not what was posted", () => {
+  const said = msg(8, "When?", { role: "heard" });
+  const spoken = [msg(9, "Let me look.", { role: "spoken", source: "8" }), msg(10, "It's at nine.", { role: "spoken", source: "8" })];
+  expect(voiceAnswer([said, ...spoken, msg(11, "- 9:00 Review", { source: "8" })], 8, false)).toBe("Let me look.\nIt's at nine.");
+  expect(voiceAnswer([said, ...spoken, msg(11, "Lost the connection.", { role: "error", source: "8" })], 8, false)).toBeNull();
+});
+
+test("two calls at once each get their own reply", () => {
+  const [one, two] = [msg(8, "When?", { role: "heard" }), msg(9, "Where?", { role: "heard", status: "queued" })];
+  const first = msg(10, "At nine.", { role: "spoken", source: "8" });
+  const second = msg(12, "In the office.", { role: "spoken", source: "9" });
+  expect(voiceAnswer([one, two, first], 8, true)).toBeUndefined();
+  const started = [one, { ...two, status: "done" as const }, first, msg(11, "Lost the connection.", { role: "error", source: "8" })];
+  expect(voiceAnswer(started.slice(0, 3), 8, true)).toBe("At nine.");
+  expect(voiceAnswer(started, 9, true)).toBeUndefined();
+  expect(voiceAnswer([...started, second], 9, false)).toBe("In the office.");
+});
+
+test("a typed message on a call gets its answer when another call comes in", () => {
+  const typed = msg(8, "12 Elm St", { role: "user" });
+  const other = msg(10, "Where?", { role: "heard", status: "queued" });
+  expect(voiceAnswer([typed, msg(9, "Got", { status: "streaming" }), other], 8, true)).toBeUndefined();
+  const started = [typed, msg(9, "Got it."), { ...other, status: "done" as const }];
+  expect(voiceAnswer(started, 8, true)).toBe("Got it.");
+  const theirs = [msg(11, "In the office.", { role: "spoken", source: "10" }), msg(12, "5 Main St", { source: "10" })];
+  expect(voiceAnswer([...started, ...theirs], 8, false)).toBe("Got it.");
+});
+
+test("a call carries on around the familiar's other work", () => {
+  const said = msg(8, "When?", { role: "heard" });
+  const spoken = msg(12, "At nine.", { role: "spoken", source: "8" });
+  const other = msg(9, "The ritual is done.");
+  expect(voiceAnswer([{ ...said, status: "queued" }, other], 8, true)).toBeUndefined();
+  expect(voiceAnswer([said, other, spoken], 8, true)).toBeUndefined();
+  const next = msg(11, "From Telegram", { role: "user", status: "queued" });
+  expect(voiceAnswer([said, other, next, spoken], 8, true)).toBeUndefined();
+  expect(voiceAnswer([said, other, { ...next, status: "done" }, spoken], 8, true)).toBe("At nine.");
+});
+
 test("only new output resets the voice chat wait", () => {
   const part = msg(9, "The", { status: "streaming" });
   const progress = voiceProgress([part], 8);
@@ -170,6 +215,9 @@ test("only new output resets the voice chat wait", () => {
   expect(voiceProgress([{ ...part, text: "The answer" }], 8)).not.toBe(progress);
   expect(voiceProgress([part, msg(10, "The")], 8)).not.toBe(progress);
   expect(voiceProgress([part], 11)).toBe(voiceProgress([], 11));
+  // Another call's question can come in after the reply starts.
+  const other = msg(10, "Where?", { role: "heard", status: "queued" });
+  expect(voiceProgress([{ ...part, text: "The answer" }, other], 8)).not.toBe(voiceProgress([part, other], 8));
 });
 
 test("voice waits for the final reply and stops when another prompt intervenes", () => {

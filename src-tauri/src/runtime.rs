@@ -1,4 +1,5 @@
 use crate::attachments::{Attachment, Staged};
+use crate::calls;
 use crate::db::{Agent, Db, Message, Provider};
 use crate::providers::{claude::Claude, codex::Codex, Lane, LaneSession, ProviderEvent};
 use crate::side::SideSink;
@@ -43,6 +44,9 @@ struct Job {
     source: Option<String>,
     attachments: Vec<Attachment>,
     reply: Option<Reply>,
+    /// Set for something said on a voice call. The phone sends true once it has the reply to read aloud,
+    /// and false when the call ends first.
+    heard: Option<oneshot::Receiver<bool>>,
 }
 
 /// Saves `text` as a message from `source` in `chat`, or in the familiar's current chat when `chat` is
@@ -137,6 +141,8 @@ pub struct Runtime {
     agents: Mutex<HashMap<String, AgentState>>,
     /// One turn at a time in each side conversation, by lane key.
     sides: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// What was said on calls and hasn't been answered yet, by message id.
+    calls: Mutex<HashMap<i64, oneshot::Sender<bool>>>,
 }
 
 pub trait Sink: Send + Sync {
@@ -181,6 +187,7 @@ impl Runtime {
             clis: Arc::default(),
             agents: Mutex::new(HashMap::new()),
             sides: Mutex::new(HashMap::new()),
+            calls: Mutex::new(HashMap::new()),
         })
     }
 
@@ -227,17 +234,35 @@ impl Runtime {
     }
 
     pub fn send(self: &Arc<Self>, agent_id: &str, text: String, source: Option<&str>) -> Result<Message, String> {
-        self.enqueue(agent_id, text, source, Staged::default(), None)
+        self.enqueue(agent_id, text, source, Staged::default(), None, false)
+    }
+
+    /// Sends what the person said on a voice call. It and the reply stay out of the chat (see `calls`).
+    pub fn send_call(self: &Arc<Self>, agent_id: &str, text: String, source: &str) -> Result<Message, String> {
+        self.enqueue(agent_id, text, Some(source), Staged::default(), None, true)
+    }
+
+    /// Whether the person on a call gets to hear the reply to `message_id`. If not, it goes in the chat,
+    /// even when the phone thought at first that they would.
+    pub fn heard(&self, agent_id: &str, message_id: i64, heard: bool) {
+        if !matches!(self.db.message(message_id), Ok(Some(message)) if message.agent_id == agent_id) {
+            return;
+        }
+        match self.calls.lock().ok().and_then(|mut calls| calls.remove(&message_id)) {
+            Some(waiting) => drop(waiting.send(heard)),
+            None if !heard => self.show_call(agent_id, message_id),
+            None => {}
+        }
     }
 
     /// Sends a message from the composer, with the files it staged.
     pub fn send_with(self: &Arc<Self>, agent_id: &str, text: String, source: Option<&str>, staged: Staged) -> Result<Message, String> {
-        self.enqueue(agent_id, text, source, staged, None)
+        self.enqueue(agent_id, text, source, staged, None, false)
     }
 
     pub async fn send_and_wait(self: &Arc<Self>, agent_id: &str, text: String, source: Option<&str>) -> TurnOutcome {
         let (tx, rx) = oneshot::channel();
-        if let Err(e) = self.enqueue(agent_id, text, source, Staged::default(), Some(tx)) {
+        if let Err(e) = self.enqueue(agent_id, text, source, Staged::default(), Some(tx), false) {
             return TurnOutcome::Failed(e);
         }
         rx.await.unwrap_or(TurnOutcome::Stopped)
@@ -250,6 +275,7 @@ impl Runtime {
         source: Option<&str>,
         staged: Staged,
         reply: Option<Reply>,
+        call: bool,
     ) -> Result<Message, String> {
         let agent = self.db.get_agent(agent_id)?.ok_or("That familiar no longer exists.")?;
         if agent.provider.text_only() && !staged.is_empty() {
@@ -270,13 +296,21 @@ impl Runtime {
         let mut agents = self.agents.lock().map_err(|_| "runtime state poisoned")?;
         let state = agents.entry(agent_id.to_string()).or_default();
         let status = if state.busy { "queued" } else { "done" };
-        let mut message = self.db.insert_message_from(agent_id, "user", &text, status, source)?;
+        let mut message = self.db.insert_message_from(agent_id, if call { calls::HEARD } else { "user" }, &text, status, source)?;
         message.attachments = staged.store(&self.db, message.id).inspect_err(|_| crate::attachments::drop_message(&self.db, message.id))?;
         self.app.message(&message);
         let _ = crate::jobs::queue(&self.db, message.id, !state.busy);
         self.jobs_changed();
         let attachments = message.attachments.clone();
-        let job = Job { message_id: message.id, text, source: source.map(String::from), attachments, reply };
+        let heard = match self.calls.lock() {
+            Ok(mut calls) if call => {
+                let (tx, rx) = oneshot::channel();
+                calls.insert(message.id, tx);
+                Some(rx)
+            }
+            _ => None,
+        };
+        let job = Job { message_id: message.id, text, source: source.map(String::from), attachments, reply, heard };
         if state.busy {
             state.queue.push_back(job);
         } else {
@@ -301,10 +335,13 @@ impl Runtime {
                 .unwrap_or_default()
         };
         for job in cancelled {
-            self.update_status(job.message_id, agent_id, if stopped { "cancelled" } else { "paused" });
+            self.update_status(job.message_id, if stopped { "cancelled" } else { "paused" });
             let _ = crate::jobs::end(&self.db, job.message_id);
             self.jobs_changed();
             crate::telegram::turn_ended(agent_id, job.message_id, outcome);
+            if job.heard.is_some() {
+                self.show_call(agent_id, job.message_id);
+            }
             if let Some(reply) = job.reply {
                 let _ = reply.send(outcome.clone());
             }
@@ -422,13 +459,8 @@ impl Runtime {
         Ok(())
     }
 
-    fn update_status(&self, id: i64, agent_id: &str, status: &str) {
-        if let Some(mut message) = self
-            .db
-            .list_messages(agent_id, Some(id + 1), 1)
-            .ok()
-            .and_then(|m| m.into_iter().find(|m| m.id == id))
-        {
+    fn update_status(&self, id: i64, status: &str) {
+        if let Ok(Some(mut message)) = self.db.message(id) {
             let _ = crate::attachments::attach(&self.db, std::slice::from_mut(&mut message));
             if status == "paused" && keeps_result(message.source.as_deref()) {
                 let _ = hold_result(&self.db, id);
@@ -442,16 +474,44 @@ impl Runtime {
     fn spawn_turn(self: &Arc<Self>, agent_id: String, job: Job) {
         let runtime = self.clone();
         tauri::async_runtime::spawn(async move {
-            let outcome = runtime.run_turn(&agent_id, job.message_id, &job.text, job.source.as_deref(), &job.attachments).await;
-            let _ = crate::jobs::end(&runtime.db, job.message_id);
-            runtime.jobs_changed();
-            crate::notify::turn_ended(&runtime.app, &agent_id, job.source.as_deref(), &outcome);
+            let outcome = runtime.run_turn(&agent_id, &job).await;
+            // A call's job stays open until its reply is heard, so quitting before then still shows it.
+            if job.heard.is_none() {
+                runtime.end_job(job.message_id);
+                crate::notify::turn_ended(&runtime.app, &agent_id, job.source.as_deref(), &outcome);
+            }
             crate::telegram::turn_ended(&agent_id, job.message_id, &outcome);
             if let Some(reply) = job.reply {
-                let _ = reply.send(outcome);
+                let _ = reply.send(outcome.clone());
             }
             runtime.finish_turn(&agent_id);
+            let Some(heard) = job.heard else { return };
+            // Without a reply, or a phone to read it, the exchange goes in the chat so it isn't lost.
+            let done = matches!(outcome, TurnOutcome::Done(_));
+            if !done || !matches!(tokio::time::timeout(calls::UNHEARD, heard).await, Ok(Ok(true))) {
+                runtime.show_call(&agent_id, job.message_id);
+                crate::notify::turn_ended(&runtime.app, &agent_id, job.source.as_deref(), &outcome);
+            }
+            runtime.end_job(job.message_id);
         });
+    }
+
+    fn end_job(&self, message_id: i64) {
+        let _ = crate::jobs::end(&self.db, message_id);
+        self.jobs_changed();
+    }
+
+    /// Puts what was said in a call's message, and the replies to it, in the chat.
+    fn show_call(&self, agent_id: &str, message_id: i64) {
+        if let Ok(mut calls) = self.calls.lock() {
+            calls.remove(&message_id);
+        }
+        let shown = calls::show(&self.db, message_id).unwrap_or_default();
+        // The person may have moved to another chat since.
+        let here = self.db.list_messages(agent_id, Some(message_id + 1), 1).is_ok_and(|m| m.iter().any(|m| m.id == message_id));
+        if here {
+            shown.iter().for_each(|message| self.app.message(message));
+        }
     }
 
     fn finish_turn(self: &Arc<Self>, agent_id: &str) {
@@ -465,7 +525,7 @@ impl Runtime {
         };
         match next {
             Some(job) => {
-                self.update_status(job.message_id, agent_id, "done");
+                self.update_status(job.message_id, "done");
                 let _ = crate::jobs::start(&self.db, job.message_id);
                 self.jobs_changed();
                 self.spawn_turn(agent_id.to_string(), job);
@@ -651,13 +711,15 @@ impl Runtime {
         self.claude.forget(key);
     }
 
-    async fn run_turn(self: &Arc<Self>, agent_id: &str, message_id: i64, text: &str, source: Option<&str>, attachments: &[Attachment]) -> TurnOutcome {
+    async fn run_turn(self: &Arc<Self>, agent_id: &str, job: &Job) -> TurnOutcome {
+        let (message_id, text, source) = (job.message_id, job.text.as_str(), job.source.as_deref());
         let agent = match self.db.get_agent(agent_id) {
             Ok(Some(agent)) => agent,
             _ => return TurnOutcome::Failed("That familiar no longer exists.".into()),
         };
         let mut writer = TurnWriter::new(&self.db, &self.app, &agent);
         writer.origin = origin_of(source);
+        writer.call = job.heard.as_ref().map(|_| message_id);
         self.take_stop(agent_id);
         if let Err(outcome) = gate(&mut writer, &self.db, &agent, crate::remote::quick_setup).await {
             return outcome;
@@ -666,7 +728,7 @@ impl Runtime {
         if self.take_stop(agent_id) {
             return TurnOutcome::Stopped;
         }
-        let mut input = match crate::attachments::turn_input(std::path::Path::new(&agent.workspace), text, attachments) {
+        let mut input = match crate::attachments::turn_input(std::path::Path::new(&agent.workspace), text, &job.attachments) {
             Ok(input) => input,
             Err(e) => return writer.fail(&e),
         };
@@ -698,6 +760,9 @@ impl Runtime {
                 Ok(None) => {}
                 Err(e) => return writer.fail(&e),
             }
+        }
+        if writer.call.is_some() {
+            notes.push(calls::NOTE.into());
         }
         if !notes.is_empty() {
             input.text = format!("{}\n\n{}", notes.join("\n\n"), input.text);
@@ -732,10 +797,10 @@ impl Runtime {
             Err(e) => writer.fail_explained(e).await,
         };
         if writer.paused {
-            self.update_status(message_id, agent_id, "paused");
+            self.update_status(message_id, "paused");
             let _ = self.drain_queue(agent_id, &outcome);
         } else if agent.provider.text_only() && matches!(outcome, TurnOutcome::Stopped) {
-            self.update_status(message_id, agent_id, "stopped");
+            self.update_status(message_id, "stopped");
         }
         outcome
     }
@@ -842,6 +907,8 @@ pub struct TurnWriter<'a> {
     provider: Provider,
     /// "you", "ritual", or "spell".
     pub origin: &'static str,
+    /// The message from a voice call this replies to. The text is then said instead of shown (see `calls`).
+    call: Option<i64>,
     usage: Option<(u64, u64)>,
     /// The side conversation this turn writes to, instead of the familiar's current chat.
     chat_id: Option<String>,
@@ -874,6 +941,7 @@ impl<'a> TurnWriter<'a> {
             paused: false,
             provider: agent.provider.clone(),
             origin: "you",
+            call: None,
             usage: None,
             chat_id: None,
             remote: agent.host.clone().map(|host| (agent.name.clone(), host)),
@@ -887,9 +955,11 @@ impl<'a> TurnWriter<'a> {
     }
 
     fn insert(&self, role: &str, text: &str, status: &str) -> Result<Message, String> {
+        // The phone has to tell this call's reply, what it posts, or its failure from another's.
+        let source = self.call.filter(|_| role != "tool").map(|id| id.to_string());
         match &self.chat_id {
-            Some(chat) => self.db.insert_message_in(chat, &self.agent_id, role, text, status, None),
-            None => self.db.insert_message(&self.agent_id, role, text, status),
+            Some(chat) => self.db.insert_message_in(chat, &self.agent_id, role, text, status, source.as_deref()),
+            None => self.db.insert_message_from(&self.agent_id, role, text, status, source.as_deref()),
         }
     }
 
@@ -917,7 +987,7 @@ impl<'a> TurnWriter<'a> {
                 if chunk.is_empty() {
                     return;
                 }
-                let Ok(message) = self.insert("assistant", chunk, "streaming") else {
+                let Ok(message) = self.insert(if self.call.is_some() { calls::SPOKEN } else { "assistant" }, chunk, "streaming") else {
                     return;
                 };
                 self.sink.message(&message);
@@ -943,12 +1013,25 @@ impl<'a> TurnWriter<'a> {
     fn end_segment(&mut self, status: &str) {
         if let Some(mut segment) = self.segment.take() {
             segment.message.text.truncate(segment.message.text.trim_end().len());
+            let mut post = String::new();
+            if self.call.is_some() {
+                let (spoken, rest) = calls::split(&segment.message.text);
+                post = rest.to_string();
+                segment.message.text = spoken.to_string();
+            }
             segment.message.status = status.to_string();
             segment.message.updated_at = Some(crate::db::now_ms());
             let _ = self.db.update_message(segment.message.id, &segment.message.text, status);
             self.sink.message(&segment.message);
             self.last_text = segment.message.text;
             self.replied = true;
+            if post.is_empty() {
+                return;
+            }
+            if let Ok(message) = self.insert("assistant", &post, status) {
+                self.sink.message(&message);
+            }
+            self.last_text = post;
         }
     }
 
@@ -1301,6 +1384,57 @@ mod tests {
         );
         assert_eq!(db.get_agent("a").unwrap().unwrap().session_id.as_deref(), Some("s1"));
         assert_eq!(db.get_agent("a").unwrap().unwrap().active_model.as_deref(), Some("gpt-6.2-sol"));
+    }
+
+    #[tokio::test]
+    async fn a_call_stays_out_of_the_chat_except_what_the_familiar_posts() {
+        let (db, agent) = setup();
+        let recorder = Recorder { messages: Mutex::default(), deltas: Mutex::default() };
+        let said = db.insert_message_from("a", calls::HEARD, "What do I need for pancakes?", "done", Some("From Pocket")).unwrap();
+        let (tx, rx) = mpsc::unbounded_channel();
+        for chunk in ["Three things. ", "I listed them.\n\n[po", "st]\n- Flour\n- Milk\n- Eggs"] {
+            tx.send(ProviderEvent::Delta(chunk.into())).unwrap();
+        }
+        tx.send(ProviderEvent::Done).unwrap();
+        let mut writer = TurnWriter::new(&db, &recorder, &agent);
+        writer.call = Some(said.id);
+        assert_eq!(stream_turn(&mut writer, rx).await, TurnOutcome::Done("- Flour\n- Milk\n- Eggs".into()));
+
+        let rows = |db: &Db| db.list_messages("a", None, 10).unwrap().into_iter().map(|m| (m.role, m.text)).collect::<Vec<_>>();
+        assert_eq!(rows(&db), [("assistant".into(), "- Flour\n- Milk\n- Eggs".to_string())]);
+        assert!(crate::chats::search(&db, "pancakes", 10).unwrap().is_empty());
+        // The phone reads this one aloud.
+        let spoken = recorder.messages.lock().unwrap().iter().rfind(|m| m.role == calls::SPOKEN).cloned().unwrap();
+        assert_eq!((spoken.text.as_str(), spoken.status.as_str()), ("Three things. I listed them.", "done"));
+        assert!(recorder.messages.lock().unwrap().iter().all(|m| m.source == Some(said.id.to_string())), "both parts name what they answer");
+
+        // The familiar still knows what was said.
+        let next = db.insert_message("a", "user", "And for waffles?", "done").unwrap();
+        let history = crate::providers::local::history(&db, next.id).unwrap();
+        assert_eq!(history.len(), 2);
+        assert_eq!((history[0]["role"].as_str(), history[0]["content"].as_str()), (Some("user"), Some("What do I need for pancakes?")));
+        assert_eq!(history[1]["content"], "Three things. I listed them.\n\n- Flour\n- Milk\n- Eggs");
+
+        // Nobody heard the reply, so the exchange shows, once.
+        assert_eq!(calls::show(&db, said.id).unwrap().iter().map(|m| m.role.as_str()).collect::<Vec<_>>(), ["user", "assistant"]);
+        assert_eq!(rows(&db)[..2], [("user".into(), "What do I need for pancakes?".into()), ("assistant".into(), "Three things. I listed them.".into())]);
+        assert_eq!(crate::chats::search(&db, "pancakes", 10).unwrap().len(), 1);
+        assert!(calls::show(&db, said.id).unwrap().is_empty() && calls::show(&db, next.id).unwrap().is_empty());
+        db.with(|c| c.execute("INSERT INTO messages_fts(messages_fts) VALUES ('integrity-check')", []).map(|_| ())).unwrap();
+    }
+
+    #[test]
+    fn showing_one_exchange_leaves_other_calls_hidden() {
+        let (db, _) = setup();
+        // The second call came in before the first one had its reply.
+        let [one, two] = ["one", "two"].map(|text| db.insert_message("a", calls::HEARD, text, "done").unwrap().id);
+        for (text, prompt) in [("first", one), ("more first", one), ("second", two)] {
+            db.insert_message_from("a", calls::SPOKEN, text, "done", Some(&prompt.to_string())).unwrap();
+        }
+        let shown = |id| calls::show(&db, id).unwrap().into_iter().map(|m| (m.text, m.source)).collect::<Vec<_>>();
+        assert_eq!(shown(one), [("one".to_string(), None), ("first".into(), None), ("more first".into(), None)]);
+        assert_eq!(db.list_messages("a", None, 10).unwrap().len(), 3);
+        assert_eq!(shown(two), [("two".to_string(), None), ("second".into(), None)]);
     }
 
     #[tokio::test(start_paused = true)]

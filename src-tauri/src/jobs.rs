@@ -135,6 +135,15 @@ fn recover_at(db: &Db, now: i64) -> Result<usize, String> {
     for id in held {
         crate::runtime::hold_result(db, id)?;
     }
+    // Nobody heard the reply to a call that was still open, so it goes in the chat.
+    let calls: Vec<i64> = db.with(|c| {
+        let mut stmt = c.prepare("SELECT m.id FROM messages m JOIN turn_jobs j ON j.message_id = m.id WHERE m.role = 'heard'")?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        rows.collect()
+    })?;
+    for id in calls {
+        crate::calls::show(db, id)?;
+    }
     db.with(|c| {
         let running = c.execute(
             "UPDATE turn_jobs SET state = 'interrupted', reason = ?2, ended_at = ?1 WHERE state = 'running'",
@@ -258,6 +267,21 @@ mod tests {
 
     fn states(db: &Db) -> Vec<(i64, String)> {
         list(db, 0).unwrap().jobs.into_iter().map(|j| (j.message_id, j.state)).collect()
+    }
+
+    #[test]
+    fn a_call_cut_off_by_quitting_shows_in_the_chat() {
+        let db = setup();
+        let heard = db.insert_message("a", crate::calls::HEARD, "What's on today?", "done").unwrap();
+        db.insert_message_from("a", crate::calls::SPOKEN, "Two meetings.", "done", Some(&heard.id.to_string())).unwrap();
+        let open = db.insert_message("a", crate::calls::HEARD, "Move the second one", "done").unwrap();
+        db.insert_message_from("a", crate::calls::SPOKEN, "I'll move", "interrupted", Some(&open.id.to_string())).unwrap();
+        queue(&db, heard.id, true).unwrap();
+        end(&db, heard.id).unwrap();
+        queue(&db, open.id, true).unwrap();
+        recover_at(&db, now_ms() + 1).unwrap();
+        assert_eq!(db.list_messages("a", None, 10).unwrap().into_iter().map(|m| m.text).collect::<Vec<_>>(), ["Move the second one", "I'll move"]);
+        assert_eq!(states(&db), [(open.id, "interrupted".into())]);
     }
 
     #[test]

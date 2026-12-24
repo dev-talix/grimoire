@@ -15,6 +15,7 @@ final class Dictation {
     private var continuation: CheckedContinuation<String, Error>?
     private var transcript = ""
     private var continuous = false
+    private var mic: String?
     private var pause: Task<Void, Never>?
     private var cancelledWhileStarting: String?
 
@@ -26,11 +27,17 @@ final class Dictation {
             guard began else { return }
             MainActor.assumeIsolated { self?.stop(reason: "Dictation stopped because something else took the microphone.") }
         }
+        // The engine stops itself when a headset connects or disconnects.
+        NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.microphoneChanged() }
+        }
     }
 
-    func listen(continuous: Bool) async throws -> String {
+    func listen(continuous: Bool, mic: String? = nil) async throws -> String {
         guard state == .idle else { throw BridgeError("Dictation is already running.") }
         self.continuous = continuous
+        self.mic = mic
+        Microphone.onCall = continuous
         state = .starting
         cancelledWhileStarting = nil
         do {
@@ -84,7 +91,7 @@ final class Dictation {
 
         let audio = AVAudioSession.sharedInstance()
         do {
-            try audio.setCategory(.record, mode: .measurement, options: [.duckOthers])
+            try Microphone.prepare(mic)
             try audio.setActive(true, options: .notifyOthersOnDeactivation)
         } catch {
             throw BridgeError("The microphone isn't available: \(error.localizedDescription)")
@@ -104,7 +111,7 @@ final class Dictation {
         transcript = ""
         self.engine = engine
         self.request = request
-        input.installTap(onBus: 0, bufferSize: 1024, format: format, block: Self.tap(request))
+        input.installTap(onBus: 0, bufferSize: 1024, format: nil, block: Self.tap(request))
         engine.prepare()
         do {
             try engine.start()
@@ -118,9 +125,20 @@ final class Dictation {
             pause = Task { [weak self] in
                 try? await Task.sleep(for: .seconds(12))
                 guard !Task.isCancelled, let self, self.session == current, self.state == .listening, self.transcript.isEmpty else { return }
-                self.complete(.failure(BridgeError("Grimoire didn't hear anything. Voice chat ended.")))
+                self.complete(.success(""))
             }
         }
+    }
+
+    private func microphoneChanged() {
+        guard state == .listening, let engine, !engine.isRunning else { return }
+        // The new microphone may record in another format, which needs a new request.
+        if !transcript.isEmpty { try? finish(); return }
+        pause?.cancel()
+        stopAudio()
+        request?.endAudio()
+        task?.cancel()
+        do { try start() } catch { complete(.failure(error)) }
     }
 
     private func update(session: Int, text: String?, isFinal: Bool, error: Error?) {
@@ -142,6 +160,8 @@ final class Dictation {
             // Often "no speech detected" after finish. Keep what was heard.
             if !continuous, state == .finishing, !transcript.isEmpty {
                 complete(.success(transcript))
+            } else if continuous, state == .finishing, transcript.isEmpty {
+                complete(.success(""))
             } else if state == .finishing {
                 complete(.failure(BridgeError("Grimoire didn't hear anything.")))
             } else {
@@ -167,7 +187,7 @@ final class Dictation {
         request = nil
         continuation = nil
         state = .idle
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        Microphone.release()
     }
 
     private func stopAudio() {

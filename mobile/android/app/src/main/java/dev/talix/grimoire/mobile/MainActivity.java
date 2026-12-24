@@ -402,7 +402,7 @@ public final class MainActivity extends ComponentActivity {
                 speaking.silence();
                 listening.cancel(getString(R.string.listen_cancelled));
                 listening = new Listening(this, permissions);
-                listening.listen(reply);
+                listening.listen(message.optBoolean("continuous"), reply);
                 break;
             case "finish":
                 listening.finish();
@@ -562,6 +562,14 @@ public final class MainActivity extends ComponentActivity {
         int asked = page;
         AtomicBoolean sent = new AtomicBoolean();
         return new Reply() {
+            @Override
+            public void started() {
+                runOnUiThread(() -> {
+                    if (destroyed || web == null || page != asked) return;
+                    web.evaluateJavascript("window.grimoireStarted&&window.grimoireStarted(" + id + ")", null);
+                });
+            }
+
             @Override
             public void ok(String json) {
                 send("JSON.parse(" + Rules.jsString(json) + ")", "null");

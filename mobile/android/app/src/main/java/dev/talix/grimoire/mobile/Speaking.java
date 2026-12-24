@@ -105,8 +105,17 @@ final class Speaking extends UtteranceProgressListener implements TextToSpeech.O
         else reply.fail(error);
     }
 
+    /** Whether it's part of the text being read now. */
+    private boolean speaking(String utteranceId) {
+        return lastUtterance != null && utteranceId.startsWith(lastUtterance.substring(0, lastUtterance.lastIndexOf('-') + 1));
+    }
+
     @Override
-    public void onStart(String utteranceId) {}
+    public void onStart(String utteranceId) {
+        main.post(() -> {
+            if (!closed && current != null && speaking(utteranceId)) current.started();
+        });
+    }
 
     @Override
     public void onDone(String utteranceId) {
@@ -119,7 +128,7 @@ final class Speaking extends UtteranceProgressListener implements TextToSpeech.O
     @SuppressWarnings("deprecation")
     public void onError(String utteranceId) {
         main.post(() -> {
-            if (!closed && lastUtterance != null && utteranceId.startsWith(lastUtterance.substring(0, lastUtterance.lastIndexOf('-') + 1))) {
+            if (!closed && speaking(utteranceId)) {
                 tts.stop();
                 broken = "Speaking failed.";
                 finish(broken);

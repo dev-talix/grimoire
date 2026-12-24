@@ -13,6 +13,7 @@ mod companion;
 mod briefing;
 mod browser;
 mod budgets;
+mod calls;
 mod chat_channels;
 mod covens;
 mod daily;

@@ -235,8 +235,10 @@ export interface Message {
   id: number;
   agentId: string;
   /** "side" links to a side conversation with another familiar; its source holds that chat's id.
-   *  "switch" marks where the familiar switched provider; its text is the new provider's id. */
-  role: "user" | "assistant" | "tool" | "error" | "side" | "switch";
+   *  "switch" marks where the familiar switched provider; its text is the new provider's id.
+   *  "heard" and "spoken" are the person and the familiar on a voice call, which the chat leaves out.
+   *  The source of a "spoken" one holds the id of the "heard" one it answers. */
+  role: "user" | "assistant" | "tool" | "error" | "side" | "switch" | "heard" | "spoken";
   text: string;
   status: "done" | "streaming" | "queued" | "paused" | "cancelled" | "stopped" | "interrupted";
   source: string | null;

@@ -80,7 +80,8 @@ export default function HomePage(props: {
       listen<Message>("message", ({ payload }) => {
         if ((payload.role === "user" || payload.role === "assistant") && payload.status !== "streaming" && !(payload.role === "assistant" && payload.status === "stopped")) {
           setLast((last) => {
-            last[payload.agentId] = payload;
+            // A call nobody heard joins the chat late, behind newer messages.
+            if (payload.createdAt >= (last[payload.agentId]?.createdAt ?? 0)) last[payload.agentId] = payload;
           });
         }
       }),

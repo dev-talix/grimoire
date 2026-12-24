@@ -163,13 +163,17 @@ const REPLIES = [
   "Good question. I don't know yet, so I'll check and come back to you here.",
 ];
 
-function reply(agentId: string) {
+const SAID = "You have two meetings, and the first is at nine. I put the list in the chat.";
+const POSTED = "**Today**\n\n- 9:00 Design review\n- 14:30 Call with the clinic";
+
+function reply(agentId: string, call?: Message) {
   busy.add(agentId);
   emit({ kind: "status", payload: { agentId, busy: true } });
-  const out = message(agentId, "assistant", "", 0, "streaming");
+  const out = message(agentId, call ? "spoken" : "assistant", "", 0, "streaming");
+  if (call) out.source = String(call.id);
   messages.push(out);
   emit({ kind: "message", payload: { ...out } });
-  const words = REPLIES[out.id % REPLIES.length].split(/(?<= )/);
+  const words = (call ? SAID : REPLIES[out.id % REPLIES.length]).split(/(?<= )/);
   let i = 0;
   const tick = setInterval(() => {
     if (!busy.has(agentId)) {
@@ -187,6 +191,11 @@ function reply(agentId: string) {
     out.status = "done";
     out.updatedAt = Date.now();
     emit({ kind: "message", payload: { ...out } });
+    if (call) {
+      const post = message(agentId, "assistant", POSTED);
+      messages.push(post);
+      emit({ kind: "message", payload: post });
+    }
     busy.delete(agentId);
     emit({ kind: "status", payload: { agentId, busy: false } });
   }, 120);
@@ -210,7 +219,7 @@ export async function handle(method: string, rawUrl: string, auth: string | unde
   const token = auth?.replace(/^Bearer /, "");
   if (!token || !tokens.has(token)) return fail(401, "Not paired.");
 
-  if (method === "GET" && path === "/api/hello") return ok({ mac: "Studio Mac", device: "Phone", version: "0.5.0", companionVersion: 2 });
+  if (method === "GET" && path === "/api/hello") return ok({ mac: "Studio Mac", device: "Phone", version: "0.5.0", companionVersion: 3 });
   if (method === "POST" && path === "/api/unpair") {
     tokens.delete(token);
     return ok({});
@@ -271,6 +280,16 @@ export async function handle(method: string, rawUrl: string, auth: string | unde
     return ok(closed);
   }
 
+  m = path.match(/^\/api\/familiars\/([^/]+)\/heard$/);
+  if (m && method === "POST") {
+    if (input.heard === false) for (const row of messages) {
+      if (row.role === "heard" && row.id === input.messageId) row.role = "user";
+      else if (row.role === "spoken" && row.source === String(input.messageId)) row.role = "assistant";
+      else continue;
+      emit({ kind: "message", payload: { ...row } });
+    }
+    return ok({});
+  }
   m = path.match(/^\/api\/familiars\/([^/]+)\/stop$/);
   if (m && method === "POST") {
     const agentId = decodeURIComponent(m[1]);
@@ -282,18 +301,18 @@ export async function handle(method: string, rawUrl: string, auth: string | unde
   if (m) {
     const agentId = decodeURIComponent(m[1]);
     if (!familiars.some((f) => f.id === agentId)) return fail(404, "No such familiar.");
-    if (method === "GET") return ok(messages.filter((x) => x.agentId === agentId).slice(-Number(url.searchParams.get("limit") ?? 50)));
+    if (method === "GET") return ok(messages.filter((x) => x.agentId === agentId && x.role !== "heard" && x.role !== "spoken").slice(-Number(url.searchParams.get("limit") ?? 50)));
     if (method === "POST") {
       const text = String(input.text ?? "").trim();
       if (!text && !input.attachment) return fail(400, "Write a message first.");
-      const sent = message(agentId, "user", text);
+      const sent = message(agentId, input.call ? "heard" : "user", text);
       if (input.attachment) {
         const file = input.attachment as { name: string; data: string };
         sent.attachments = [{ name: file.name, size: atob(file.data).length, kind: "file" }];
       }
       messages.push(sent);
       emit({ kind: "message", payload: sent });
-      setTimeout(() => reply(agentId), 600);
+      setTimeout(() => reply(agentId, input.call ? sent : undefined), 600);
       return ok(sent);
     }
   }
