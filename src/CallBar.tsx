@@ -1,8 +1,8 @@
 import { For, Show, createSignal } from "solid-js";
-import { GearIcon, MicIcon } from "../icons";
-import type { Familiar } from "./api";
-import { FamiliarFace } from "./Face";
-import type { AudioPhase, Sound } from "./logic";
+import type { JSX } from "@solidjs/web";
+import { GearIcon, MicIcon } from "./icons";
+import type { AudioPhase, Sound } from "./phone/logic";
+import "./call.css";
 
 const HANDSET = "M4.5 1.5a3 3 0 0 0-3 3v2.25c0 8.7 7.05 15.75 15.75 15.75h2.25a3 3 0 0 0 3-3v-1.37c0-.86-.59-1.61-1.42-1.82l-4.42-1.1a1.88 1.88 0 0 0-1.96.69l-.97 1.29a.32.32 0 0 1-.35.13 11.3 11.3 0 0 1-6.7-6.7.32.32 0 0 1 .13-.35l1.29-.97c.59-.44.87-1.2.69-1.96l-1.1-4.42A1.88 1.88 0 0 0 5.87 1.5H4.5Z";
 
@@ -14,10 +14,12 @@ export const CallIcon = () => (
 
 /** The bar over the chat during a call: who it's with, whose turn it is, and the controls. */
 export function CallBar(props: {
-  familiar: Familiar;
+  name: string;
+  face: JSX.Element;
+  device: "phone" | "Mac";
   phase: AudioPhase;
   muted: boolean;
-  /** Null when this phone can't switch microphones or voices. */
+  /** Null when this device can't switch microphones or voices. */
   sound: Sound | null;
   mic: string;
   voice: string;
@@ -30,12 +32,12 @@ export function CallBar(props: {
 }) {
   const [options, setOptions] = createSignal(false);
   const listening = () => props.phase === "listening" || props.phase === "finishing";
-  const state = () => (listening() ? "Listening" : props.phase === "speaking" ? "Tap to interrupt" : props.phase === "waiting" ? "Thinking…" : "Muted");
+  const state = () => (listening() ? "Listening" : props.phase === "speaking" ? `${props.device === "Mac" ? "Click" : "Tap"} to interrupt` : props.phase === "waiting" ? "Thinking…" : "Muted");
   const action = () => (props.phase === "listening" ? "Send now" : props.phase === "speaking" ? "Interrupt" : undefined);
   return (
-    <div class={["call", { open: options() }]} role="group" aria-label={`Call with ${props.familiar.name}`}>
+    <div class={["call", { open: options() }]} role="group" aria-label={`Call with ${props.name}`}>
       <div class="call-bar">
-        <FamiliarFace familiar={props.familiar} size={38} working={props.phase === "waiting"} />
+        {props.face}
         <div class="call-middle">
           <button type="button" class="call-track" aria-label={action() ?? "Call"} disabled={!action()} onClick={props.onTrack}>
             <span class={["call-line", listening() ? "listening" : props.phase]} />
@@ -65,13 +67,13 @@ export function CallBar(props: {
             </select>
           </label>
           <label class="field">
-            <span>{props.familiar.name}’s voice</span>
+            <span>{props.name}’s voice</span>
             <select value={props.voice} onChange={(e) => props.onVoice(e.currentTarget.value)}>
-              <option value="">Phone’s default</option>
+              <option value="">{props.device === "Mac" ? "Mac’s" : "Phone’s"} default</option>
               <For each={props.sound!.voices}>{(v) => <option value={v.id}>{v.name}</option>}</For>
             </select>
           </label>
-          <p class="hint">Download more voices under Accessibility in your phone’s Settings.</p>
+          <p class="hint">Download more voices under Accessibility in {props.device === "Mac" ? "System Settings" : "your phone’s Settings"}.</p>
         </div>
       </Show>
     </div>

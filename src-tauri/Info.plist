@@ -7,9 +7,9 @@
   <key>NSBonjourServices</key>
   <array><string>_grimoire._tcp</string></array>
   <key>NSMicrophoneUsageDescription</key>
-  <string>Grimoire listens only while you dictate a message to an agent.</string>
+  <string>Grimoire listens only while you dictate a message or are on a call with a familiar.</string>
   <key>NSSpeechRecognitionUsageDescription</key>
-  <string>Grimoire turns your dictation into text for messages to your agents.</string>
+  <string>Grimoire turns what you say into text for your familiars, when you dictate or are on a call.</string>
   <key>NSAppleEventsUsageDescription</key>
   <string>Grimoire uses Mail for email rituals and permitted searches. With your approval, computer control uses System Events to read app windows and controls.</string>
   <key>NSCalendarsFullAccessUsageDescription</key>

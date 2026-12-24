@@ -35,7 +35,7 @@ fn secs(date: &NSDate) -> i64 {
 
 /// macOS ends the app when it asks for access without saying why in Info.plist, so a build without
 /// the text gets an error instead.
-fn has_usage_text(key: &str) -> bool {
+pub(crate) fn has_usage_text(key: &str) -> bool {
     NSBundle::mainBundle().objectForInfoDictionaryKey(&ns(key)).is_some()
 }
 
@@ -44,7 +44,7 @@ fn no_usage_text(app: App) -> String {
 }
 
 /// Waits for a permission prompt's answer, which macOS gives on another thread.
-fn wait_for_answer(ask: impl FnOnce(&block2::DynBlock<dyn Fn(Bool, *mut NSError)>)) -> bool {
+pub(crate) fn wait_for_answer(ask: impl FnOnce(&block2::DynBlock<dyn Fn(Bool, *mut NSError)>)) -> bool {
     let (tx, rx) = mpsc::channel();
     let done = RcBlock::new(move |granted: Bool, _error: *mut NSError| {
         let _ = tx.send(granted.as_bool());

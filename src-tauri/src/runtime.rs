@@ -238,8 +238,8 @@ impl Runtime {
     }
 
     /// Sends what the person said on a voice call. It and the reply stay out of the chat (see `calls`).
-    pub fn send_call(self: &Arc<Self>, agent_id: &str, text: String, source: &str) -> Result<Message, String> {
-        self.enqueue(agent_id, text, Some(source), Staged::default(), None, true)
+    pub fn send_call(self: &Arc<Self>, agent_id: &str, text: String, source: Option<&str>) -> Result<Message, String> {
+        self.enqueue(agent_id, text, source, Staged::default(), None, true)
     }
 
     /// Whether the person on a call gets to hear the reply to `message_id`. If not, it goes in the chat,
