@@ -61,7 +61,7 @@ pub(crate) fn root() -> Result<&'static Path, String> {
     ROOT.get().map(PathBuf::as_path).ok_or_else(|| "Skills aren't set up yet.".into())
 }
 
-fn library(root: &Path) -> PathBuf {
+pub(crate) fn library(root: &Path) -> PathBuf {
     root.join("skills")
 }
 
@@ -956,6 +956,11 @@ pub fn session_prompt(agent: &Agent) -> Option<String> {
         eprintln!("Skills are off for this turn: {e}");
         None
     })
+}
+
+/// Whether there's a skill to turn on for a familiar.
+pub fn any() -> bool {
+    installed().is_some_and(|(db, root)| list_in(db, root).is_ok_and(|skills| !skills.is_empty()))
 }
 
 fn session_prompt_in(db: &Db, root: &Path, agent: &Agent) -> Result<Option<String>, String> {

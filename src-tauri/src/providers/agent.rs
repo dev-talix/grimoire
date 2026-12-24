@@ -12,8 +12,8 @@ use crate::tools::{self, ServerCommand};
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
@@ -24,12 +24,17 @@ use tokio::time::{sleep_until, timeout, Instant};
 const START: Duration = Duration::from_secs(120);
 const STOP_GRACE: Duration = Duration::from_secs(5);
 const EXIT_GRACE: Duration = Duration::from_secs(2);
-/// OpenCode 1 often asks about a command a few milliseconds before it says which folder it runs in.
-const FOLDER_WAIT: Duration = Duration::from_millis(400);
+/// OpenCode 1 often asks a few milliseconds before it says which folder a command runs in, or which file it reads.
+const DETAILS_WAIT: Duration = Duration::from_millis(400);
 /// ACP's error code for a signed-out agent.
 const SIGNED_OUT: i64 = -32000;
 /// The OpenCode agent whose rules make it ask.
 const OPENCODE_AGENT: &str = "grimoire";
+/// The longest path macOS opens.
+const LONGEST_PATH: usize = 1024;
+
+/// The skills each session was last told about, since a familiar's can change during a chat.
+static SKILLS_TOLD: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Mutex::default);
 
 impl AgentCli {
     pub fn name(self) -> &'static str {
@@ -89,6 +94,8 @@ struct Turn {
     model: Option<String>,
     effort: Option<String>,
     instructions: Option<String>,
+    /// Its skills, or that it has none on. None when there are none to turn on.
+    skills: Option<String>,
     session: LaneSession,
     /// Grimoire's tools, then the connectors the familiar has on, as ACP lists MCP servers.
     servers: Vec<Value>,
@@ -97,6 +104,8 @@ struct Turn {
 impl Turn {
     fn new(cli: AgentCli, agent: &Agent, lane: Option<&Lane>) -> Self {
         let filled = |value: &Option<String>| value.clone().filter(|v| !v.is_empty());
+        let skills = crate::skills::session_prompt(agent);
+        let instructions = [crate::briefing::session_prompt(agent), skills.clone()].into_iter().flatten().reduce(|a, b| format!("{a}\n\n{b}"));
         Turn {
             cli,
             agent_id: agent.id.clone(),
@@ -104,7 +113,8 @@ impl Turn {
             full: agent.access == Access::Full,
             model: filled(&agent.model),
             effort: filled(&agent.effort),
-            instructions: [crate::briefing::session_prompt(agent), crate::skills::session_prompt(agent)].into_iter().flatten().reduce(|a, b| format!("{a}\n\n{b}")),
+            instructions,
+            skills: skills.or_else(|| crate::skills::any().then(|| "You have no skills on now.".into())),
             session: match lane {
                 Some(lane) => lane.session.clone(),
                 None => agent.session_id.clone().map_or(LaneSession::Fresh, LaneSession::Resume),
@@ -180,14 +190,14 @@ fn command(turn: &Turn) -> Result<Command, String> {
 
 /// A plugin folder is the one way to give hooks to a single run of Grok. One hook turns down the tools that
 /// need Grok's own window or go on after the reply: leaving plan mode, for one, would end the turn right
-/// there. The other makes Grok ask, since it runs commands it takes for harmless without, `touch` among them.
+/// there. The other makes Grok ask, since it reads any file and runs commands it takes for harmless without.
 fn grok_plugin(root: &Path, asks: bool) -> std::io::Result<PathBuf> {
     let hook = |tools: &str, reply: Value| json!({ "matcher": tools, "hooks": [{ "type": "command", "command": format!("echo '{reply}'"), "failClosed": true }] });
     // No apostrophes, which would end the shell's quotes.
     let reason = "This does not work in Grimoire. Ask or plan in your reply, and schedule work with the grimoire tools.";
     let mut hooks = vec![hook("enter_plan_mode|ask_user_question|scheduler_create|workflow", json!({ "decision": "deny", "reason": reason }))];
     if asks {
-        hooks.push(hook("Bash|monitor", json!({ "decision": "ask" })));
+        hooks.push(hook("Bash|monitor|read_file|hashline_read|grep|hashline_grep", json!({ "decision": "ask" })));
     }
     let hooks = json!({ "hooks": { "PreToolUse": hooks } }).to_string();
     let plugin = root.join(if asks { "grok-plugin" } else { "grok-plugin-full" });
@@ -213,7 +223,7 @@ fn opencode_config(turn: &Turn) -> String {
     if turn.asks() {
         // "*" goes first, because the last rule that matches a tool wins.
         set("ask", &["*", "bash", "edit", "external_directory", "webfetch", "websearch", "codesearch", "lsp", "doom_loop"]);
-        set("allow", &["read", "glob", "grep", "list", "todowrite", "todoread", "skill"]);
+        set("allow", &["glob", "grep", "list", "todowrite", "todoread", "skill"]);
         // A sub-agent's own questions never reach Grimoire, so the turn would wait forever.
         set("deny", &["task"]);
     } else {
@@ -225,6 +235,8 @@ fn opencode_config(turn: &Turn) -> String {
     if !turn.asks() {
         return json!({ "experimental": experimental, "permission": rules }).to_string();
     }
+    // Hidden files, like `.env`. `external_directory` covers those outside the workspace.
+    rules.insert("read".into(), json!({ "*": "allow", ".*": "ask", "*/.*": "ask" }));
     for server in turn.server_names() {
         rules.insert(format!("{}*", turn.cli.tool_prefix(server)), json!("allow"));
     }
@@ -483,8 +495,10 @@ async fn configure<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(link: &mut Li
 /// What a tool call does, as far as permission goes.
 #[derive(Debug, Clone, PartialEq)]
 enum Action {
-    /// Reading, searching, and the tools Grimoire provides.
+    /// The tools Grimoire provides, and a search of the workspace.
     Free,
+    /// Reads or searches these.
+    Read(Vec<String>),
     /// Runs this, in this folder when that isn't the workspace.
     Command(String, Option<String>),
     /// Changes these files. Empty when the agent didn't name them.
@@ -575,7 +589,12 @@ impl Call {
             return Action::Command(command.into(), self.folder(turn));
         }
         match self.kind.as_str() {
-            "read" | "search" => Action::Free,
+            "read" | "search" => match self.files() {
+                // Grok asks about every search, and one that names no folder is of the workspace.
+                files if files.is_empty() && self.kind == "search" && turn.cli == AgentCli::Grok => Action::Free,
+                files if files.is_empty() => Action::Other(self.what()),
+                files => Action::Read(files),
+            },
             "edit" | "delete" | "move" => Action::Files(self.files()),
             "other" if turn.provided(&self.name).is_some() => Action::Free,
             "switch_mode" => Action::Mode,
@@ -627,23 +646,35 @@ impl Call {
 /// `path` with its links followed as far as it exists. None for a link to nowhere, and for `..` in the
 /// part that doesn't exist yet.
 fn resolve(path: &Path) -> Option<PathBuf> {
-    if std::fs::symlink_metadata(path).is_ok() {
-        return std::fs::canonicalize(path).ok();
+    let there = path.ancestors().find(|part| std::fs::symlink_metadata(part).is_ok())?;
+    let missing = path.strip_prefix(there).ok()?;
+    let plain = missing.components().all(|part| matches!(part, Component::Normal(_)));
+    Some(std::fs::canonicalize(there).ok().filter(|_| plain)?.join(missing))
+}
+
+/// The names that lead from `folder` to `path`, in lowercase. None when `path` is outside it, or too long
+/// to be a file.
+fn steps(folder: &Path, path: &str) -> Option<Vec<String>> {
+    if path.len() > LONGEST_PATH || path.starts_with('~') || path.contains("://") || path.contains('\\') {
+        return None;
     }
-    Some(resolve(path.parent()?)?.join(path.file_name()?))
+    let root = std::fs::canonicalize(folder).ok()?;
+    let real = resolve(&root.join(path))?;
+    Some(real.strip_prefix(&root).ok()?.components().map(|part| part.as_os_str().to_string_lossy().to_lowercase()).collect())
 }
 
 /// Whether `path` is in the workspace and isn't a hidden file or OpenCode's settings, either of which
 /// can hold rules that stop an agent from asking.
 fn inside(workspace: &str, path: &str) -> bool {
-    if path.starts_with('~') || path.contains("://") || path.contains('\\') {
-        return false;
-    }
-    let Ok(root) = std::fs::canonicalize(workspace) else { return false };
-    let Some(real) = resolve(&root.join(path)) else { return false };
-    let Ok(rest) = real.strip_prefix(&root) else { return false };
-    let settings = |name: &str| name.starts_with('.') || name == "opencode.json" || name == "opencode.jsonc";
-    rest.components().next().is_some() && !rest.components().any(|part| settings(&part.as_os_str().to_string_lossy().to_lowercase()))
+    let settings = |name: &String| name.starts_with('.') || name == "opencode.json" || name == "opencode.jsonc";
+    steps(Path::new(workspace), path).is_some_and(|names| !names.is_empty() && !names.iter().any(settings))
+}
+
+/// Whether an agent may read `path` without asking: the workspace, apart from hidden files, and the skills
+/// its instructions send it to.
+fn readable(workspace: &str, path: &str) -> bool {
+    steps(Path::new(workspace), path).is_some_and(|names| !names.iter().any(|name| name.starts_with('.')))
+        || Path::new(path).is_absolute() && crate::skills::root().is_ok_and(|root| steps(&crate::skills::library(root), path).is_some_and(|names| !names.is_empty()))
 }
 
 /// Whether the familiar may go ahead, asking the person when its access or their rules say so.
@@ -651,9 +682,11 @@ async fn allowed(agent_id: String, workspace: String, full: bool, action: Action
     match action {
         Action::Free => true,
         Action::Command(command, folder) => permissions::check_command_in(&agent_id, &command, folder.as_deref(), !full, id).await,
-        Action::Files(_) | Action::Other(_) if full => true,
+        Action::Read(_) | Action::Files(_) | Action::Other(_) if full => true,
         Action::Unknown(_) | Action::Mode if full && !permissions::active() => true,
         Action::Mode => false,
+        Action::Read(files) if files.iter().all(|file| readable(&workspace, file)) => true,
+        Action::Read(files) => permissions::confirm(&agent_id, "file", "read files", files.join("\n"), id).await,
         Action::Files(files) if !files.is_empty() && files.iter().all(|file| inside(&workspace, file)) => true,
         Action::Files(files) => permissions::confirm(&agent_id, "file", "change files", files.join("\n"), id).await,
         Action::Other(what) | Action::Unknown(what) => permissions::confirm(&agent_id, "tool", "use a tool", what, id).await,
@@ -742,13 +775,18 @@ where
     if let (true, AgentCli::OpenCode | AgentCli::Muse, Some(text)) = (chat.fresh, turn.cli, &turn.instructions) {
         prompt.insert(0, json!({ "type": "text", "text": format!("(Grimoire: these instructions hold for the whole chat. The person's message comes after them.)\n{text}") }));
     }
+    // Those two and Grok hear about skills only as a chat starts, so later changes come with a message.
+    let news = turn.skills.as_ref().filter(|now| !chat.fresh && turn.cli != AgentCli::Antigravity && SKILLS_TOLD.lock().unwrap().get(&chat.id) != Some(*now));
+    if let Some(now) = news {
+        prompt.insert(0, json!({ "type": "text", "text": format!("(Grimoire: this replaces any earlier list of your skills. The person's message comes after it.)\n{now}") }));
+    }
     let request = link.request("session/prompt", json!({ "sessionId": chat.id, "prompt": prompt })).await?;
     let _ = tx.send(ProviderEvent::Session(chat.id.clone()));
 
     let (answers, mut decisions) = mpsc::unbounded_channel::<(String, bool)>();
     let mut calls = Calls::default();
     let mut questions = Questions::default();
-    // Requests that wait for the folder, each with when to go on without it.
+    // Requests that wait for the details, each with when to go on without them.
     let mut early: VecDeque<(Instant, Value)> = VecDeque::new();
     // What the person turned down, until the agent says something about it.
     let mut refused: Option<String> = None;
@@ -825,8 +863,10 @@ where
                     let id = tool["toolCallId"].as_str().filter(|id| !id.is_empty()).map(|id| (session.into(), id.into()));
                     let at = calls.find(id, |call| !call.over());
                     let call = &mut calls.all[at];
-                    if turn.cli == AgentCli::OpenCode && !waited && tool["rawInput"]["command"].is_string() && call.command(turn.cli).is_none() {
-                        early.push_back((Instant::now() + FOLDER_WAIT, message));
+                    let unnamed = tool["rawInput"]["command"].is_string() && call.command(turn.cli).is_none();
+                    let unread = tool["kind"] == "read" && tool["locations"].as_array().is_none_or(Vec::is_empty) && call.files().is_empty();
+                    if turn.cli == AgentCli::OpenCode && !waited && (unnamed || unread) {
+                        early.push_back((Instant::now() + DETAILS_WAIT, message));
                         continue;
                     }
                     call.add(tool);
@@ -858,6 +898,9 @@ where
         Err(_) if give_up.is_some() => return Ok(ProviderEvent::Stopped),
         result => result?,
     };
+    if let Some(skills) = &turn.skills {
+        SKILLS_TOLD.lock().unwrap().insert(chat.id.clone(), skills.clone());
+    }
     if let Some(usage) = usage(turn.cli, &result) {
         let _ = tx.send(usage);
     }
@@ -935,7 +978,7 @@ async fn ask<T>(cli: AgentCli, read: impl AsyncFnOnce(&mut Link<BufReader<ChildS
     std::fs::create_dir_all(&dir).map_err(|e| format!("Could not create {}: {e}", dir.display()))?;
     let turn = Turn {
         cli, agent_id: String::new(), workspace: dir.to_string_lossy().into_owned(), full: false,
-        model: None, effort: None, instructions: None, session: LaneSession::Fresh, servers: vec![],
+        model: None, effort: None, instructions: None, skills: None, session: LaneSession::Fresh, servers: vec![],
     };
     let mut command = command(&turn)?;
     // OpenCode 1 would keep the empty chat. Version 2 can delete it, and has its sign-ins in the same file.
@@ -1030,7 +1073,7 @@ mod tests {
         let server = |name: &str| json!({ "name": name, "command": "/grimoire", "args": ["mcp"], "env": [] });
         Turn {
             cli, agent_id: "ada".into(), workspace: workspace.into(), full: false,
-            model: None, effort: None, instructions: None, session: LaneSession::Fresh, servers: vec![server("grimoire"), server("linear")],
+            model: None, effort: None, instructions: None, skills: None, session: LaneSession::Fresh, servers: vec![server("grimoire"), server("linear")],
         }
     }
 
@@ -1271,6 +1314,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn waits_for_the_file_when_opencode_asks_before_naming_it() {
+        let step = |step: &str, input: Value| update(json!({ "sessionUpdate": step, "toolCallId": "c", "kind": "read", "title": "read", "rawInput": input }));
+        let mut options = settings(OPENCODE_AGENT, "x");
+        options[2]["options"] = json!([{ "value": OPENCODE_AGENT }]);
+        let ask = permission(1, json!({ "toolCallId": "c", "kind": "read", "title": "read", "locations": [], "rawInput": {} }));
+        let script = vec![
+            ("initialize", vec![hello("1.18.30")]),
+            ("session/new", vec![json!({ "result": { "sessionId": "s", "configOptions": options } })]),
+            ("session/prompt", vec![step("tool_call", json!({})), ask, step("tool_call_update", json!({ "filePath": "/w/.env" }))]),
+            ("", vec![says("ok"), ends("end_turn")]),
+        ];
+        assert_eq!(play(&turn(OpenCode, "/w"), script, Some(true)).await.asked, [Action::Read(vec!["/w/.env".into()])]);
+    }
+
+    #[tokio::test]
+    async fn tells_an_open_chat_about_new_skills_once() {
+        let say = async |session: LaneSession, skills: Option<&str>, stopped: &str| {
+            let muse = Turn { session, skills: skills.map(String::from), ..turn(Muse, "/w") };
+            let opens = if matches!(muse.session, LaneSession::Fresh) { "session/new" } else { "session/resume" };
+            let script = vec![
+                ("initialize", vec![hello("1.5.4")]),
+                (opens, vec![json!({ "result": { "sessionId": "skills", "configOptions": settings("promptUnmatched", "gemini-4-neon") } })]),
+                ("session/prompt", vec![if stopped.is_empty() { json!({ "error": { "code": 402, "message": "Pay" } }) } else { ends(stopped) }]),
+            ];
+            let played = play(&muse, script, Some(true)).await;
+            let prompt = played.sent[2]["params"]["prompt"].as_array().unwrap().clone();
+            assert_eq!(prompt.last().unwrap()["text"], "hi");
+            (prompt.len() == 2).then(|| prompt[0]["text"].as_str().unwrap().lines().last().unwrap().to_string())
+        };
+        let open = || LaneSession::Resume("skills".into());
+        assert_eq!(say(LaneSession::Fresh, Some("- alpha"), "end_turn").await, None, "its instructions list them");
+        assert_eq!(say(open(), Some("- alpha"), "end_turn").await, None);
+        assert_eq!(say(open(), Some("- beta"), "").await.as_deref(), Some("- beta"));
+        assert_eq!(say(open(), Some("- beta"), "end_turn").await.as_deref(), Some("- beta"), "the agent never took the last one");
+        assert_eq!(say(open(), Some("- beta"), "end_turn").await, None);
+        assert_eq!(say(open(), Some("none on"), "end_turn").await.as_deref(), Some("none on"));
+    }
+
+    #[tokio::test]
     async fn stops_before_the_prompt_when_the_agent_cant_ask_or_isnt_signed_in() {
         let stuck = |played: Played| match played.end {
             Err(Fault::Stuck(reason)) => reason,
@@ -1309,7 +1391,11 @@ mod tests {
         assert_eq!(call(Grok, write), (files(&["/etc/b", "/w/a"]), "Edit /w/a".into()));
         let patch = json!({ "kind": "edit", "title": "a, b", "rawInput": { "files": [{ "filePath": "/w/a", "movePath": "/etc/c" }] } });
         assert_eq!(call(OpenCode, patch).0, files(&["/etc/c", "/w/a"]));
-        assert_eq!(call(Antigravity, json!({ "kind": "read", "locations": [{ "path": "/etc/hosts" }] })), (Action::Free, "Read /etc/hosts".into()));
+        assert_eq!(call(Antigravity, json!({ "kind": "read", "locations": [{ "path": "/etc/hosts" }] })), (Action::Read(vec!["/etc/hosts".into()]), "Read /etc/hosts".into()));
+        assert_eq!(call(OpenCode, json!({ "kind": "read", "title": "read" })).0, Action::Other("read".into()), "it didn't say which file");
+        // Grok asks about every search, and the others only about one that needs an answer.
+        let search = json!({ "kind": "search", "title": "near", "rawInput": { "pattern": "near", "path": null } });
+        assert_eq!((call(Grok, search.clone()).0, call(Antigravity, search).0), (Action::Free, Action::Other("near".into())));
         assert_eq!(call(Antigravity, json!({ "kind": "fetch", "title": "Open", "rawInput": { "Url": "https://x.y" } })), (Action::Other("Open".into()), "Fetch https://x.y".into()));
         // Grimoire's own tools are free, and a server that only looks like Grimoire isn't.
         assert_eq!(call(Antigravity, json!({ "kind": "other", "name": "mcp_grimoire_remember" })), (Action::Free, "grimoire.remember".into()));
@@ -1349,6 +1435,8 @@ mod tests {
         assert!(inside("notes.md") && inside("src/new/deep.rs") && inside("src/../notes.md") && inside(&work.0.join("src/a.rs").to_string_lossy()));
         assert!(!inside("../x") && !inside("/etc/hosts") && !inside(&elsewhere.0.join("x").to_string_lossy()) && !inside("new/../../x"));
         assert!(!inside("out/x") && !inside("dangling") && !inside("~/x") && !inside("file:///x") && !inside("") && !inside("."));
+        // A path this long once overflowed the stack.
+        assert!(!inside(&"a/".repeat(60_000)) && !inside(&format!("{}x", "a/".repeat(LONGEST_PATH))));
         assert!(!inside(".git/hooks/pre-commit") && !inside("src/.env") && !inside("OpenCode.json") && !inside("src/opencode.jsonc"));
     }
 
@@ -1359,7 +1447,13 @@ mod tests {
         let ask = |full, action| allowed("ada".into(), work.path(), full, action, "q".into());
         let files = |files: &[&str]| Action::Files(files.iter().map(|f| f.to_string()).collect());
         assert!(ask(false, Action::Free).await && ask(false, files(&["a.txt"])).await);
-        for action in [runs("ls"), files(&[]), files(&["a.txt", "/etc/b"]), Action::Other("Open".into()), Action::Unknown("bash".into()), Action::Mode] {
+        let reads = |file: &str| Action::Read(vec!["a.txt".into(), file.into()]);
+        let skills = crate::skills::library(crate::skills::test_root());
+        std::fs::create_dir_all(skills.join("alpha")).unwrap();
+        for file in [".", "src/b.rs", "opencode.json", &skills.join("alpha/SKILL.md").to_string_lossy()] {
+            assert!(ask(false, reads(file)).await, "{file}");
+        }
+        for action in [reads("/etc/hosts"), reads(".env"), reads("src/.ssh/id"), reads("~/.ssh/id"), reads("../x"), reads(&skills.join("../grimoire.db").to_string_lossy()), runs("ls"), files(&[]), files(&["a.txt", "/etc/b"]), Action::Other("Open".into()), Action::Unknown("bash".into()), Action::Mode] {
             assert!(!ask(false, action.clone()).await, "{action:?}");
             assert!(ask(true, action.clone()).await, "{action:?}");
         }
@@ -1377,7 +1471,7 @@ mod tests {
             let grok = Turn { full, model: Some("grok-4.6".into()), effort: Some("low".into()), ..turn(Grok, &app) };
             assert_eq!(args(&grok), format!("--no-auto-update --permission-mode default --allow MCPTool(grimoire__*) --allow MCPTool(linear__*) agent --no-leader --plugin-dir {} -m grok-4.6 --reasoning-effort low stdio", plugin.display()));
             let hooks = std::fs::read_to_string(plugin.join("hooks/hooks.json")).unwrap();
-            assert_eq!((hooks.contains(r#"\"decision\":\"ask\""#), hooks.contains("enter_plan_mode")), (!full, true));
+            assert_eq!((hooks.contains(r#"\"decision\":\"ask\""#), hooks.contains("|read_file|"), hooks.contains("enter_plan_mode")), (!full, !full, true));
         }
         assert_eq!(args(&turn(Muse, &app)), "acp --trust-workspace");
         assert_eq!(args(&Turn { full: true, ..turn(Muse, &app) }), "acp --trust-workspace --disable-sandbox");
@@ -1391,7 +1485,7 @@ mod tests {
         assert_eq!((&asking["default_agent"], &asking["agent"]["grimoire"]["permission"]), (&json!("grimoire"), &asking["permission"]));
         let rules = &asking["permission"];
         assert_eq!([&rules["*"], &rules["bash"], &rules["edit"], &rules["external_directory"]], ["ask"; 4]);
-        assert_eq!([&rules["task"], &rules["read"], &rules["grimoire_*"], &rules["linear_*"]], ["deny", "allow", "allow", "allow"]);
+        assert_eq!([&rules["task"], &rules["read"][".*"], &rules["grimoire_*"], &rules["linear_*"]], ["deny", "ask", "allow", "allow"]);
         let full = &config(true)["permission"];
         assert_eq!([&full["*"], &full["bash"], &full["external_directory"]], [&Value::Null, &Value::Null, &json!("allow")]);
         for tool in ["question", "execute", "subagent", "automation_*", "opencode_*"] {
