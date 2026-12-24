@@ -17,19 +17,16 @@ import "./connectors.css";
 import { CheckInsField } from "./CheckInSettings";
 import { sameSettings, settingsOf, type CheckInSettings, type CheckInStatus } from "./checkins";
 
+const AGENT_ACCESS_HELP: Record<Access, string> = {
+  workspace: "Edits files in its workspace. Asks you before every command.",
+  full: "Changes any file and runs commands without asking, unless your Permissions rules say to ask.",
+};
 const ACCESS_HELP: Record<CliProvider, Record<Access, string>> = {
   codex: {
     workspace: "Runs in the Codex sandbox and changes files only in its workspace.",
     full: "Runs without a sandbox. It can change any file and use the network.",
   },
-  claude: {
-    workspace: "Edits files in its workspace. Shell commands are refused.",
-    full: "Runs any command without asking.",
-  },
-};
-const AGENT_ACCESS_HELP: Record<Access, string> = {
-  workspace: "Edits files in its workspace. Asks you before every command.",
-  full: "Changes any file and runs commands without asking, unless your Permissions rules say to ask.",
+  claude: AGENT_ACCESS_HELP,
 };
 
 function checkSummary(result: HostCheck | string, provider: Provider): string {

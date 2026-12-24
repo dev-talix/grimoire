@@ -71,7 +71,7 @@ test("permissionLines states access and what isn't connected", () => {
   const lines = permissionLines(haggle, "workspace", "codex");
   expect(lines.join(" ")).toContain("turned on for this familiar only");
   expect(lines[0]).toContain("sandbox");
-  expect(permissionLines(haggle, "workspace", "claude")[0]).toContain("Permissions settings");
+  expect(permissionLines(haggle, "workspace", "claude")[0]).toContain("asks you before every command");
   expect(lines.join(" ")).toContain("won't connect: Ramp, Gmail");
   expect(permissionLines(haggle, "full", "codex")[0]).toContain("Full access: on");
 });

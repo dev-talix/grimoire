@@ -146,7 +146,7 @@ export function permissionLines(t: MarketTemplate, access: Access, provider: Pro
   const workspace =
     provider === "codex"
       ? "Full access: off. Codex runs it in a sandbox that changes files only in its workspace folder."
-      : "Full access: off. Claude edits files only in its workspace, but shell commands follow your Permissions settings, which allow them unless you set Grimoire to ask.";
+      : "Full access: off. Claude edits files only in its workspace and asks you before every command.";
   const lines = [
     access === "full" ? "Full access: on. Commands can run anywhere on this Mac without a sandbox." : workspace,
     connectable.length ? "No tools are installed." : "No tools or connectors are installed.",

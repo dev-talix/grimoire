@@ -326,6 +326,7 @@ impl Claude {
 
         let agent_id = id.clone();
         let familiar = agent.id.clone();
+        let workspace_only = agent.access == Access::Workspace;
         let registry = self.processes.clone();
         let reader = process.clone();
         tauri::async_runtime::spawn(async move {
@@ -337,9 +338,7 @@ impl Claude {
                     let (agent, process, lane) = (familiar.clone(), reader.clone(), agent_id.clone());
                     tauri::async_runtime::spawn(async move {
                         let command = value["request"]["input"]["tool_input"]["command"].as_str().unwrap_or_default();
-                        // Nobody is there to approve a command in a check-in or memory review.
-                        let allowed = !crate::checkins::unattended(&lane)
-                            && crate::permissions::check_command(&agent, command, uuid::Uuid::new_v4().to_string()).await;
+                        let allowed = may_run(&agent, &lane, workspace_only, command).await;
                         let output = json!({ "hookSpecificOutput": {
                             "hookEventName": "PreToolUse",
                             "permissionDecision": if allowed { "allow" } else { "deny" },
@@ -399,6 +398,13 @@ impl Claude {
         });
         Ok(process)
     }
+}
+
+/// Decides on a command from `agent_id` in the chat `lane` names. The answer replaces Claude's own rules.
+async fn may_run(agent_id: &str, lane: &str, workspace_only: bool, command: &str) -> bool {
+    // Nobody is there to approve a command in a check-in or memory review.
+    !crate::checkins::unattended(lane)
+        && crate::permissions::check_command_in(agent_id, command, None, workspace_only, uuid::Uuid::new_v4().to_string()).await
 }
 
 #[derive(Default)]
@@ -640,6 +646,13 @@ mod tests {
         assert!(args(&agent, Some(&lane(LaneSession::Resume("s2".into())))).join(" ").ends_with("--resume s2"));
         assert!(!args(&agent, Some(&lane(LaneSession::Fresh))).contains(&"--resume".to_string()));
         assert!(!args(&agent, Some(&lane(LaneSession::Fresh))).contains(&"--strict-mcp-config".to_string()));
+    }
+
+    #[tokio::test]
+    async fn a_workspace_only_familiar_needs_an_answer_for_every_command() {
+        // Tests have nobody to ask, so a command that needs an answer is refused.
+        assert!(!may_run("a", "a", true, "ls").await);
+        assert!(may_run("a", "a", false, "ls").await);
     }
 
     #[test]
