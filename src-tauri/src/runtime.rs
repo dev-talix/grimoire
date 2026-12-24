@@ -1173,6 +1173,45 @@ mod tests {
         assert!(!text.contains("very first") && text.contains("é answer 11\n") && text.contains("question 11"));
     }
 
+    #[test]
+    fn a_text_only_provider_gets_a_cut_version_of_what_came_before_a_switch() {
+        let (db, agent) = setup();
+        let say = |role: &str, text: &str| {
+            std::thread::sleep(Duration::from_millis(2));
+            db.insert_message(&agent.id, role, text, "done").unwrap()
+        };
+        let long = |n: usize| format!("{} {n}", "é".repeat(9000));
+        for n in 0..10 {
+            say("user", &format!("question {n}"));
+            say("assistant", &long(n));
+        }
+        let size = |id: i64| crate::providers::local::history(&db, id).unwrap().iter().map(|m| m["content"].as_str().unwrap().chars().count()).collect::<Vec<_>>();
+        assert!(size(say("user", "before").id).iter().sum::<usize>() > 90_000, "a chat that stays with its provider goes whole");
+        std::thread::sleep(Duration::from_millis(2));
+        db.switch_provider(&Agent { provider: Provider::Ollama, ..agent.clone() }).unwrap();
+        assert!(size(say("user", "now").id).iter().sum::<usize>() <= 24_000);
+        say("assistant", "ok");
+        say("user", &long(11));
+        say("assistant", &long(12));
+        let after = size(say("user", "later").id);
+        assert_eq!(after[after.len() - 2..], [9003, 9003], "messages from after the switch go whole");
+        assert!(after[..after.len() - 2].iter().sum::<usize>() <= 24_010);
+    }
+
+    #[test]
+    fn a_queued_message_follows_the_reply_it_waited_for_even_in_the_same_millisecond() {
+        let (db, agent) = setup();
+        let first = db.insert_message(&agent.id, "user", "first", "done").unwrap();
+        let queued = db.insert_message(&agent.id, "user", "second", "done").unwrap();
+        let reply = db.insert_message(&agent.id, "assistant", "first reply", "done").unwrap();
+        let current = db.insert_message(&agent.id, "user", "current", "done").unwrap();
+        for (id, at) in [(first.id, 1), (reply.id, 5), (queued.id, 5)] {
+            db.with(|c| c.execute("UPDATE messages SET created_at = ?2, updated_at = ?2 WHERE id = ?1", [id, at])).unwrap();
+        }
+        let said: Vec<_> = crate::providers::local::history(&db, current.id).unwrap().iter().map(|m| m["content"].as_str().unwrap().to_string()).collect();
+        assert_eq!(said, ["first", "first reply", "second"]);
+    }
+
     #[tokio::test]
     async fn a_handover_goes_again_until_the_provider_answers() {
         let (db, agent) = setup();

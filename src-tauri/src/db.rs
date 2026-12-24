@@ -81,6 +81,11 @@ impl AgentCli {
     }
 }
 
+/// The settings key for when a familiar last switched provider.
+pub fn switched_key(agent_id: &str) -> String {
+    format!("switched/{agent_id}")
+}
+
 /// The role of the row that says a familiar switched provider.
 pub const SWITCH_ROLE: &str = "switch";
 
@@ -758,6 +763,7 @@ impl Db {
                 "UPDATE agents SET provider = ?2, session_id = NULL, active_model = NULL WHERE id = ?1",
                 params![agent.id, agent.provider.as_str()],
             )?;
+            tx.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)", params![switched_key(&agent.id), now_ms().to_string()])?;
             tx.execute("UPDATE chats SET session_id = NULL WHERE agent_id = ?1", params![agent.id])?;
             tx.execute("UPDATE room_members SET session_id = NULL, seen = 0 WHERE agent_id = ?1", params![agent.id])?;
             tx.commit()?;
@@ -796,7 +802,7 @@ impl Db {
     pub fn delete_agent(&self, id: &str) -> Result<(), String> {
         self.with(|c| {
             let tx = c.unchecked_transaction()?;
-            tx.execute("DELETE FROM settings WHERE key = ?1", [crate::mailbox::tools_key(id)])?;
+            tx.execute("DELETE FROM settings WHERE key IN (?1, ?2)", [crate::mailbox::tools_key(id), switched_key(id)])?;
             tx.execute("DELETE FROM agents WHERE id = ?1", params![id])?;
             tx.commit()
         })
