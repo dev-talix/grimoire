@@ -955,8 +955,8 @@ impl<'a> TurnWriter<'a> {
     }
 
     fn insert(&self, role: &str, text: &str, status: &str) -> Result<Message, String> {
-        // The phone has to tell this call's reply, or its failure, from another's.
-        let source = self.call.filter(|_| role == calls::SPOKEN || role == "error").map(|id| id.to_string());
+        // The phone has to tell this call's reply, what it posts, or its failure from another's.
+        let source = self.call.filter(|_| role != "tool").map(|id| id.to_string());
         match &self.chat_id {
             Some(chat) => self.db.insert_message_in(chat, &self.agent_id, role, text, status, source.as_deref()),
             None => self.db.insert_message_from(&self.agent_id, role, text, status, source.as_deref()),
@@ -1406,6 +1406,7 @@ mod tests {
         // The phone reads this one aloud.
         let spoken = recorder.messages.lock().unwrap().iter().rfind(|m| m.role == calls::SPOKEN).cloned().unwrap();
         assert_eq!((spoken.text.as_str(), spoken.status.as_str()), ("Three things. I listed them.", "done"));
+        assert!(recorder.messages.lock().unwrap().iter().all(|m| m.source == Some(said.id.to_string())), "both parts name what they answer");
 
         // The familiar still knows what was said.
         let next = db.insert_message("a", "user", "And for waffles?", "done").unwrap();

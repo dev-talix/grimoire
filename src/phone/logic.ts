@@ -199,7 +199,7 @@ export function voiceAnswer(messages: Message[], prompt: number, busy: boolean):
   const later = messages.filter((m) => m.id > prompt);
   // The reply to something said on a call names it, so other messages and calls can come and go around it.
   const said = request.role === "heard";
-  const ofCall = (m: Message) => m.role === "heard" || m.role === "spoken" || (m.role === "error" && !!m.source);
+  const ofCall = (m: Message) => m.role === "heard" || m.role === "spoken" || ((m.role === "assistant" || m.role === "error") && !!m.source);
   const replies = later.filter((m) => (said ? ofCall(m) && m.source === String(prompt) : !ofCall(m)));
   if (replies.some((m) => m.role === "user" || m.role === "error" || (m.status !== "done" && m.status !== "streaming"))) return null;
   const over = !busy || later.some((m) => (m.role === "heard" || (said && m.role === "user")) && m.status === "done");

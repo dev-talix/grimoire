@@ -171,7 +171,7 @@ test("typing works during a call, except while a reply is on its way", () => {
 test("a call reads everything said, but not what was posted", () => {
   const said = msg(8, "When?", { role: "heard" });
   const spoken = [msg(9, "Let me look.", { role: "spoken", source: "8" }), msg(10, "It's at nine.", { role: "spoken", source: "8" })];
-  expect(voiceAnswer([said, ...spoken, msg(11, "- 9:00 Review")], 8, false)).toBe("Let me look.\nIt's at nine.");
+  expect(voiceAnswer([said, ...spoken, msg(11, "- 9:00 Review", { source: "8" })], 8, false)).toBe("Let me look.\nIt's at nine.");
   expect(voiceAnswer([said, ...spoken, msg(11, "Lost the connection.", { role: "error", source: "8" })], 8, false)).toBeNull();
 });
 
@@ -192,7 +192,8 @@ test("a typed message on a call gets its answer when another call comes in", () 
   expect(voiceAnswer([typed, msg(9, "Got", { status: "streaming" }), other], 8, true)).toBeUndefined();
   const started = [typed, msg(9, "Got it."), { ...other, status: "done" as const }];
   expect(voiceAnswer(started, 8, true)).toBe("Got it.");
-  expect(voiceAnswer([...started, msg(11, "In the office.", { role: "spoken", source: "10" })], 8, false)).toBe("Got it.");
+  const theirs = [msg(11, "In the office.", { role: "spoken", source: "10" }), msg(12, "5 Main St", { source: "10" })];
+  expect(voiceAnswer([...started, ...theirs], 8, false)).toBe("Got it.");
 });
 
 test("a call carries on around the familiar's other work", () => {
