@@ -61,7 +61,7 @@ pub(crate) fn root() -> Result<&'static Path, String> {
     ROOT.get().map(PathBuf::as_path).ok_or_else(|| "Skills aren't set up yet.".into())
 }
 
-pub(crate) fn library(root: &Path) -> PathBuf {
+fn library(root: &Path) -> PathBuf {
     root.join("skills")
 }
 
@@ -956,6 +956,12 @@ pub fn session_prompt(agent: &Agent) -> Option<String> {
         eprintln!("Skills are off for this turn: {e}");
         None
     })
+}
+
+/// The folders of the skills a familiar has on.
+pub fn folders(agent_id: &str) -> Vec<PathBuf> {
+    let Some((db, root)) = installed() else { return vec![] };
+    enabled_names(db, agent_id).unwrap_or_default().iter().map(|name| library(root).join(name)).collect()
 }
 
 /// Whether there's a skill to turn on for a familiar.
