@@ -30,6 +30,7 @@ const DETAILS_WAIT: Duration = Duration::from_millis(400);
 const SIGNED_OUT: i64 = -32000;
 /// The OpenCode agent whose rules make it ask.
 const OPENCODE_AGENT: &str = "grimoire";
+const NO_SKILLS: &str = "You have no skills on now.";
 /// The longest path macOS opens.
 const LONGEST_PATH: usize = 1024;
 
@@ -114,7 +115,7 @@ impl Turn {
             model: filled(&agent.model),
             effort: filled(&agent.effort),
             instructions,
-            skills: skills.or_else(|| crate::skills::any().then(|| "You have no skills on now.".into())),
+            skills: skills.or_else(|| crate::skills::any().then(|| NO_SKILLS.into())),
             session: match lane {
                 Some(lane) => lane.session.clone(),
                 None => agent.session_id.clone().map_or(LaneSession::Fresh, LaneSession::Resume),
@@ -672,9 +673,9 @@ fn inside(workspace: &str, path: &str) -> bool {
 
 /// Whether an agent may read `path` without asking: the workspace, apart from hidden files, and the skills
 /// its instructions send it to.
-fn readable(workspace: &str, path: &str) -> bool {
+fn readable(workspace: &str, skills: &[PathBuf], path: &str) -> bool {
     steps(Path::new(workspace), path).is_some_and(|names| !names.iter().any(|name| name.starts_with('.')))
-        || Path::new(path).is_absolute() && crate::skills::root().is_ok_and(|root| steps(&crate::skills::library(root), path).is_some_and(|names| !names.is_empty()))
+        || Path::new(path).is_absolute() && skills.iter().any(|skill| steps(skill, path).is_some())
 }
 
 /// Whether the familiar may go ahead, asking the person when its access or their rules say so.
@@ -685,8 +686,10 @@ async fn allowed(agent_id: String, workspace: String, full: bool, action: Action
         Action::Read(_) | Action::Files(_) | Action::Other(_) if full => true,
         Action::Unknown(_) | Action::Mode if full && !permissions::active() => true,
         Action::Mode => false,
-        Action::Read(files) if files.iter().all(|file| readable(&workspace, file)) => true,
-        Action::Read(files) => permissions::confirm(&agent_id, "file", "read files", files.join("\n"), id).await,
+        Action::Read(files) => {
+            let skills = crate::skills::folders(&agent_id);
+            files.iter().all(|file| readable(&workspace, &skills, file)) || permissions::confirm(&agent_id, "file", "read files", files.join("\n"), id).await
+        }
         Action::Files(files) if !files.is_empty() && files.iter().all(|file| inside(&workspace, file)) => true,
         Action::Files(files) => permissions::confirm(&agent_id, "file", "change files", files.join("\n"), id).await,
         Action::Other(what) | Action::Unknown(what) => permissions::confirm(&agent_id, "tool", "use a tool", what, id).await,
@@ -776,8 +779,9 @@ where
         prompt.insert(0, json!({ "type": "text", "text": format!("(Grimoire: these instructions hold for the whole chat. The person's message comes after them.)\n{text}") }));
     }
     // Those two and Grok hear about skills only as a chat starts, so later changes come with a message.
-    let news = turn.skills.as_ref().filter(|now| !chat.fresh && turn.cli != AgentCli::Antigravity && SKILLS_TOLD.lock().unwrap().get(&chat.id) != Some(*now));
-    if let Some(now) = news {
+    let told = SKILLS_TOLD.lock().unwrap().get(&chat.id).cloned();
+    let skills = turn.skills.clone().or_else(|| told.is_some().then(|| NO_SKILLS.into()));
+    if let Some(now) = skills.as_ref().filter(|now| !chat.fresh && turn.cli != AgentCli::Antigravity && told.as_ref() != Some(*now)) {
         prompt.insert(0, json!({ "type": "text", "text": format!("(Grimoire: this replaces any earlier list of your skills. The person's message comes after it.)\n{now}") }));
     }
     let request = link.request("session/prompt", json!({ "sessionId": chat.id, "prompt": prompt })).await?;
@@ -898,8 +902,8 @@ where
         Err(_) if give_up.is_some() => return Ok(ProviderEvent::Stopped),
         result => result?,
     };
-    if let Some(skills) = &turn.skills {
-        SKILLS_TOLD.lock().unwrap().insert(chat.id.clone(), skills.clone());
+    if let Some(skills) = skills {
+        SKILLS_TOLD.lock().unwrap().insert(chat.id.clone(), skills);
     }
     if let Some(usage) = usage(turn.cli, &result) {
         let _ = tx.send(usage);
@@ -1349,7 +1353,8 @@ mod tests {
         assert_eq!(say(open(), Some("- beta"), "").await.as_deref(), Some("- beta"));
         assert_eq!(say(open(), Some("- beta"), "end_turn").await.as_deref(), Some("- beta"), "the agent never took the last one");
         assert_eq!(say(open(), Some("- beta"), "end_turn").await, None);
-        assert_eq!(say(open(), Some("none on"), "end_turn").await.as_deref(), Some("none on"));
+        assert_eq!(say(open(), None, "end_turn").await.as_deref(), Some(NO_SKILLS), "the last one was deleted");
+        assert_eq!(say(open(), None, "end_turn").await, None);
     }
 
     #[tokio::test]
@@ -1440,6 +1445,18 @@ mod tests {
         assert!(!inside(".git/hooks/pre-commit") && !inside("src/.env") && !inside("OpenCode.json") && !inside("src/opencode.jsonc"));
     }
 
+    #[test]
+    fn reads_only_the_skills_it_has_on() {
+        let (work, library) = (Folder::new(), Folder::new());
+        for skill in ["alpha", "beta"] {
+            std::fs::create_dir(library.0.join(skill)).unwrap();
+        }
+        let reads = |path: &str| readable(&work.path(), &[library.0.join("alpha")], &library.0.join(path).to_string_lossy());
+        assert!(reads("alpha") && reads("alpha/SKILL.md"));
+        assert!(!reads("beta/SKILL.md") && !reads("alpha/../beta/SKILL.md") && !reads(""));
+        assert!(!readable(&work.path(), &[library.0.join("alpha")], ".env"), "only a full path can mean a skill");
+    }
+
     #[tokio::test]
     async fn workspace_access_asks_and_full_access_goes_ahead() {
         let work = Folder::new();
@@ -1448,12 +1465,10 @@ mod tests {
         let files = |files: &[&str]| Action::Files(files.iter().map(|f| f.to_string()).collect());
         assert!(ask(false, Action::Free).await && ask(false, files(&["a.txt"])).await);
         let reads = |file: &str| Action::Read(vec!["a.txt".into(), file.into()]);
-        let skills = crate::skills::library(crate::skills::test_root());
-        std::fs::create_dir_all(skills.join("alpha")).unwrap();
-        for file in [".", "src/b.rs", "opencode.json", &skills.join("alpha/SKILL.md").to_string_lossy()] {
+        for file in [".", "src/b.rs", "opencode.json"] {
             assert!(ask(false, reads(file)).await, "{file}");
         }
-        for action in [reads("/etc/hosts"), reads(".env"), reads("src/.ssh/id"), reads("~/.ssh/id"), reads("../x"), reads(&skills.join("../grimoire.db").to_string_lossy()), runs("ls"), files(&[]), files(&["a.txt", "/etc/b"]), Action::Other("Open".into()), Action::Unknown("bash".into()), Action::Mode] {
+        for action in [reads("/etc/hosts"), reads(".env"), reads("src/.ssh/id"), reads("~/.ssh/id"), reads("../x"), runs("ls"), files(&[]), files(&["a.txt", "/etc/b"]), Action::Other("Open".into()), Action::Unknown("bash".into()), Action::Mode] {
             assert!(!ask(false, action.clone()).await, "{action:?}");
             assert!(ask(true, action.clone()).await, "{action:?}");
         }
