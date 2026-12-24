@@ -212,22 +212,23 @@ fn latest(db: &Db, message_id: i64, cut: bool) -> Result<Vec<(String, String)>, 
     let switched: i64 = agent.map(|id| db.setting(&switched_key(&id))).transpose()?.flatten().and_then(|at| at.parse().ok()).unwrap_or(0);
     // A coding agent's reply has a row for each stretch of text between its tools, so read more than HISTORY rows.
     // Results still waiting in pending_notes reach the turn on their own.
-    let mut rows: Vec<(i64, bool, i64, String)> = db.with(|c| {
+    let mut rows: Vec<(i64, bool, i64, bool, String)> = db.with(|c| {
         let mut stmt = c.prepare_cached(
-            "SELECT CASE role WHEN 'user' THEN COALESCE(updated_at, created_at) ELSE created_at END, role = 'user', id, text FROM messages m
+            "SELECT CASE role WHEN 'user' THEN COALESCE(updated_at, created_at) ELSE created_at END,
+             role = 'user' AND COALESCE(updated_at, created_at) > created_at, id, role = 'user', text FROM messages m
              WHERE chat_id = (SELECT chat_id FROM messages WHERE id = ?1)
              AND status = 'done' AND (role = 'assistant' OR (role = 'user' AND id < ?1)) AND TRIM(text) != ''
              AND NOT EXISTS (SELECT 1 FROM pending_notes n WHERE n.chat_id = m.chat_id AND n.created_at = m.created_at AND n.text = m.text)
              ORDER BY id DESC LIMIT 200",
         )?;
-        let rows = stmt.query_map([message_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+        let rows = stmt.query_map([message_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?;
         rows.collect()
     })?;
     // A queued prompt has a smaller row id than the reply it waited for, and is updated when its own turn starts.
-    // That can be in the millisecond the reply was added, so at the same time the reply comes first.
+    // That can be in the millisecond the reply was added, so at the same time a prompt that waited comes last.
     rows.sort();
     let mut turns: Vec<(bool, String, String)> = Vec::new();
-    for (at, user, _, text) in rows {
+    for (at, _, _, user, text) in rows {
         let role = if user { "user" } else { "assistant" };
         match turns.last_mut().filter(|(_, last, _)| last == role) {
             // A coding agent can write a lot between its tools, too much for a small local model.

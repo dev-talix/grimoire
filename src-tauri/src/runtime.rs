@@ -1199,17 +1199,20 @@ mod tests {
     }
 
     #[test]
-    fn a_queued_message_follows_the_reply_it_waited_for_even_in_the_same_millisecond() {
+    fn messages_from_the_same_millisecond_stay_in_order() {
         let (db, agent) = setup();
         let first = db.insert_message(&agent.id, "user", "first", "done").unwrap();
         let queued = db.insert_message(&agent.id, "user", "second", "done").unwrap();
         let reply = db.insert_message(&agent.id, "assistant", "first reply", "done").unwrap();
         let current = db.insert_message(&agent.id, "user", "current", "done").unwrap();
-        for (id, at) in [(first.id, 1), (reply.id, 5), (queued.id, 5)] {
-            db.with(|c| c.execute("UPDATE messages SET created_at = ?2, updated_at = ?2 WHERE id = ?1", [id, at])).unwrap();
+        // The reply shares its millisecond with its own prompt, then with the start of the queued one.
+        for (asked, replied, started) in [(5, 5, 9), (1, 5, 5)] {
+            for (id, created, updated) in [(first.id, asked, asked), (queued.id, 2, started), (reply.id, replied, replied)] {
+                db.with(|c| c.execute("UPDATE messages SET created_at = ?2, updated_at = ?3 WHERE id = ?1", [id, created, updated])).unwrap();
+            }
+            let said: Vec<_> = crate::providers::local::history(&db, current.id).unwrap().iter().map(|m| m["content"].as_str().unwrap().to_string()).collect();
+            assert_eq!(said, ["first", "first reply", "second"], "{asked} {replied} {started}");
         }
-        let said: Vec<_> = crate::providers::local::history(&db, current.id).unwrap().iter().map(|m| m["content"].as_str().unwrap().to_string()).collect();
-        assert_eq!(said, ["first", "first reply", "second"]);
     }
 
     #[tokio::test]
