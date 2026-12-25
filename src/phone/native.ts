@@ -15,6 +15,7 @@ declare global {
     grimoireReply?: (id: number, value: unknown, error: string | null) => void;
     grimoireStarted?: (id: number) => void;
     grimoireOpen?: (tab: NativeTab, deviceId?: string) => void;
+    grimoirePairing?: (link: string) => void;
     grimoireBack?: () => boolean;
     grimoireSwipe?: (progress: number, phase: SwipePhase) => void;
   }
@@ -27,6 +28,8 @@ const starting = new Map<number, () => void>();
 let serial = 0;
 let waiting: AlertDestination | undefined;
 let navigate: ((target: AlertDestination) => void) | undefined;
+let waitingPairingLink: string | undefined;
+let pairingLinkHandler: ((link: string) => void) | undefined;
 let backHandler: (() => boolean) | undefined;
 let swipeHandler: ((progress: number, phase: SwipePhase) => void) | undefined;
 
@@ -45,6 +48,11 @@ if (native) {
     const target = { tab, deviceId };
     if (navigate) navigate(target);
     else waiting = target;
+  };
+  window.grimoirePairing = (link) => {
+    if (typeof link !== "string") return;
+    if (pairingLinkHandler) pairingLinkHandler(link);
+    else waitingPairingLink = link;
   };
 }
 
@@ -65,6 +73,14 @@ export function onNotification(open: (target: AlertDestination) => void) {
   if (waiting) open(waiting);
   waiting = undefined;
   return () => { if (navigate === open) navigate = undefined; };
+}
+
+/** Calls `open` with a pairing link the phone was opened with, now or once the app is listening. */
+export function onPairingLink(open: (link: string) => void) {
+  pairingLinkHandler = open;
+  if (waitingPairingLink) open(waitingPairingLink);
+  waitingPairingLink = undefined;
+  return () => { if (pairingLinkHandler === open) pairingLinkHandler = undefined; };
 }
 
 /** Registers a native Back handler (Android hardware Back & iOS left-edge swipe). Return true if consumed. */

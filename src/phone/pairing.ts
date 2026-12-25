@@ -51,3 +51,24 @@ export function parsePairing(value: string): Pairing {
   } catch { /* A QR code may belong to another app. */ }
   throw new Error("Scan the pairing code in Grimoire on your Mac.");
 }
+
+/** The same details as the QR code, in a link that opens Grimoire on the phone. */
+export function pairingLink(origin: string, code: string, lan?: Lan | null) {
+  return "grimoire://pair?p=" + encodeURIComponent(pairingText(origin, code, lan));
+}
+
+export function parsePairingLink(link: string): Pairing {
+  let url: URL | undefined;
+  try {
+    if (link.length <= 2048) url = new URL(link);
+  } catch { /* Handled below with the same message. */ }
+  const payload = url?.searchParams.get("p");
+  if (!url || url.protocol !== "grimoire:" || url.host !== "pair" || payload == null) {
+    throw new Error("That isn't a Grimoire pairing link.");
+  }
+  try {
+    return parsePairing(payload);
+  } catch {
+    throw new Error("That pairing link is damaged. Copy a new one from your Mac.");
+  }
+}

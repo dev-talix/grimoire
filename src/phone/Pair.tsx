@@ -1,7 +1,7 @@
-import { createSignal, onCleanup, Show } from "solid-js";
+import { createEffect, createSignal, onCleanup, Show } from "solid-js";
 import { companion, errorText } from "./api";
 import { device, native, onBack, setCanGoBack } from "./native";
-import { macAddress, parsePairing, type Pairing, type Mode } from "./pairing";
+import { macAddress, parsePairing, parsePairingLink, type Pairing, type Mode } from "./pairing";
 
 export function RouteChoice(props: { mode: Mode; disabled: boolean; select: (mode: Mode) => void }) {
   return (
@@ -16,7 +16,7 @@ export function RouteChoice(props: { mode: Mode; disabled: boolean; select: (mod
   );
 }
 
-export default function Pair(props: { onPaired: (id?: string) => void; onCancel?: () => void }) {
+export default function Pair(props: { onPaired: (id?: string) => void; onCancel?: () => void; link?: { url: string } }) {
   const api = companion();
   const [code, setCode] = createSignal("");
   const [name, setName] = createSignal(native ? "My phone" : "");
@@ -36,35 +36,58 @@ export default function Pair(props: { onPaired: (id?: string) => void; onCancel?
   const ready = () => name().trim().length > 0 && !pairing() && (!!scanned() ||
     (manual() && code().length === 8 && (!native || origin().trim().length > 0)));
 
-  const scan = async () => {
-    setPairing(true);
-    setError("");
-    try {
-      const result = parsePairing(await device<string>("scan"));
-      setScanned(result);
-      setManual(false);
-      setMode(result.lan ? result.origin ? "auto" : "lan" : "tailscale");
-    } catch (err) {
-      setError(errorText(err));
-    } finally {
-      setPairing(false);
-    }
+  const adopt = (result: Pairing) => {
+    const route = result.lan ? result.origin ? "auto" : "lan" : "tailscale";
+    setScanned(result);
+    setManual(false);
+    setMode(route);
+    return route;
   };
 
-  const submit = async (e: SubmitEvent) => {
-    e.preventDefault();
-    if (!ready()) return;
+  const connect = async (qr: Pairing | undefined, route: Mode) => {
     setPairing(true);
     setError("");
     try {
-      const qr = scanned();
-      const id = qr ? await api.pair(qr.code, name().trim(), qr.origin, qr.lan, mode())
+      const id = qr ? await api.pair(qr.code, name().trim() || "My phone", qr.origin, qr.lan, route)
         : await api.pair(code(), name().trim(), native ? macAddress(origin(), true) : undefined, undefined, "tailscale");
       props.onPaired(id);
     } catch (err) {
       setError(errorText(err));
       setPairing(false);
     }
+  };
+
+  // Opening a link from the Mac connects without another tap. If that fails, the form stays filled in.
+  createEffect(
+    () => props.link,
+    (link) => {
+      if (!link || pairing()) return;
+      try {
+        const result = parsePairingLink(link.url);
+        void connect(result, adopt(result));
+      } catch (err) {
+        setScanned(undefined);
+        setError(errorText(err));
+      }
+    },
+  );
+
+  const scan = async () => {
+    setPairing(true);
+    setError("");
+    try {
+      adopt(parsePairing(await device<string>("scan")));
+    } catch (err) {
+      setScanned(undefined);
+      setError(errorText(err));
+    } finally {
+      setPairing(false);
+    }
+  };
+
+  const submit = (e: SubmitEvent) => {
+    e.preventDefault();
+    if (ready()) void connect(scanned(), mode());
   };
 
   return (

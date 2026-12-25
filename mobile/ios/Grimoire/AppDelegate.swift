@@ -30,6 +30,15 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         window.makeKeyAndVisible()
         self.window = window
         self.controller = controller
+        if let url = connectionOptions.urlContexts.first?.url {
+            controller.bridge.openURL(url)
+        }
+    }
+
+    func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
+        if let url = URLContexts.first?.url {
+            controller?.bridge.openURL(url)
+        }
     }
 
     func sceneWillEnterForeground(_ scene: UIScene) {

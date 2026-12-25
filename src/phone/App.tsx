@@ -8,7 +8,7 @@ import { applyChatEvent, backoff, draftAlert, inboxAlert, insertFailedDraft, mer
 import Pair from "./Pair";
 import type { Mode, Routes } from "./pairing";
 import TodayPage from "./Today";
-import { device, haptic, native, onBack, onNotification, onSwipe, setCanGoBack, type AlertDestination, type SwipePhase } from "./native";
+import { device, haptic, native, onBack, onNotification, onPairingLink, onSwipe, setCanGoBack, type AlertDestination, type SwipePhase } from "./native";
 import { Settings, TabBar, Toast, TopBar, type Connection, type Tab } from "./Shell";
 
 export default function App() {
@@ -19,7 +19,11 @@ export default function App() {
   const [adding, setAdding] = createSignal(false);
   const [problem, setProblem] = createSignal("");
   const [notification, setNotification] = createSignal<AlertDestination>();
+  // A new object each time, so opening the same link again tries again.
+  const [pairingLink, setPairingLink] = createSignal<{ url: string }>();
   onCleanup(onNotification(setNotification));
+  onCleanup(onPairingLink(url => setPairingLink({ url })));
+  const pairingOpen = () => adding() || !!pairingLink() || profiles()?.length === 0;
   const openAlert = (mac: Mac, target: AlertDestination) => {
     setNotification(undefined);
     select(mac.id);
@@ -27,7 +31,7 @@ export default function App() {
   };
   createEffect(() => {
     const target = notification();
-    if (!target || adding() || problem() || !profiles()?.length) return;
+    if (!target || pairingOpen() || problem() || !profiles()?.length) return;
     const mac = alertMac(macs(), profiles() ?? [], target.deviceId);
     return mac && { mac, target };
   }, match => {
@@ -52,7 +56,10 @@ export default function App() {
     setMacs(all => [...all, mac]);
     return () => setMacs(all => all.filter(m => m !== mac));
   };
-  const cancel = () => setAdding(false);
+  const cancel = () => {
+    setAdding(false);
+    setPairingLink(undefined);
+  };
   return (
     <>
       <Show when={problem() || profiles() === null}>
@@ -62,10 +69,10 @@ export default function App() {
           <Show when={problem()}><button class="ghost" onClick={() => void readState()}>Try again</button></Show>
         </div></div>
       </Show>
-      <Show when={!problem() && (adding() || profiles()?.length === 0)}>
-        <Pair onPaired={readState} onCancel={profiles()?.length ? cancel : undefined} />
+      <Show when={!problem() && profiles() !== null && pairingOpen()}>
+        <Pair onPaired={(id) => { setPairingLink(undefined); void readState(id); }} onCancel={profiles()?.length ? cancel : undefined} link={pairingLink()} />
       </Show>
-      <Show when={notification() && !adding() && !problem() && profiles()?.length}>
+      <Show when={notification() && !pairingOpen() && !problem() && profiles()?.length}>
         <div class="pair"><div class="pair-card">
           <p class="wordmark">Grimoire</p>
           <Show when={notification()?.deviceId} fallback={<>
@@ -79,11 +86,13 @@ export default function App() {
       </Show>
       <For each={profiles() ?? []}>{(profile) => (
         <Home profile={profile} macs={macs()} register={register}
-          active={!problem() && !adding() && !notification() && current() === profile}
+          active={!problem() && !pairingOpen() && !notification() && current() === profile}
           select={select} onAdd={() => setAdding(true)}
           onUnpaired={() => {
             setProfiles(all => all?.filter(p => p !== profile) ?? []);
             if (!profiles()?.length) setNotification(undefined);
+            // The phone refuses a Mac it still has saved. This one may have just been the link's Mac.
+            setPairingLink(link => link && { ...link });
           }} />
       )}</For>
     </>
