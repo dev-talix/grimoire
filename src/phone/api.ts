@@ -26,6 +26,10 @@ export interface Familiar {
   avatar: Avatar;
 }
 
+export type ModelChoice = { id: string; name: string; description: string; isDefault: boolean };
+/** `selected` is the familiar's saved model, or null for the provider's default. */
+export type ModelList = { selected: string | null; active: string | null; models: ModelChoice[] };
+
 export interface EventBatch {
   seq: number;
   epoch: string;
@@ -134,6 +138,8 @@ export function companion(profileId?: string, onUnauthorized = () => {}) {
     /** Whether the person hears the reply to something said on a call. If not, the Mac puts both in the chat. */
     heard: (agentId: string, messageId: number, heard: boolean) => call<object>("POST", `/api/familiars/${id(agentId)}/heard`, { messageId, heard }),
     stop: (agentId: string) => call<object>("POST", `/api/familiars/${id(agentId)}/stop`, {}),
+    models: (agentId: string) => call<ModelList>("GET", `/api/familiars/${id(agentId)}/models`),
+    setModel: (agentId: string, model: string) => call<Familiar>("POST", `/api/familiars/${id(agentId)}/model`, { model }),
     events: (after: number | null, signal?: AbortSignal) =>
       call<EventBatch>("GET", after === null ? "/api/events" : `/api/events?after=${after}&wait=25`, undefined, signal),
   };

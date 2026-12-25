@@ -6,6 +6,7 @@ import { CallBar, CallIcon } from "../CallBar";
 import { device, haptic, keepScreenAwake, native } from "./native";
 import { type AudioPhase, MAX_MESSAGE_CHARS, type RestoreFileMode, type Sound, callNumber, canSubmit, displayModel, encodeFile, formatStamp, messageStatus, plainPreview, smallerPhoto, timeAgo, uploadLimit, voiceAnswer, voiceProgress } from "./logic";
 import { FamiliarFace } from "./Face";
+import { ModelPicker } from "./ModelPicker";
 
 export type ChatDraft = { text: string; file: File | null; resized: boolean };
 export type QueuedFailedDraft = ChatDraft & { seq: number };
@@ -198,6 +199,9 @@ export function Conversation(props: {
   canStop: boolean;
   /** Whether the Mac keeps what's said on a call out of the chat. */
   quietCalls: boolean;
+  /** Whether the Mac lets this phone change the familiar's model. */
+  canPickModel: boolean;
+  onFamiliarChanged: (f: Familiar) => void;
   active: boolean;
   offline: boolean;
   pendingCount: number;
@@ -730,16 +734,23 @@ export function Conversation(props: {
         <FamiliarFace familiar={props.familiar} size={30} working={props.busy} />
         <div class="conversation-title">
           <h1>{props.familiar.name}</h1>
-          <p>
-            {props.familiar.home && props.familiar.home.name + " · "}
-            {props.offline
-              ? "Offline · Retrying"
-              : props.familiar.home?.online === false
-                ? "Offline"
-                : props.busy
-                  ? "Working…"
-                  : displayModel(props.familiar.model, props.familiar.provider)}
-          </p>
+          <Show
+            when={props.canPickModel && !props.offline}
+            fallback={
+              <p>
+                {props.familiar.home && props.familiar.home.name + " · "}
+                {props.offline
+                  ? "Offline · Retrying"
+                  : props.familiar.home?.online === false
+                    ? "Offline"
+                    : props.busy
+                      ? "Working…"
+                      : displayModel(props.familiar.model, props.familiar.provider)}
+              </p>
+            }
+          >
+            <ModelPicker familiar={props.familiar} busy={props.busy} onSaved={props.onFamiliarChanged} />
+          </Show>
         </div>
         <Show when={props.busy && props.canStop}>
           <button class="ghost danger head-action" disabled={!props.active} onClick={() => setStopPrompt(true)}>Stop</button>

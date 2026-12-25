@@ -112,7 +112,9 @@
 - **Your phone** can pair with several Macs over your local network or Tailscale. Chat lists
   their familiars together. Turn on Summon for a phone to let it create familiars. You can also
   review decisions and drafts, stop a turn and read a shared brief.
-  See [Pair your phone](docs/phone-companion.md) for setup and native builds.
+  See [Pair your phone](docs/phone-companion.md) for setup and native builds. With Agent access on,
+  an agent such as Claude Code can [make a pairing link](docs/phone-companion.md#pair-without-opening-the-mac)
+  while the Mac is locked.
 - **Telegram** reaches your familiars from a bot you make with @BotFather, with no Tailscale and no
   open port. Chat with a familiar, answer its questions, close drafts, and get alerts there. See
   [Telegram](#telegram).
@@ -1082,7 +1084,9 @@ bunx tauri icon app-icon.png    # then delete the android and ios folders it add
   `grimoire mcp <socket> <agent-id>`, which asks the app for that familiar's tool list and relays
   calls to the app over `grimoire.sock` in its data folder (owner-only). Each server gets
   a random token for its familiar in `GRIMOIRE_TOOLS_TOKEN`, and the app refuses a call whose token
-  doesn't match the familiar it names. Familiars can't cast, edit, or delete spells.
+  doesn't match the familiar it names. Familiars can't cast, edit, or delete spells. `grimoire mcp`
+  alone is a separate server for your own agents, with only the
+  [phone tools](docs/phone-companion.md#pair-without-opening-the-mac).
 - **Claude billing.** With "Subscription" (the default), Grimoire removes
   `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, and `ANTHROPIC_BASE_URL` from the `claude` process
   so it uses your claude.ai Pro or Max sign-in. "API key" leaves them in place.

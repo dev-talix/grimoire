@@ -154,7 +154,10 @@ export interface PairedPhone {
 /** The phone companion's available routes, and the phones paired with it. */
 export interface CompanionStatus {
   localEnabled: boolean;
-  pairingLive: boolean;
+  /** When the live pairing code runs out, or null without one. */
+  pairingExpiresAt: number | null;
+  /** The command an agent runs to reach Grimoire's MCP server, or null while it's off. */
+  mcpCommand: string | null;
   lan: import("./phone/pairing").Lan | null;
   listening: boolean;
   /** Addresses a phone opens, like http://100.101.102.103:47621. */
@@ -961,6 +964,7 @@ export const api = {
   companionStatus: () => invoke<CompanionStatus>("companion_status"),
   companionStartPairing: (local: boolean) => invoke<PhonePairingCode>("companion_start_pairing", { local }),
   companionSetLocal: (enabled: boolean) => invoke<void>("companion_set_local", { enabled }),
+  companionSetMcp: (enabled: boolean) => invoke<void>("companion_set_mcp", { enabled }),
   companionSummon: (phoneId: string, enabled: boolean) => invoke<void>("companion_summon", { phoneId, enabled }),
   companionLinkedChat: (phoneId: string, enabled: boolean) => invoke<void>("companion_linked_chat", { phoneId, enabled }),
   companionShareBrief: (phoneId: string, enabled: boolean) => invoke<void>("companion_share_brief", { phoneId, enabled }),

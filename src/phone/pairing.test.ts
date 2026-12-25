@@ -69,3 +69,8 @@ test("a link this phone already paired with says it was used", () => {
   expect(() => parsePairingLink(link, code)).toThrow("already used");
   expect(parsePairingLink(link, "WXYZ6789").code).toBe(code);
 });
+
+test("reads the link the Mac's MCP server makes", () => {
+  const hash = "%7B%22code%22%3A%22ABCD2345%22%2C%22origin%22%3A%22http%3A%2F%2F100.64.0.1%3A47621%22%7D";
+  expect(parsePairingLink("grimoire://pair?p=" + hash)).toEqual({ origin: "http://100.64.0.1:47621", code: "ABCD2345" });
+});

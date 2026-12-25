@@ -44,6 +44,44 @@ which includes the device provisioning profile.
    still be connected to the paired Mac over Tailscale. Files, Stop and approvals for a linked
    agent stay on its home Mac.
 
+## Pair without opening the Mac
+
+An agent outside Grimoire, such as Claude Code, can make a pairing link for you while the Mac's
+screen is locked. Grimoire has to be running there.
+
+1. On the Mac, open **Settings > Phone** and turn on **Agent access**. It's off by default, and only
+   the window can change it.
+2. Add Grimoire's MCP server to your agent. For Claude Code on the same Mac:
+
+   ```sh
+   claude mcp add --scope user grimoire-phone -- /Applications/Grimoire.app/Contents/MacOS/grimoire mcp
+   ```
+
+   For a Mac you reach over SSH, run it there instead:
+
+   ```sh
+   claude mcp add --scope user grimoire-phone-studio -- ssh studio /Applications/Grimoire.app/Contents/MacOS/grimoire mcp
+   ```
+
+3. Ask the agent for a pairing link and open it on your phone. The link is a page on your Mac, so the
+   phone needs Tailscale. Tap **Open Grimoire** to pair. On a computer the same page shows the QR code.
+   Without a Tailscale address, you get a link that opens the app over the local network.
+
+| Tool | What it does |
+|---|---|
+| `phone_status` | Lists paired phones, when each was last seen and this Mac's addresses |
+| `make_pairing_link` | Makes a one-time link and replaces any earlier code |
+| `remove_phone` | Unpairs a phone by name or id |
+
+A paired phone can approve what familiars ask for, so Grimoire turns familiars away. It refuses any
+process it started and any process in a macOS sandbox, which covers a workspace-only Codex familiar's
+commands. It can't stop everything. A familiar whose commands run outside a sandbox could hide where
+they came from. That includes one with full access, one whose command you approved or always allow,
+and one another Mac runs here over SSH. Commands like that can already change Grimoire's own files.
+If you don't trust such a familiar, leave the switch off.
+
+The link stays in your agent's chat history, where it's useless once used or expired.
+
 ## Use more than one Mac
 
 In the iPhone or Android app, open **Settings > Pair another Mac**. Use a fresh code from the
@@ -87,6 +125,10 @@ a send can leave the outcome uncertain. Check the chat before sending again.
 - **Chat** shows recent conversations across your paired Macs. A phone follows each
   familiar’s active chat. Switch threads on the Mac. Tap **Stop**, then **Stop turn** to interrupt
   the reply and cancel queued messages. A stopped action may already have made changes.
+- **Model**: tap the model under a familiar's name to pick another model its provider lists.
+  The next message uses it, as on the Mac. The effort setting stays if the new model offers it.
+  Change the effort, provider, access or an ACP agent on the Mac. Familiars on a linked Mac and
+  Macs with an older Grimoire show the model without the picker.
 - **Files** are available for Claude and Codex running on this Mac. Attach one file up to 4 MiB.
   For larger supported photos up to 32 MiB, the phone tries to make a smaller JPEG and labels it
   before you send. The original stays on your phone. The Mac stores the attachment with the chat.
@@ -160,6 +202,7 @@ All paths are on port 47621. Responses are JSON. Errors are `{ "error": "..." }`
 | Method and path | Body | Answer |
 |---|---|---|
 | `GET /` | | The browser app on Tailscale |
+| `GET /pair` | | The page a pairing link opens. The code follows the `#`, so it's never sent |
 | `GET /api/health` | | `{}` without credentials |
 | `POST /api/pair` | `{ code, name }` | `{ token, deviceId, mac }` |
 | `GET /api/hello` | | `{ mac, device, deviceId, version, companionVersion }` |
@@ -178,10 +221,17 @@ All paths are on port 47621. Responses are JSON. Errors are `{ "error": "..." }`
 | `GET /api/familiars/:id/messages?before=&limit=` | | `Message[]`, oldest first |
 | `POST /api/familiars/:id/messages` | `{ text, attachment?: { name, data } }` | `Message` |
 | `POST /api/familiars/:id/stop` | `{}` | `{}` |
+| `GET /api/familiars/:id/models` | | `{ selected, active, models: [{ id, name, description, isDefault }] }` |
+| `POST /api/familiars/:id/model` | `{ model }` | `Familiar` |
 | `GET /api/events?after=&wait=` | | `{ seq, epoch, events, reset }` |
 
 `companionVersion` is 2 for Macs that support Today, Stop, file uploads and push registration.
-Treat a missing value as version 1. Also check the familiar’s `acceptsFiles` flag before uploading.
+Version 4 adds the model routes. Treat a missing value as version 1. Also check the familiar’s
+`acceptsFiles` flag before uploading.
+
+The model routes take familiars on this Mac only, not ACP agents or `peer:` ids. The Mac lists
+the provider's models again and refuses a model that isn't on that list. `selected` is the saved
+model, or null for the provider's default.
 
 `summon` lists allowed destinations as `{ name, peerId?, online? }`. An empty or missing list
 means creation is unavailable. Omit `peerId` for the paired Mac. The server checks permissions

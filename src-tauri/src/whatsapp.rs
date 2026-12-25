@@ -41,7 +41,7 @@ pub fn display_number(digits: &str) -> String {
 }
 
 /// Percent-encodes everything but unreserved characters, so spaces become %20 as WhatsApp's FAQ shows.
-fn encode(text: &str) -> String {
+pub(crate) fn encode(text: &str) -> String {
     text.bytes()
         .map(|b| match b {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => (b as char).to_string(),
