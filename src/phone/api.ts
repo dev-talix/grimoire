@@ -107,7 +107,9 @@ export function companion(profileId?: string, onUnauthorized = () => {}) {
     pair: async (code: string, name: string, origin?: string, lan?: Lan, mode?: Mode) => {
       const paired = await call<{ profileId?: string; token?: string; deviceId: string; mac: string }>("POST", "/api/pair", { code, name }, undefined, { origin, lan, mode });
       if (!native && paired.token) saveToken(paired.token);
-      storage()?.setItem(USED_CODE_KEY, code);
+      try {
+        storage()?.setItem(USED_CODE_KEY, code);
+      } catch { /* The phone is paired either way. */ }
       return paired.profileId;
     },
     today: () => call<Today>("GET", "/api/today"),
