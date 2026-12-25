@@ -162,7 +162,7 @@ export default function PhonePage() {
                       Expires in {left()}
                     </p>
                     <Show when={url() || lan()} fallback={<p class="settings-detail">Waiting for a network address on this Mac…</p>}>
-                      <p class="settings-detail">In Grimoire on your phone, tap Scan QR code, then Pair. Or copy the pairing link and open it on your phone.</p>
+                      <p class="settings-detail">In Grimoire on your phone, tap Scan QR code, then Pair. Or copy the pairing link and open it on your phone to connect.</p>
                       <Show when={url()}>
                         <p class="settings-detail">Manual pairing on Tailscale uses <code>{url()}</code>.</p>
                       </Show>

@@ -19,9 +19,10 @@ export default function App() {
   const [adding, setAdding] = createSignal(false);
   const [problem, setProblem] = createSignal("");
   const [notification, setNotification] = createSignal<AlertDestination>();
-  const [pairingLink, setPairingLink] = createSignal<string>();
+  // A new object each time, so opening the same link again tries again.
+  const [pairingLink, setPairingLink] = createSignal<{ url: string }>();
   onCleanup(onNotification(setNotification));
-  onCleanup(onPairingLink(setPairingLink));
+  onCleanup(onPairingLink(url => setPairingLink({ url })));
   const pairingOpen = () => adding() || !!pairingLink() || profiles()?.length === 0;
   const openAlert = (mac: Mac, target: AlertDestination) => {
     setNotification(undefined);
@@ -90,6 +91,8 @@ export default function App() {
           onUnpaired={() => {
             setProfiles(all => all?.filter(p => p !== profile) ?? []);
             if (!profiles()?.length) setNotification(undefined);
+            // The phone refuses a Mac it still has saved. This one may have just been the link's Mac.
+            setPairingLink(link => link && { ...link });
           }} />
       )}</For>
     </>

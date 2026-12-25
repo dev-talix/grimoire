@@ -33,7 +33,8 @@ which includes the device provisioning profile.
    the Mac screen. Allow local network access if prompted. Name the phone and tap **Pair**.
    The scanner verifies the Mac using the certificate fingerprint in the QR code.
    To skip the scanner, choose **Copy pairing link** on the Mac and open the link on the phone,
-   from Messages, Notes or AirDrop. It fills in the same details. Tap **Pair** to finish.
+   from Messages, Notes or AirDrop. The phone connects without a code to type or a
+   button to tap. If it can't connect, the form stays filled in so you can try again.
 4. With both routes paired, leave **Automatic** selected. The phone checks the local network
    first and tries Tailscale if the Mac is unreachable. Open phone settings to see which route
    connected, or select **Local network only** or **Tailscale only**.
@@ -72,7 +73,8 @@ Manual pairing uses the Tailscale address and eight-character code. Browser pair
 Tailscale. Older phones keep their existing pairing. To add a missing route, unpair and scan a
 fresh QR code with both networks available. Each code expires after ten minutes, five wrong
 guesses or one successful pairing. Grimoire limits pairing to 20 attempts a minute. A pairing
-link carries the same code, so it has the same limits. Send it only to your own devices.
+link carries the same code, so it has the same limits. Send it only to your own devices, and
+only open a pairing link that came from your own Mac.
 
 If local access fails, check that both devices use the same private IPv4 subnet. Guest Wi-Fi may
 isolate clients. Allow Grimoire in Local Network privacy settings and check the Mac firewall.

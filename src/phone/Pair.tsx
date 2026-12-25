@@ -16,7 +16,7 @@ export function RouteChoice(props: { mode: Mode; disabled: boolean; select: (mod
   );
 }
 
-export default function Pair(props: { onPaired: (id?: string) => void; onCancel?: () => void; link?: string }) {
+export default function Pair(props: { onPaired: (id?: string) => void; onCancel?: () => void; link?: { url: string } }) {
   const api = companion();
   const [code, setCode] = createSignal("");
   const [name, setName] = createSignal(native ? "My phone" : "");
@@ -37,19 +37,34 @@ export default function Pair(props: { onPaired: (id?: string) => void; onCancel?
     (manual() && code().length === 8 && (!native || origin().trim().length > 0)));
 
   const adopt = (result: Pairing) => {
+    const route = result.lan ? result.origin ? "auto" : "lan" : "tailscale";
     setScanned(result);
     setManual(false);
-    setMode(result.lan ? result.origin ? "auto" : "lan" : "tailscale");
+    setMode(route);
+    return route;
   };
 
-  // A link from the Mac fills in the same details as a scanned QR code. The person still taps Pair.
+  const connect = async (qr: Pairing | undefined, route: Mode) => {
+    setPairing(true);
+    setError("");
+    try {
+      const id = qr ? await api.pair(qr.code, name().trim() || "My phone", qr.origin, qr.lan, route)
+        : await api.pair(code(), name().trim(), native ? macAddress(origin(), true) : undefined, undefined, "tailscale");
+      props.onPaired(id);
+    } catch (err) {
+      setError(errorText(err));
+      setPairing(false);
+    }
+  };
+
+  // Opening a link from the Mac connects without another tap. If that fails, the form stays filled in.
   createEffect(
     () => props.link,
     (link) => {
-      if (!link) return;
+      if (!link || pairing()) return;
       try {
-        adopt(parsePairingLink(link));
-        setError("");
+        const result = parsePairingLink(link.url);
+        void connect(result, adopt(result));
       } catch (err) {
         setScanned(undefined);
         setError(errorText(err));
@@ -70,20 +85,9 @@ export default function Pair(props: { onPaired: (id?: string) => void; onCancel?
     }
   };
 
-  const submit = async (e: SubmitEvent) => {
+  const submit = (e: SubmitEvent) => {
     e.preventDefault();
-    if (!ready()) return;
-    setPairing(true);
-    setError("");
-    try {
-      const qr = scanned();
-      const id = qr ? await api.pair(qr.code, name().trim(), qr.origin, qr.lan, mode())
-        : await api.pair(code(), name().trim(), native ? macAddress(origin(), true) : undefined, undefined, "tailscale");
-      props.onPaired(id);
-    } catch (err) {
-      setError(errorText(err));
-      setPairing(false);
-    }
+    if (ready()) void connect(scanned(), mode());
   };
 
   return (
