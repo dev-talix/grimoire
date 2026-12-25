@@ -57,7 +57,8 @@ export function pairingLink(origin: string, code: string, lan?: Lan | null) {
   return "grimoire://pair?p=" + encodeURIComponent(pairingText(origin, code, lan));
 }
 
-export function parsePairingLink(link: string): Pairing {
+/** `used` is the last code this phone paired with. A code works once, so its link is spent. */
+export function parsePairingLink(link: string, used = ""): Pairing {
   let url: URL | undefined;
   try {
     if (link.length <= 2048) url = new URL(link);
@@ -66,9 +67,12 @@ export function parsePairingLink(link: string): Pairing {
   if (!url || url.protocol !== "grimoire:" || url.host !== "pair" || payload == null) {
     throw new Error("That isn't a Grimoire pairing link.");
   }
+  let pairing: Pairing;
   try {
-    return parsePairing(payload);
+    pairing = parsePairing(payload);
   } catch {
     throw new Error("That pairing link is damaged. Copy a new one from your Mac.");
   }
+  if (pairing.code === used) throw new Error("That pairing link was already used. Copy a new one from your Mac.");
+  return pairing;
 }

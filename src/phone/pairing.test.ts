@@ -63,3 +63,9 @@ test("rejects links that are not a pairing for Grimoire", () => {
     expect(() => parsePairingLink(link)).toThrow();
   }
 });
+
+test("a link this phone already paired with says it was used", () => {
+  const link = pairingLink("http://100.64.0.1:47621", code);
+  expect(() => parsePairingLink(link, code)).toThrow("already used");
+  expect(parsePairingLink(link, "WXYZ6789").code).toBe(code);
+});

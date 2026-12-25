@@ -47,6 +47,10 @@ export const token = () => storage()?.getItem(TOKEN_KEY) ?? null;
 export const saveToken = (value: string) => storage()?.setItem(TOKEN_KEY, value);
 export const clearToken = () => storage()?.removeItem(TOKEN_KEY);
 
+/** The code this phone last paired with, so opening its link again can say it was used. */
+const USED_CODE_KEY = "grimoire.phone.usedCode";
+export const usedCode = () => storage()?.getItem(USED_CODE_KEY) ?? "";
+
 /** The microphone picked for calls, or "" to let the phone choose. */
 export const savedMic = () => storage()?.getItem("grimoire.phone.mic") ?? "";
 export const saveMic = (id: string) => storage()?.setItem("grimoire.phone.mic", id);
@@ -103,6 +107,7 @@ export function companion(profileId?: string, onUnauthorized = () => {}) {
     pair: async (code: string, name: string, origin?: string, lan?: Lan, mode?: Mode) => {
       const paired = await call<{ profileId?: string; token?: string; deviceId: string; mac: string }>("POST", "/api/pair", { code, name }, undefined, { origin, lan, mode });
       if (!native && paired.token) saveToken(paired.token);
+      storage()?.setItem(USED_CODE_KEY, code);
       return paired.profileId;
     },
     today: () => call<Today>("GET", "/api/today"),

@@ -35,6 +35,7 @@ which includes the device provisioning profile.
    To skip the scanner, choose **Copy pairing link** on the Mac and open the link on the phone,
    from Messages, Notes or AirDrop. The phone connects without a code to type or a
    button to tap. If it can't connect, the form stays filled in so you can try again.
+   Each link works once. Opening it again on that phone says it was already used.
 4. With both routes paired, leave **Automatic** selected. The phone checks the local network
    first and tries Tailscale if the Mac is unreachable. Open phone settings to see which route
    connected, or select **Local network only** or **Tailscale only**.
