@@ -280,6 +280,8 @@ export async function handle(method: string, rawUrl: string, auth: string | unde
     return ok(closed);
   }
 
+  if (method === "POST" && /^\/api\/familiars\/[^/]+\/call$/.test(path)) return ok({});
+
   m = path.match(/^\/api\/familiars\/([^/]+)\/heard$/);
   if (m && method === "POST") {
     if (input.heard === false) for (const row of messages) {

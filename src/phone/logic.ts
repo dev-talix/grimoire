@@ -190,8 +190,22 @@ export function voiceProgress(messages: Message[], prompt: number | null) {
   return `${prompt}:${later.length}:${later.reduce((length, m) => length + m.text.length, 0)}`;
 }
 
+export type VoiceReply = { text: string; over: boolean };
+
+const sentences = new Intl.Segmenter(undefined, { granularity: "sentence" });
+
+function spokenPart(row: Message): string {
+  if (row.status === "done") return row.text.trim();
+  const post = /\[post\]/i.exec(row.text);
+  // Once [post] appears, nothing more will be added to the spoken prefix.
+  if (post) return row.text.slice(0, post.index).trim();
+  const parts = Array.from(sentences.segment(row.text));
+  if (parts.length <= 1) return "";
+  return row.text.slice(0, parts[parts.length - 1].index).trim();
+}
+
 // Never read another speaker's reply into an open microphone session.
-export function voiceAnswer(messages: Message[], prompt: number, busy: boolean): string | null | undefined {
+export function voiceAnswer(messages: Message[], prompt: number, busy: boolean): VoiceReply | null | undefined {
   const request = messages.find((m) => m.id === prompt);
   // The familiar is busy with something else first.
   if (request?.status === "queued") return undefined;
@@ -202,11 +216,17 @@ export function voiceAnswer(messages: Message[], prompt: number, busy: boolean):
   const ofCall = (m: Message) => m.role === "heard" || m.role === "spoken" || ((m.role === "assistant" || m.role === "error") && !!m.source);
   const replies = later.filter((m) => (said ? ofCall(m) && m.source === String(prompt) : !ofCall(m)));
   if (replies.some((m) => m.role === "user" || m.role === "error" || (m.status !== "done" && m.status !== "streaming"))) return null;
-  const over = !busy || later.some((m) => (m.role === "heard" || (said && m.role === "user")) && m.status === "done");
-  if (!over || !replies.length || replies.some((m) => m.status === "streaming")) return undefined;
-  // On a call nothing else shows what was said, so read all of it. What's posted is already in the chat.
-  const read = said ? replies.filter((m) => m.role === "spoken") : replies.filter((m) => m.role === "assistant" && m.status === "done").slice(-1);
-  return read.map((m) => m.text).join("\n").trim() || null;
+  const over = (!busy || later.some((m) => (m.role === "heard" || (said && m.role === "user")) && m.status === "done")) && !replies.some((m) => m.status === "streaming");
+  if (!replies.length) return undefined;
+  if (!said) {
+    if (!over) return undefined;
+    const text = replies.filter((m) => m.role === "assistant" && m.status === "done").slice(-1).map((m) => m.text).join("\n").trim();
+    return text ? { text, over: true } : null;
+  }
+  // On a call nothing else shows what was said, so read all of it as sentences finish. What's posted is already in the chat.
+  const text = replies.filter((m) => m.role === "spoken").map(spokenPart).filter(Boolean).join("\n");
+  if (text) return { text, over };
+  return over ? null : undefined;
 }
 
 export const uploadLimit = 4 * 1024 * 1024;

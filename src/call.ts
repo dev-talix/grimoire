@@ -44,31 +44,56 @@ export function createCall(chat: {
   const [prompt, setPrompt] = createSignal<number | null>(null);
   /** Who the call is with, or "" without one. */
   let agentId = "";
-  /** What was last said, until its reply can be heard. */
+  /** What was last said, until the end of its reply can be heard. */
   let unheard: number | null = null;
+  let acknowledged = false;
+  let spoken = 0;
+  let started = false;
+  let reading = false;
   let version = 0;
 
-  const tell = (agentId: string, messageId: number | null, heard: boolean) => {
-    if (messageId !== null) void invoke("call_heard", { agentId, messageId, heard }).catch(() => {});
-    if (unheard === messageId) unheard = null;
+  const tell = (to: string, messageId: number | null, heard: boolean) => {
+    if (messageId === null) return;
+    void invoke("call_heard", { agentId: to, messageId, heard }).catch(() => {});
+  };
+
+  /**
+   * Once a reply is finished, the app waits only seconds to learn it's being heard, so say so while an
+   * earlier part plays. If the rest never starts, `dropReply` takes it back and the reply goes in the chat.
+   */
+  const hear = (answer = reply()) => {
+    if (!answer?.over || !started) return;
+    if (!acknowledged) tell(agentId, unheard, true);
+    acknowledged = true;
+    if (!answer.text.slice(spoken).trim()) unheard = null;
+  };
+
+  const dropReply = () => {
+    tell(agentId, unheard, false);
+    unheard = null;
+    acknowledged = false;
+    spoken = 0;
+    started = false;
+    reading = false;
+    setPrompt(null);
   };
 
   const end = (problem = "", unsent?: string) => {
     if (!agentId) return;
     version++;
-    tell(agentId, unheard, false);
+    dropReply();
     agentId = "";
     quiet();
     setOn(false);
     setPhase("idle");
     setMuted(false);
-    setPrompt(null);
     if (problem) chat.onEnded(problem, unsent);
   };
 
   const say = async (words: string) => {
     const id = ++version;
     const to = agentId;
+    dropReply();
     setPhase("waiting");
     try {
       const sent = await invoke<Message>("send_call", { agentId: to, text: words });
@@ -99,42 +124,73 @@ export function createCall(chat: {
     }
   };
 
-  const speak = async (words: string) => {
+  const reply = createMemo(() => (prompt() === null || agentId !== chat.agent().id ? undefined : voiceAnswer(chat.messages(), prompt()!, chat.busy())));
+
+  const speakChunk = async (words: string) => {
     const id = ++version;
-    const [to, said] = [agentId, unheard];
+    const said = unheard;
+    reading = true;
+    started = false;
     setPhase("speaking");
     try {
-      await readAloud(words, voice(), () => tell(to, said, true));
-      // Stopped before any of it could be heard.
-      if (said !== null && unheard === said) tell(to, said, false);
+      await readAloud(words, voice(), () => {
+        if (id !== version) return;
+        started = true;
+        hear();
+      });
+      if (id !== version) return;
+      reading = false;
+      setPhase("waiting");
+      advance(reply());
+    } catch (e) {
+      if (id !== version) return;
+      unheard = said;
+      end(errorText(e));
+    }
+  };
+
+  const speakSample = async (words: string) => {
+    const id = ++version;
+    setPhase("speaking");
+    try {
+      await readAloud(words, voice(), () => {});
       if (id !== version) return;
       if (muted()) setPhase("idle");
       else void listen();
     } catch (e) {
-      tell(to, said, false);
       if (id === version) end(errorText(e));
     }
   };
 
+  const advance = (answer = reply()) => {
+    if (answer === undefined) return;
+    if (!answer) return end("The call ended before the reply could be read aloud.");
+    hear(answer);
+    if (reading) return;
+    const next = answer.text.slice(spoken).trim();
+    if (next) {
+      spoken = answer.text.length;
+      void speakChunk(next);
+      return;
+    }
+    if (!answer.over) return;
+    dropReply();
+    if (muted()) setPhase("idle");
+    else void listen();
+  };
+
   const pause = () => {
     version++;
+    dropReply();
     quiet();
     setPhase("idle");
   };
 
   const loadSound = () => void invoke<Sound>("call_sound").then(setSound, () => {});
 
-  createEffect(
-    () => (prompt() === null || agentId !== chat.agent().id ? undefined : voiceAnswer(chat.messages(), prompt()!, chat.busy())),
-    (answer) => {
-      if (answer === undefined) return;
-      setPrompt(null);
-      if (answer) void speak(answer);
-      else end("The call ended before the reply could be read aloud.");
-    },
-  );
+  createEffect(reply, (answer) => advance(answer));
 
-  createEffect(createMemo(() => voiceProgress(chat.messages(), prompt())), (progress) => {
+  createEffect(createMemo(() => (phase() === "speaking" ? null : voiceProgress(chat.messages(), prompt()))), (progress) => {
     if (progress === null) return;
     const timer = setTimeout(() => end("The call ended after two minutes without an update. The reply will show up here."), SILENCE_MS);
     return () => clearTimeout(timer);
@@ -157,16 +213,21 @@ export function createCall(chat: {
     end,
     loadSound,
     start: () => {
-      agentId = chat.agent().id;
+      const agent = chat.agent();
+      agentId = agent.id;
       setVoice(localStorage.getItem(voiceKey(agentId)) ?? "");
       setOn(true);
+      if (!agent.home) void invoke("call_start", { agentId }).catch(() => {});
       loadSound();
       flush();
       void listen();
     },
     /** Interrupts the reply, or sends what's been said so far. */
     track: () => {
-      if (phase() === "speaking") return muted() ? pause() : void listen();
+      if (phase() === "speaking") {
+        dropReply();
+        return muted() ? pause() : void listen();
+      }
       setPhase("finishing");
       void invoke("call_send_now").catch(() => {});
     },
@@ -187,7 +248,10 @@ export function createCall(chat: {
       setVoice(id);
       flush();
       // Names say little about how a voice sounds.
-      if (phase() === "listening" || phase() === "idle") void speak(`Hi, it’s ${chat.agent().name}. This is how I sound.`);
+      if (phase() === "listening" || phase() === "idle") {
+        dropReply();
+        void speakSample(`Hi, it’s ${chat.agent().name}. This is how I sound.`);
+      }
     },
   };
 }

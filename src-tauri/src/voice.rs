@@ -27,7 +27,7 @@ use tokio::sync::{mpsc, Mutex};
 /// How long to wait for the first word.
 const SILENCE: Duration = Duration::from_secs(12);
 /// How long a pause ends what's being said.
-const PAUSE: Duration = Duration::from_secs(2);
+const PAUSE: Duration = Duration::from_secs(1);
 /// How long macOS has to settle the last words.
 const SETTLE: Duration = Duration::from_secs(5);
 /// macOS's code for a recording without speech.
@@ -446,9 +446,9 @@ mod tests {
         let words = |text: &str| Heard::Words(text.into());
         let ok = |text: &str| Ok(Some(text.to_string()));
 
-        // Words keep it open, a two-second pause ends it, and the settled text wins.
-        assert_eq!(run(vec![(5000, words("what's")), (1500, words("what's next")), (2500, Heard::Done("What's next?".into()))], vec![]).await, (ok("What's next?"), 1, 9));
-        assert_eq!(run(vec![(1000, words("hello"))], vec![]).await, (ok("hello"), 1, 8), "macOS never settles it");
+        // Words keep it open, a one-second pause ends it, and the settled text wins.
+        assert_eq!(run(vec![(5000, words("what's")), (700, words("what's next")), (1300, Heard::Done("What's next?".into()))], vec![]).await, (ok("What's next?"), 1, 7));
+        assert_eq!(run(vec![(1000, words("hello"))], vec![]).await, (ok("hello"), 1, 7), "macOS never settles it");
         assert_eq!(run(vec![], vec![]).await, (ok(""), 0, 12), "nobody spoke");
         assert_eq!(run(vec![(100, words("go"))], vec![(200, Cue::SendNow), (100, Cue::SendNow)]).await.1, 1);
         assert_eq!(run(vec![(100, words("never mind"))], vec![(500, Cue::Cancel)]).await, (Ok(None), 0, 0));

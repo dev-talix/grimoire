@@ -127,6 +127,8 @@ export function companion(profileId?: string, onUnauthorized = () => {}) {
     familiars: () => call<{ familiars: Familiar[]; busy: string[]; installId?: string; summon?: Target[] }>("GET", "/api/familiars"),
     summon: (input: Summon) => call<Familiar>("POST", "/api/familiars", input),
     messages: (agentId: string) => call<Message[]>("GET", `/api/familiars/${id(agentId)}/messages?limit=50`),
+    /** Warms the familiar on this Mac when a voice call connects. */
+    startCall: (agentId: string) => call<object>("POST", `/api/familiars/${id(agentId)}/call`, {}),
     /** `said` marks something said on a call, which stays out of the chat. */
     post: (agentId: string, text: string, attachment?: Upload, said?: true) => call<Message>("POST", `/api/familiars/${id(agentId)}/messages`, { text, attachment, call: said }),
     /** Whether the person hears the reply to something said on a call. If not, the Mac puts both in the chat. */

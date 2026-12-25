@@ -242,6 +242,25 @@ impl Runtime {
         self.enqueue(agent_id, text, source, Staged::default(), None, true)
     }
 
+    /// Warms a local Codex familiar ahead of a voice call's first turn.
+    pub fn start_call(self: &Arc<Self>, agent_id: &str) {
+        if self.is_busy(agent_id) {
+            return;
+        }
+        let Ok(Some(agent)) = self.db.get_agent(agent_id) else { return };
+        if agent.provider != Provider::Codex || agent.host.is_some() {
+            return;
+        }
+        let runtime = self.clone();
+        tauri::async_runtime::spawn(async move {
+            if runtime.is_busy(&agent.id) {
+                return;
+            }
+            runtime.sync_tools(&agent).await;
+            let _ = runtime.codex.warm(&agent).await;
+        });
+    }
+
     /// Whether the person on a call gets to hear the reply to `message_id`. If not, it goes in the chat,
     /// even when the phone thought at first that they would.
     pub fn heard(&self, agent_id: &str, message_id: i64, heard: bool) {
@@ -711,9 +730,27 @@ impl Runtime {
         self.claude.forget(key);
     }
 
+    /// Reloads a local CLI familiar's cached tool list when a project, chief or computer permission changed.
+    async fn sync_tools(&self, agent: &Agent) {
+        if agent.host.is_some() || agent.provider.text_only() {
+            return;
+        }
+        let signature = crate::tools::session_signature(&self.db, &agent.id);
+        let changed = self
+            .agents
+            .lock()
+            .ok()
+            .and_then(|mut agents| agents.entry(agent.id.clone()).or_default().tool_signature.replace(signature.clone()))
+            .is_some_and(|old| old != signature);
+        if changed {
+            self.claude.forget(&agent.id);
+            self.codex.reload_thread(&agent.id).await;
+        }
+    }
+
     async fn run_turn(self: &Arc<Self>, agent_id: &str, job: &Job) -> TurnOutcome {
         let (message_id, text, source) = (job.message_id, job.text.as_str(), job.source.as_deref());
-        let agent = match self.db.get_agent(agent_id) {
+        let mut agent = match self.db.get_agent(agent_id) {
             Ok(Some(agent)) => agent,
             _ => return TurnOutcome::Failed("That familiar no longer exists.".into()),
         };
@@ -732,18 +769,7 @@ impl Runtime {
             Ok(input) => input,
             Err(e) => return writer.fail(&e),
         };
-        // The CLIs cache their tool lists. Reload the affected familiar between turns,
-        // preserving its chat when a project, chief or computer permission changes.
-        if agent.host.is_none() && !agent.provider.text_only() {
-            let signature = crate::tools::session_signature(&self.db, agent_id);
-            let changed = self.agents.lock().ok()
-                .and_then(|mut agents| agents.get_mut(agent_id)?.tool_signature.replace(signature.clone()))
-                .is_some_and(|old| old != signature);
-            if changed {
-                self.claude.forget(agent_id);
-                self.codex.reload_thread(agent_id).await;
-            }
-        }
+        self.sync_tools(&agent).await;
         let (mut notes, held) = turn_notes(&self.db, &agent);
         if source.is_none() && !text.trim().is_empty() {
             let (target, query) = (agent.clone(), text.chars().take(800).collect::<String>());
@@ -761,8 +787,13 @@ impl Runtime {
                 Err(e) => return writer.fail(&e),
             }
         }
+        let mut lowered = None;
         if writer.call.is_some() {
+            let effort = calls::effort(&agent.provider, agent.effort.as_deref());
+            lowered = std::mem::replace(&mut agent.effort, effort).filter(|own| agent.effort.as_ref() != Some(own));
             notes.push(calls::NOTE.into());
+        } else if let Some(before) = agent.session_id.as_deref().and_then(|id| calls::take_effort(&self.db, id)) {
+            agent.effort.get_or_insert(before);
         }
         if !notes.is_empty() {
             input.text = format!("{}\n\n{}", notes.join("\n\n"), input.text);
@@ -792,6 +823,9 @@ impl Runtime {
                     self.claude.forget(agent_id);
                 }
                 writer.clear_delivered_notes(&held, &outcome);
+                if let (Some(own), Some(session)) = (&lowered, &writer.session) {
+                    calls::keep_effort(&self.db, session, own);
+                }
                 outcome
             }
             Err(e) => writer.fail_explained(e).await,

@@ -447,6 +447,14 @@ async fn send_message(app: AppHandle, state: State<'_, AppState>, agent_id: Stri
     serde_json::to_value(message).map_err(|e| e.to_string())
 }
 
+/// Warms a local Codex familiar when a voice call connects.
+#[tauri::command]
+fn call_start(state: State<'_, AppState>, agent_id: String) {
+    if !link::is_remote(&agent_id) {
+        state.runtime.start_call(&agent_id);
+    }
+}
+
 /// Sends something said on a call, which stays out of the chat.
 #[tauri::command]
 fn send_call(state: State<'_, AppState>, agent_id: String, text: String) -> Result<db::Message, String> {
@@ -947,6 +955,7 @@ pub fn run() {
             delete_agent,
             list_messages,
             send_message,
+            call_start,
             send_call,
             call_heard,
             voice::call_sound,

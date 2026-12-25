@@ -171,29 +171,74 @@ test("typing works during a call, except while a reply is on its way", () => {
 test("a call reads everything said, but not what was posted", () => {
   const said = msg(8, "When?", { role: "heard" });
   const spoken = [msg(9, "Let me look.", { role: "spoken", source: "8" }), msg(10, "It's at nine.", { role: "spoken", source: "8" })];
-  expect(voiceAnswer([said, ...spoken, msg(11, "- 9:00 Review", { source: "8" })], 8, false)).toBe("Let me look.\nIt's at nine.");
+  expect(voiceAnswer([said, ...spoken, msg(11, "- 9:00 Review", { source: "8" })], 8, false)).toEqual({ text: "Let me look.\nIt's at nine.", over: true });
   expect(voiceAnswer([said, ...spoken, msg(11, "Lost the connection.", { role: "error", source: "8" })], 8, false)).toBeNull();
+});
+
+test("a call speaks complete sentences as they stream, holding back the tail and [post]", () => {
+  const said = msg(8, "How much?", { role: "heard" });
+  const part = (text: string, status: Message["status"] = "streaming") => msg(9, text, { role: "spoken", source: "8", status });
+  expect(voiceAnswer([said, part("It costs $3.")], 8, true)).toBeUndefined();
+  expect(voiceAnswer([said, part("It costs $3.50.")], 8, true)).toBeUndefined();
+  expect(voiceAnswer([said, part("It costs $3.50. Want")], 8, true)).toEqual({ text: "It costs $3.50.", over: false });
+  expect(voiceAnswer([said, part("It costs $3.50. Want")], 8, false)).toEqual({ text: "It costs $3.50.", over: false });
+  expect(voiceAnswer([said, part("It costs $3.50. Want it?", "done")], 8, false)).toEqual({ text: "It costs $3.50. Want it?", over: true });
+
+  // Cut at [post] case-insensitively without losing the already spoken prefix or reading what is posted.
+  for (const full of [
+    "First sentence. Second sentence.\n\n[post]\n- Milk\n- Eggs",
+    "İt's done. [Post] https://example.com",
+    "First sentence. [post]\n- Milk",
+    "[post]\nThe plan",
+  ]) {
+    let prev = "";
+    for (let i = 1; i <= full.length; i++) {
+      const answer = voiceAnswer([said, part(full.slice(0, i))], 8, true);
+      if (answer === undefined) continue;
+      expect(answer).not.toBeNull();
+      expect(answer!.over).toBe(false);
+      expect(answer!.text.startsWith(prev)).toBe(true);
+      expect(answer!.text.toLowerCase()).not.toContain("[post]");
+      expect(answer!.text).not.toContain("Milk");
+      expect(answer!.text).not.toContain("https://");
+      expect(answer!.text).not.toContain("The plan");
+      prev = answer!.text;
+    }
+    const postIdx = /\[post\]/i.exec(full)!.index;
+    const before = full.slice(0, postIdx).trim();
+    const macFinal = before || "I put it in the chat.";
+    const done = voiceAnswer([said, part(macFinal, "done")], 8, false);
+    expect(done).toEqual({ text: macFinal, over: true });
+    expect(done!.text.startsWith(prev)).toBe(true);
+  }
+
+  // Done rows join with streaming rows that follow a tool call.
+  const first = msg(9, "Let me look.", { role: "spoken", source: "8" });
+  expect(voiceAnswer([said, first], 8, true)).toEqual({ text: "Let me look.", over: false });
+  expect(voiceAnswer([said, first, msg(10, "It's", { role: "spoken", source: "8", status: "streaming" })], 8, true)).toEqual({ text: "Let me look.", over: false });
+  expect(voiceAnswer([said, first, msg(10, "It's at nine. Want", { role: "spoken", source: "8", status: "streaming" })], 8, true)).toEqual({ text: "Let me look.\nIt's at nine.", over: false });
+  expect(voiceAnswer([said, first, msg(10, "It's at nine. Want it?", { role: "spoken", source: "8" })], 8, false)).toEqual({ text: "Let me look.\nIt's at nine. Want it?", over: true });
 });
 
 test("two calls at once each get their own reply", () => {
   const [one, two] = [msg(8, "When?", { role: "heard" }), msg(9, "Where?", { role: "heard", status: "queued" })];
   const first = msg(10, "At nine.", { role: "spoken", source: "8" });
   const second = msg(12, "In the office.", { role: "spoken", source: "9" });
-  expect(voiceAnswer([one, two, first], 8, true)).toBeUndefined();
+  expect(voiceAnswer([one, two, first], 8, true)).toEqual({ text: "At nine.", over: false });
   const started = [one, { ...two, status: "done" as const }, first, msg(11, "Lost the connection.", { role: "error", source: "8" })];
-  expect(voiceAnswer(started.slice(0, 3), 8, true)).toBe("At nine.");
+  expect(voiceAnswer(started.slice(0, 3), 8, true)).toEqual({ text: "At nine.", over: true });
   expect(voiceAnswer(started, 9, true)).toBeUndefined();
-  expect(voiceAnswer([...started, second], 9, false)).toBe("In the office.");
+  expect(voiceAnswer([...started, second], 9, false)).toEqual({ text: "In the office.", over: true });
 });
 
 test("a typed message on a call gets its answer when another call comes in", () => {
   const typed = msg(8, "12 Elm St", { role: "user" });
   const other = msg(10, "Where?", { role: "heard", status: "queued" });
-  expect(voiceAnswer([typed, msg(9, "Got", { status: "streaming" }), other], 8, true)).toBeUndefined();
+  expect(voiceAnswer([typed, msg(9, "Got. More", { status: "streaming" }), other], 8, true)).toBeUndefined();
   const started = [typed, msg(9, "Got it."), { ...other, status: "done" as const }];
-  expect(voiceAnswer(started, 8, true)).toBe("Got it.");
+  expect(voiceAnswer(started, 8, true)).toEqual({ text: "Got it.", over: true });
   const theirs = [msg(11, "In the office.", { role: "spoken", source: "10" }), msg(12, "5 Main St", { source: "10" })];
-  expect(voiceAnswer([...started, ...theirs], 8, false)).toBe("Got it.");
+  expect(voiceAnswer([...started, ...theirs], 8, false)).toEqual({ text: "Got it.", over: true });
 });
 
 test("a call carries on around the familiar's other work", () => {
@@ -201,10 +246,10 @@ test("a call carries on around the familiar's other work", () => {
   const spoken = msg(12, "At nine.", { role: "spoken", source: "8" });
   const other = msg(9, "The ritual is done.");
   expect(voiceAnswer([{ ...said, status: "queued" }, other], 8, true)).toBeUndefined();
-  expect(voiceAnswer([said, other, spoken], 8, true)).toBeUndefined();
+  expect(voiceAnswer([said, other, spoken], 8, true)).toEqual({ text: "At nine.", over: false });
   const next = msg(11, "From Telegram", { role: "user", status: "queued" });
-  expect(voiceAnswer([said, other, next, spoken], 8, true)).toBeUndefined();
-  expect(voiceAnswer([said, other, { ...next, status: "done" }, spoken], 8, true)).toBe("At nine.");
+  expect(voiceAnswer([said, other, next, spoken], 8, true)).toEqual({ text: "At nine.", over: false });
+  expect(voiceAnswer([said, other, { ...next, status: "done" }, spoken], 8, true)).toEqual({ text: "At nine.", over: true });
 });
 
 test("only new output resets the voice chat wait", () => {
@@ -225,7 +270,7 @@ test("voice waits for the final reply and stops when another prompt intervenes",
   const response = msg(9, "Tomorrow");
   expect(voiceAnswer([prompt, response], 8, true)).toBeUndefined();
   expect(voiceAnswer([prompt, { ...response, status: "streaming" }], 8, false)).toBeUndefined();
-  expect(voiceAnswer([prompt, response], 8, false)).toBe("Tomorrow");
+  expect(voiceAnswer([prompt, response], 8, false)).toEqual({ text: "Tomorrow", over: true });
   expect(voiceAnswer([prompt, response, msg(10, "Part", { status: "interrupted" })], 8, false)).toBeNull();
   expect(voiceAnswer([prompt, response, { ...prompt, id: 10 }], 8, false)).toBeNull();
   expect(voiceAnswer([prompt, { ...response, role: "error" }], 8, false)).toBeNull();

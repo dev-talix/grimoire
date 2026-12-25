@@ -59,6 +59,8 @@ pub trait Actions: Send + Sync {
     fn send_with(&self, _agent_id: &str, _text: String, _source: &str, _staged: crate::attachments::Staged) -> Result<Message, String> {
         Err("Attachments can't be sent from here.".into())
     }
+    /// Warms a familiar ahead of a voice call's first turn.
+    fn start_call(&self, _agent_id: &str) {}
     /// Sends what the person said on a voice call.
     fn send_call(&self, _agent_id: &str, _text: String, _source: &str) -> Result<Message, String> {
         Err("Calls can't be made from here.".into())
@@ -805,6 +807,7 @@ impl Companion {
             }
             ("GET", ["familiars", id, "messages"]) => self.messages(id, &head.query),
             ("POST", ["familiars", id, "messages"]) => self.send(id, &name, &request.body),
+            ("POST", ["familiars", id, "call"]) => self.start_call(id),
             ("POST", ["familiars", id, "heard"]) => self.heard(id, &request.body),
             ("POST", ["familiars", id, "stop"]) => self.stop(id, &request.body).await,
             ("GET", ["events"]) => {
@@ -1065,6 +1068,12 @@ impl Companion {
         sent.and_then(to_value).map(phone_message)
     }
 
+    fn start_call(&self, id: &str) -> Result<Value, String> {
+        self.familiar_here(id)?;
+        self.actions.start_call(id);
+        Ok(json!({}))
+    }
+
     fn heard(&self, id: &str, body: &[u8]) -> Result<Value, String> {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -1137,6 +1146,10 @@ impl Actions for AppActions {
 
     fn send_with(&self, agent_id: &str, text: String, source: &str, staged: crate::attachments::Staged) -> Result<Message, String> {
         self.runtime.send_with(agent_id, text, Some(source), staged)
+    }
+
+    fn start_call(&self, agent_id: &str) {
+        self.runtime.start_call(agent_id);
     }
 
     fn send_call(&self, agent_id: &str, text: String, source: &str) -> Result<Message, String> {
@@ -1354,6 +1367,7 @@ mod tests {
         with_files: Mutex<Vec<(String, String)>>,
         stopped: Mutex<Vec<String>>,
         said: Mutex<Vec<(String, String, String)>>,
+        started_call: Mutex<Vec<String>>,
         heard: Mutex<Vec<(String, i64, bool)>>,
     }
 
@@ -1370,6 +1384,9 @@ mod tests {
         fn send(&self, agent_id: &str, text: String, source: &str) -> Result<Message, String> {
             self.sent.lock().unwrap().push((agent_id.into(), text.clone(), source.into()));
             Ok(Message { id: 1, agent_id: agent_id.into(), role: "user".into(), text, status: "done".into(), source: Some(source.into()), created_at: 0, updated_at: None, attachments: Vec::new() })
+        }
+        fn start_call(&self, agent_id: &str) {
+            self.started_call.lock().unwrap().push(agent_id.into());
         }
         fn send_call(&self, agent_id: &str, text: String, source: &str) -> Result<Message, String> {
             self.said.lock().unwrap().push((agent_id.into(), text.clone(), source.into()));
@@ -1988,6 +2005,11 @@ mod tests {
         assert_eq!(*s.actions.heard.lock().unwrap(), [("ada".into(), 3, false)]);
         assert_eq!(post("/api/familiars/ada/heard", json!({ "messageId": 3 })).await.0, 400);
         assert_eq!(post("/api/familiars/nobody/heard", json!({ "messageId": 3, "heard": true })).await.0, 400);
+
+        assert_eq!(post("/api/familiars/ada/call", json!({})).await.0, 200);
+        assert_eq!(*s.actions.started_call.lock().unwrap(), ["ada"]);
+        assert_eq!(post("/api/familiars/nobody/call", json!({})).await.0, 400);
+        assert_eq!(post("/api/familiars/peer:mac:ada/call", json!({})).await.0, 400);
     }
 
     #[tokio::test]
