@@ -1,5 +1,5 @@
 import { createEffect, createSignal, onCleanup, Show } from "solid-js";
-import { companion, errorText } from "./api";
+import { companion, errorText, usedCode } from "./api";
 import { device, native, onBack, setCanGoBack } from "./native";
 import { macAddress, parsePairing, parsePairingLink, type Pairing, type Mode } from "./pairing";
 
@@ -63,7 +63,7 @@ export default function Pair(props: { onPaired: (id?: string) => void; onCancel?
     (link) => {
       if (!link || pairing()) return;
       try {
-        const result = parsePairingLink(link.url);
+        const result = parsePairingLink(link.url, usedCode());
         void connect(result, adopt(result));
       } catch (err) {
         setScanned(undefined);
