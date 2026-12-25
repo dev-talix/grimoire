@@ -4,26 +4,36 @@
 //!
 //! `grimoire mcp <socket> <agent-id> <connector-id>` relays every message, unread, to a connector's
 //! hosted server through the app, which adds the person's sign-in. The token never reaches this process.
+//!
+//! `grimoire mcp` alone is the person's own server, for agents outside Grimoire (see `companion::mcp`).
 
-use crate::tools;
+use crate::{companion, tools};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 
+/// The app's tool socket, under the home folder.
+const SOCKET: &str = "/Library/Application Support/dev.talix.grimoire/grimoire.sock";
+
 pub fn main(args: &[String]) -> i32 {
     let (socket, agent, connector) = match args {
-        [socket, agent] => (socket, agent, None),
-        [socket, agent, connector] => (socket, agent, Some(connector.clone())),
+        [] => (std::env::var("HOME").unwrap_or_default() + SOCKET, None, None),
+        [socket, agent] => (socket.clone(), Some(agent), None),
+        [socket, agent, connector] => (socket.clone(), Some(agent), Some(connector.clone())),
         _ => {
-            eprintln!("usage: grimoire mcp <socket> <agent-id> [connector-id]");
+            eprintln!("usage: grimoire mcp [<socket> <agent-id> [connector-id]]");
             return 2;
         }
     };
-    let Ok(token) = std::env::var(tools::TOKEN_ENV) else {
-        eprintln!("grimoire mcp needs {} from the Grimoire app.", tools::TOKEN_ENV);
-        return 2;
+    let who = match (agent, std::env::var(tools::TOKEN_ENV)) {
+        (None, _) => Who::Person,
+        (Some(agent), Ok(token)) => Who::Familiar { agent: agent.clone(), token },
+        (Some(_), Err(_)) => {
+            eprintln!("grimoire mcp needs {} from the Grimoire app.", tools::TOKEN_ENV);
+            return 2;
+        }
     };
-    let caller = Caller { socket: socket.clone(), agent: agent.clone(), token };
+    let caller = Caller { socket, who };
     let write = |reply: Value| {
         let mut out = std::io::stdout().lock();
         writeln!(out, "{reply}").and_then(|_| out.flush()).is_ok()
@@ -122,16 +132,26 @@ pub fn respond(message: &Value, tools: impl FnOnce() -> Value, call: impl FnOnce
 #[derive(Clone)]
 struct Caller {
     socket: String,
-    agent: String,
-    token: String,
+    who: Who,
 }
 
-/// Sends one request to the app with this relay's agent and token, and reads the reply.
+#[derive(Clone)]
+enum Who {
+    Familiar { agent: String, token: String },
+    Person,
+}
+
+/// Sends one request to the app as this relay's caller, and reads the reply.
 fn exchange(caller: &Caller, mut request: Value) -> Result<Value, String> {
     let closed = |e: std::io::Error| format!("Grimoire is not reachable ({e}). Is the app still open?");
     let mut stream = UnixStream::connect(&caller.socket).map_err(closed)?;
-    request["agent"] = json!(caller.agent);
-    request["token"] = json!(caller.token);
+    match &caller.who {
+        Who::Familiar { agent, token } => {
+            request["agent"] = json!(agent);
+            request["token"] = json!(token);
+        }
+        Who::Person => request["person"] = json!(true),
+    }
     writeln!(stream, "{request}").map_err(closed)?;
     let mut line = String::new();
     BufReader::new(stream).read_line(&mut line).map_err(closed)?;
@@ -141,6 +161,9 @@ fn exchange(caller: &Caller, mut request: Value) -> Result<Value, String> {
 /// The tools the app says this familiar has, which depend on its settings. The tools everyone has
 /// when the app can't say.
 fn tool_list(caller: &Caller) -> Value {
+    if let Who::Person = caller.who {
+        return companion::mcp::definitions();
+    }
     match exchange(caller, json!({ "list": true })) {
         Ok(reply) if reply["ok"] == true && reply["tools"].is_array() => reply["tools"].clone(),
         _ => tools::definitions(),

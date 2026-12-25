@@ -726,6 +726,7 @@ fn authorize(line: &str) -> Result<Request, String> {
 }
 
 async fn handle_connection(stream: UnixStream, ctx: Arc<Context>) {
+    let pid = stream.peer_cred().ok().and_then(|cred| cred.pid());
     let (read, mut write) = stream.into_split();
     let mut lines = BufReader::new(read).lines();
     while let Ok(Some(line)) = lines.next_line().await {
@@ -816,7 +817,8 @@ async fn handle_connection(stream: UnixStream, ctx: Arc<Context>) {
                     Err(error) => json!({ "ok": false, "error": error }),
                 }
             }
-            Err(error) => json!({ "ok": false, "error": error }),
+            // The person's own MCP server names no familiar, so it always lands here.
+            Err(error) => crate::companion::mcp::answer(&line, pid).await.unwrap_or_else(|| json!({ "ok": false, "error": error })),
         };
         if write.write_all(format!("{reply}\n").as_bytes()).await.is_err() {
             break;

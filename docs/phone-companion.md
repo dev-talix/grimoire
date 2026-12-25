@@ -44,6 +44,44 @@ which includes the device provisioning profile.
    still be connected to the paired Mac over Tailscale. Files, Stop and approvals for a linked
    agent stay on its home Mac.
 
+## Pair without opening the Mac
+
+An agent outside Grimoire, such as Claude Code, can make a pairing link for you while the Mac's
+screen is locked. Grimoire has to be running there.
+
+1. On the Mac, open **Settings > Phone** and turn on **Agent access**. It's off by default, and only
+   the window can change it.
+2. Add Grimoire's MCP server to your agent. For Claude Code on the same Mac:
+
+   ```sh
+   claude mcp add --scope user grimoire-phone -- /Applications/Grimoire.app/Contents/MacOS/grimoire mcp
+   ```
+
+   For a Mac you reach over SSH, run it there instead:
+
+   ```sh
+   claude mcp add --scope user grimoire-phone-studio -- ssh studio /Applications/Grimoire.app/Contents/MacOS/grimoire mcp
+   ```
+
+3. Ask the agent for a pairing link and open it on your phone. The link is a page on your Mac, so the
+   phone needs Tailscale. Tap **Open Grimoire** to pair. On a computer the same page shows the QR code.
+   Without a Tailscale address, you get a link that opens the app over the local network.
+
+| Tool | What it does |
+|---|---|
+| `phone_status` | Lists paired phones, when each was last seen and this Mac's addresses |
+| `make_pairing_link` | Makes a one-time link and replaces any earlier code |
+| `remove_phone` | Unpairs a phone by name or id |
+
+A paired phone can approve what familiars ask for, so Grimoire turns familiars away. It refuses any
+process it started and any process in a macOS sandbox, which covers a workspace-only Codex familiar's
+commands. It can't stop everything. A familiar whose commands run outside a sandbox could hide where
+they came from. That includes one with full access, one whose command you approved or always allow,
+and one another Mac runs here over SSH. Commands like that can already change Grimoire's own files.
+If you don't trust such a familiar, leave the switch off.
+
+The link stays in your agent's chat history, where it's useless once used or expired.
+
 ## Use more than one Mac
 
 In the iPhone or Android app, open **Settings > Pair another Mac**. Use a fresh code from the
@@ -160,6 +198,7 @@ All paths are on port 47621. Responses are JSON. Errors are `{ "error": "..." }`
 | Method and path | Body | Answer |
 |---|---|---|
 | `GET /` | | The browser app on Tailscale |
+| `GET /pair` | | The page a pairing link opens. The code follows the `#`, so it's never sent |
 | `GET /api/health` | | `{}` without credentials |
 | `POST /api/pair` | `{ code, name }` | `{ token, deviceId, mac }` |
 | `GET /api/hello` | | `{ mac, device, deviceId, version, companionVersion }` |

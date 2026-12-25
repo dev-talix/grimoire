@@ -3,25 +3,20 @@ import { api, errorText, onEvent, onMountAsync, relativeTime, type CompanionStat
 import { countdown } from "./linked";
 import { Page, Toggle } from "./ui";
 import { BackgroundSection } from "./BackgroundSettings";
-import { pairingLink, pairingText, type Lan } from "./phone/pairing";
-import qrcode from "qrcode-generator";
-
-function pairingQR(origin: string, code: string, lan?: Lan | null) {
-  const qr = qrcode(0, "M");
-  qr.addData(pairingText(origin, code, lan));
-  qr.make();
-  return qr.createDataURL(5);
-}
+import { pairingLink } from "./phone/pairing";
+import { pairingQR } from "./phone/qr";
 
 /** Settings > Phone: pair a phone with the companion and see the phones paired with this Mac. */
 export default function PhonePage() {
   const [status, setStatus] = createSignal<CompanionStatus | null>(null);
   const [loadError, setLoadError] = createSignal("");
   const load = async () => {
+    const shown = pairing();
     try {
       const next = await api.companionStatus();
       setStatus(next);
-      if (!next.pairingLive) setPairing(null);
+      // Used, or replaced by a link an agent made.
+      if (shown && pairing() === shown && next.pairingExpiresAt !== shown.expiresAt) setPairing(null);
       setLoadError("");
     } catch (e) {
       setLoadError(errorText(e));
@@ -72,11 +67,11 @@ export default function PhonePage() {
   const local = () => status()?.localEnabled ?? false;
   const url = () => status()?.urls[0] ?? "";
   const lan = () => status()?.lan;
-  const setLocal = async (enabled: boolean) => {
+  const change = async (set: (enabled: boolean) => Promise<void>, enabled: boolean) => {
     setStarting(true);
     setPairingError("");
     try {
-      await api.companionSetLocal(enabled);
+      await set(enabled);
       await load();
     } catch (e) {
       setPairingError(errorText(e));
@@ -132,7 +127,7 @@ export default function PhonePage() {
               <div class="list-title">Local network</div>
               <p class="settings-detail">Connect directly over Wi-Fi or Ethernet. While pairing or paired, this Mac advertises a stable device ID on each private network it joins.</p>
             </div>
-            <Toggle label="Allow local network connections" checked={local()} disabled={!status() || starting()} onChange={(on) => void setLocal(on)} />
+            <Toggle label="Allow local network connections" checked={local()} disabled={!status() || starting()} onChange={(on) => void change(api.companionSetLocal, on)} />
           </div>
           <div class="list-row settings-row">
             <div class="list-main">
@@ -186,6 +181,16 @@ export default function PhonePage() {
                 Show a pairing code
               </button>
             </Show>
+          </div>
+          <div class="list-row settings-row">
+            <div class="list-main">
+              <div class="list-title">Agent access</div>
+              <p class="settings-detail">Let agents outside Grimoire, such as Claude Code, make pairing links and remove phones on this Mac, even while its screen is locked. Grimoire turns its own familiars away, but one you let run commands could get around that.</p>
+              <Show when={status()?.mcpCommand}>
+                {(command) => <p class="settings-detail">Add it to your agent as an MCP server: <code class="mcp-command">{command()}</code></p>}
+              </Show>
+            </div>
+            <Toggle label="Let agents outside Grimoire pair and remove phones" checked={!!status()?.mcpCommand} disabled={!status() || starting()} onChange={(on) => void change(api.companionSetMcp, on)} />
           </div>
         </div>
         <Show when={status()?.listening}>

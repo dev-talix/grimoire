@@ -1983,6 +1983,23 @@ textarea:focus {
   text-transform: none;
 }
 
+.pair-open {
+  display: grid;
+  place-items: center;
+  min-height: var(--tap);
+  border-radius: var(--radius-control);
+  text-decoration: none;
+}
+
+.pair-qr {
+  justify-self: center;
+  width: min(100%, 280px);
+  padding: 12px;
+  border-radius: 14px;
+  background: #fff;
+  image-rendering: pixelated;
+}
+
 .pair-note {
   color: var(--muted);
   font-size: 0.8125rem;

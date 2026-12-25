@@ -3,6 +3,7 @@
 //! Linked Mac chat and brief access each require a separate grant for this phone.
 
 mod lan;
+pub mod mcp;
 pub(crate) mod push;
 
 use crate::approvals::{Decision, Request};
@@ -128,7 +129,10 @@ pub struct PairingCode {
 pub struct CompanionStatus {
     pub lan: Option<lan::Route>,
     pub local_enabled: bool,
-    pub pairing_live: bool,
+    /// When the live pairing code runs out, in milliseconds since the epoch.
+    pub pairing_expires_at: Option<i64>,
+    /// How an agent starts `grimoire mcp`, while the person has it on.
+    pub mcp_command: Option<String>,
     pub listening: bool,
     pub urls: Vec<String>,
     pub error: Option<String>,
@@ -138,6 +142,7 @@ pub struct CompanionStatus {
 struct Pairing {
     code: String,
     expires: Instant,
+    expires_at: i64,
     misses: u8,
 }
 
@@ -203,10 +208,15 @@ fn url(ip: IpAddr, port: u16) -> String {
     }
 }
 
+fn mcp_command() -> String {
+    let app = std::env::current_exe().map_or_else(|_| "grimoire".into(), |path| path.display().to_string());
+    crate::remote::quote(&app) + " mcp"
+}
+
 /// The built file a path asks for. Only the app page and Vite's hashed assets, so a path can't
 /// reach anything else in the frontend's folder.
 fn asset_path(path: &str) -> Option<String> {
-    if path == "/" || path == "/phone.html" {
+    if matches!(path, "/" | "/phone.html" | "/pair") {
         return Some("phone.html".into());
     }
     let file = path.strip_prefix("/assets/")?;
@@ -443,7 +453,7 @@ impl Companion {
         let code = link::new_code();
         let expires_at = now_ms() + link::CODE_TTL.as_millis() as i64;
         *self.pairing.lock().map_err(|_| "companion state poisoned")? =
-            Some(Pairing { code: code.clone(), expires: Instant::now() + link::CODE_TTL, misses: 0 });
+            Some(Pairing { code: code.clone(), expires: Instant::now() + link::CODE_TTL, expires_at, misses: 0 });
         self.rebind().await;
         // Close the port once the code runs out, unless a phone paired or a newer code took over.
         let companion = self.clone();
@@ -455,8 +465,20 @@ impl Companion {
         Ok(PairingCode { code, expires_at, urls: status.urls, lan: status.lan, error: status.error })
     }
 
+    /// Drops the live code, and closes the port if no phone is paired.
+    async fn cancel_pairing(self: &Arc<Self>) -> Result<(), String> {
+        *self.pairing.lock().map_err(|_| "companion state poisoned")? = None;
+        self.rebind().await;
+        Ok(())
+    }
+
+    /// When the live pairing code runs out, if there is one.
+    fn pairing_until(&self, now: Instant) -> Option<i64> {
+        self.pairing.lock().ok()?.as_ref().filter(|p| now < p.expires).map(|p| p.expires_at)
+    }
+
     fn pairing_live(&self, now: Instant) -> bool {
-        self.pairing.lock().is_ok_and(|p| p.as_ref().is_some_and(|p| now < p.expires))
+        self.pairing_until(now).is_some()
     }
 
     /// Whether `given` is the live code. A match uses it up, and so do too many misses.
@@ -561,13 +583,22 @@ impl Companion {
         Ok(CompanionStatus {
             listening: !server.urls.is_empty() || server.lan.is_some(),
             urls: server.urls.clone(), lan: server.lan.clone(),
-            local_enabled: self.db.setting(LOCAL)?.map_or_else(|| !self.has_phones(), |value| value == "on"), pairing_live: self.pairing_live(Instant::now()),
+            local_enabled: self.db.setting(LOCAL)?.map_or_else(|| !self.has_phones(), |value| value == "on"), pairing_expires_at: self.pairing_until(Instant::now()),
+            mcp_command: self.mcp_enabled()?.then(mcp_command),
             error: server.error.clone(), phones: self.phones()?,
         })
     }
 
     fn local_enabled(&self) -> Result<bool, String> {
         Ok(self.db.setting(LOCAL)?.as_deref() == Some("on"))
+    }
+
+    fn mcp_enabled(&self) -> Result<bool, String> {
+        Ok(self.db.setting(mcp::ENABLED)?.as_deref() == Some("on"))
+    }
+
+    fn set_mcp(&self, enabled: bool) -> Result<(), String> {
+        self.db.set_setting(mcp::ENABLED, if enabled { "on" } else { "off" })
     }
 
     async fn set_local(self: &Arc<Self>, enabled: bool) -> Result<(), String> {
@@ -1329,6 +1360,11 @@ pub async fn companion_set_local(enabled: bool) -> Result<(), String> {
 }
 
 #[tauri::command]
+pub fn companion_set_mcp(enabled: bool) -> Result<(), String> {
+    running()?.set_mcp(enabled)
+}
+
+#[tauri::command]
 pub fn companion_share_brief(phone_id: String, enabled: bool) -> Result<(), String> {
     running()?.share_brief(&phone_id, enabled)
 }
@@ -1452,6 +1488,18 @@ mod tests {
         }
     }
 
+    /// A Mac with no tailnet.
+    pub(super) struct Offline;
+
+    impl Network for Offline {
+        fn addresses(&self) -> BoxFuture<'_, Option<Vec<IpAddr>>> {
+            Box::pin(async { None })
+        }
+        fn trusts(&self, _ip: IpAddr) -> BoxFuture<'_, bool> {
+            Box::pin(async { false })
+        }
+    }
+
     struct Page;
 
     impl Assets for Page {
@@ -1464,8 +1512,8 @@ mod tests {
         }
     }
 
-    struct Setup {
-        companion: Arc<Companion>,
+    pub(super) struct Setup {
+        pub(super) companion: Arc<Companion>,
         actions: Arc<FakeActions>,
         secrets: Arc<MemoryStore>,
         db: Arc<Db>,
@@ -1478,13 +1526,17 @@ mod tests {
         }
     }
 
-    fn setup() -> Setup {
+    pub(super) fn setup() -> Setup {
+        setup_with(Arc::new(Loopback))
+    }
+
+    pub(super) fn setup_with(network: Arc<dyn Network>) -> Setup {
         let db = Arc::new(Db::open_in_memory().unwrap());
         let secrets = Arc::new(MemoryStore::new());
         let actions = Arc::new(FakeActions::default());
         let attachments = std::env::temp_dir().join(format!("grimoire-companion-{}", uuid::Uuid::new_v4()));
         let companion =
-            Companion::new(db.clone(), secrets.clone(), actions.clone(), Arc::new(Loopback), Arc::new(Page), "Studio".into(), 0, attachments.clone()).unwrap();
+            Companion::new(db.clone(), secrets.clone(), actions.clone(), network, Arc::new(Page), "Studio".into(), 0, attachments.clone()).unwrap();
         Setup { companion, actions, secrets, db, attachments }
     }
 
@@ -1522,7 +1574,7 @@ mod tests {
     }
 
     /// Sends one request and returns the status code and body.
-    async fn call(address: &str, method: &str, path: &str, token: Option<&str>, body: Option<Value>) -> (u16, String) {
+    pub(super) async fn call(address: &str, method: &str, path: &str, token: Option<&str>, body: Option<Value>) -> (u16, String) {
         call_as(address, "127.0.0.1", method, path, token, body).await
     }
 

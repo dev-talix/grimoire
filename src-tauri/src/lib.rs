@@ -1123,6 +1123,7 @@ pub fn run() {
             remote::check_host,
             companion::companion_status,
             companion::companion_start_pairing,
+            companion::companion_set_mcp,
             companion::companion_set_local,
             companion::companion_share_brief,
             companion::companion_linked_chat,
