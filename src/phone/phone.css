@@ -1351,6 +1351,8 @@ textarea:focus {
 }
 
 .conversation-head {
+  position: relative;
+  z-index: 3;
   flex-shrink: 0;
   display: flex;
   align-items: center;
@@ -1395,6 +1397,116 @@ textarea:focus {
   font-size: 0.78rem;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+
+.conversation-title .conversation-model {
+  display: flex;
+  align-items: center;
+  gap: 0.3em;
+  overflow: visible;
+}
+
+.conversation-model > span {
+  flex-shrink: 0;
+}
+
+.model-trigger {
+  position: relative;
+  gap: 4px;
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  color: var(--muted);
+}
+
+/* A 44 px target that doesn't make the header taller. */
+.model-trigger::before {
+  content: "";
+  position: absolute;
+  inset: calc(50% - var(--tap) / 2) -8px;
+}
+
+.model-trigger-name {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.model-trigger svg {
+  flex-shrink: 0;
+}
+
+.model-trigger[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+
+.model-panel {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: calc(var(--gutter) + env(safe-area-inset-right));
+  left: calc(var(--gutter) + env(safe-area-inset-left));
+  display: grid;
+  gap: 10px;
+  max-height: min(60vh, 420px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  box-shadow: var(--shadow-toast);
+}
+
+.model-panel-title {
+  color: var(--muted);
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+
+.model-list {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.model-option {
+  justify-content: flex-start;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 10px;
+  color: var(--text);
+  text-align: left;
+}
+
+.model-option[aria-current="true"],
+.model-option:active:not(:disabled) {
+  background: var(--raised);
+}
+
+.model-option svg {
+  flex-shrink: 0;
+  color: var(--accent);
+}
+
+.model-option-text {
+  display: grid;
+  flex: 1;
+  gap: 2px;
+  min-width: 0;
+}
+
+.model-option-name {
+  font-size: 0.9375rem;
+}
+
+.model-option-note {
+  color: var(--muted);
+  font-size: 0.78rem;
+  line-height: 1.35;
 }
 
 .conversation-head .head-action,

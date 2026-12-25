@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { Draft, InboxItem } from "../api";
 import type { Message } from "./api";
-import { callNumber, canSubmit, encodeFile, insertFailedDraft, mergeRestoredDraft, messageStatus, plainPreview, recentDragVelocity, reconcileDraftSegments, scaledPhoto, sheetDismissMotion, voiceAnswer, voiceProgress, applyChatEvent, backoff, draftAlert, inboxAlert, mergeHistory, pendingDrafts, phoneOptions, replyAlert, sortInbox, titleText } from "./logic";
+import { callNumber, canSubmit, currentModel, encodeFile, insertFailedDraft, mergeRestoredDraft, messageStatus, plainPreview, recentDragVelocity, reconcileDraftSegments, scaledPhoto, sheetDismissMotion, voiceAnswer, voiceProgress, applyChatEvent, backoff, draftAlert, inboxAlert, mergeHistory, pendingDrafts, phoneOptions, replyAlert, sortInbox, titleText } from "./logic";
 
 const msg = (id: number, text: string, extra: Partial<Message> = {}): Message => ({
   id,
@@ -498,5 +498,19 @@ describe("mergeRestoredDraft", () => {
     expect(merged.ok).toBe(false);
     if (merged.ok) throw new Error("expected refusal");
     expect(merged.error).toContain("20,000");
+  });
+});
+
+describe("currentModel", () => {
+  const models = [
+    { id: "opus", name: "Opus", description: "", isDefault: false },
+    { id: "sonnet", name: "Sonnet", description: "", isDefault: true },
+  ];
+
+  test("marks the saved model, else the one that ran, else the default", () => {
+    expect(currentModel(models, "opus", "claude-sonnet-5-5")).toBe("opus");
+    expect(currentModel(models, null, "claude-opus-5-5")).toBe("opus");
+    expect(currentModel(models, null, null)).toBe("sonnet");
+    expect(currentModel([], null, null)).toBe("");
   });
 });

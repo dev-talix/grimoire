@@ -125,6 +125,10 @@ a send can leave the outcome uncertain. Check the chat before sending again.
 - **Chat** shows recent conversations across your paired Macs. A phone follows each
   familiar’s active chat. Switch threads on the Mac. Tap **Stop**, then **Stop turn** to interrupt
   the reply and cancel queued messages. A stopped action may already have made changes.
+- **Model**: tap the model under a familiar's name to pick another model its provider lists.
+  The next message uses it, as on the Mac. The effort setting stays if the new model offers it.
+  Change the effort, provider, access or an ACP agent on the Mac. Familiars on a linked Mac and
+  Macs with an older Grimoire show the model without the picker.
 - **Files** are available for Claude and Codex running on this Mac. Attach one file up to 4 MiB.
   For larger supported photos up to 32 MiB, the phone tries to make a smaller JPEG and labels it
   before you send. The original stays on your phone. The Mac stores the attachment with the chat.
@@ -217,10 +221,17 @@ All paths are on port 47621. Responses are JSON. Errors are `{ "error": "..." }`
 | `GET /api/familiars/:id/messages?before=&limit=` | | `Message[]`, oldest first |
 | `POST /api/familiars/:id/messages` | `{ text, attachment?: { name, data } }` | `Message` |
 | `POST /api/familiars/:id/stop` | `{}` | `{}` |
+| `GET /api/familiars/:id/models` | | `{ selected, active, models: [{ id, name, description, isDefault }] }` |
+| `POST /api/familiars/:id/model` | `{ model }` | `Familiar` |
 | `GET /api/events?after=&wait=` | | `{ seq, epoch, events, reset }` |
 
 `companionVersion` is 2 for Macs that support Today, Stop, file uploads and push registration.
-Treat a missing value as version 1. Also check the familiar’s `acceptsFiles` flag before uploading.
+Version 4 adds the model routes. Treat a missing value as version 1. Also check the familiar’s
+`acceptsFiles` flag before uploading.
+
+The model routes take familiars on this Mac only, not ACP agents or `peer:` ids. The Mac lists
+the provider's models again and refuses a model that isn't on that list. `selected` is the saved
+model, or null for the provider's default.
 
 `summon` lists allowed destinations as `{ name, peerId?, online? }`. An empty or missing list
 means creation is unavailable. Omit `peerId` for the paired Mac. The server checks permissions

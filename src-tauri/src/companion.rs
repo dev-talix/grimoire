@@ -72,6 +72,14 @@ pub trait Actions: Send + Sync {
     fn stop(&self, _agent_id: &str) -> BoxFuture<'_, Result<(), String>> {
         Box::pin(async { Err("Familiars can't be stopped from here.".into()) })
     }
+    /// The models a provider lists, as the Mac's model picker shows them.
+    fn models(&self, _provider: &crate::db::Provider) -> BoxFuture<'_, Result<Vec<crate::providers::ModelOption>, String>> {
+        Box::pin(async { Err("Models can't be listed from here.".into()) })
+    }
+    /// Saves a familiar's model and effort and keeps its other settings.
+    fn set_model(&self, _agent_id: &str, _model: String, _effort: Option<String>) -> BoxFuture<'_, Result<crate::db::Agent, String>> {
+        Box::pin(async { Err("Models can't be changed from here.".into()) })
+    }
     fn approvals(&self) -> Vec<Request>;
     fn answer_approval(&self, id: &str, decision: Decision) -> Result<(), String>;
     /// Answers an open question. The question names the familiar that asked.
@@ -242,7 +250,11 @@ fn familiar_value(agent: &crate::db::Agent) -> Value {
     let model = if agent.provider == crate::db::Provider::Acp {
         agent.model.as_deref().and_then(|id| id.split_once('#').map(|(name, _)| name))
     } else {
-        agent.active_model.as_deref().or(agent.model.as_deref())
+        // A newly picked model shows before its first turn, as on the Mac.
+        match (agent.model.as_deref(), agent.active_model.as_deref()) {
+            (Some(model), Some(active)) if !active.contains(model) => Some(model),
+            (model, active) => active.or(model),
+        }
     };
     json!({
         "id": agent.id,
@@ -818,7 +830,7 @@ impl Companion {
         let name = self.mark_seen(&phone).unwrap_or_else(|| "your phone".into());
         let parts: Vec<&str> = head.path["/api/".len()..].split('/').collect();
         let result = match (head.method.as_str(), parts.as_slice()) {
-            ("GET", ["hello"]) => Ok(json!({ "mac": self.mac, "device": name, "deviceId": phone, "version": env!("CARGO_PKG_VERSION"), "companionVersion": 3 })),
+            ("GET", ["hello"]) => Ok(json!({ "mac": self.mac, "device": name, "deviceId": phone, "version": env!("CARGO_PKG_VERSION"), "companionVersion": 4 })),
             ("POST", ["unpair"]) => self.remove(&phone).await.map(|_| json!({})),
             ("GET", ["push"]) => self.push_settings(&phone, None),
             ("POST", ["push"]) => self.push_settings(&phone, Some(&request.body)),
@@ -841,6 +853,8 @@ impl Companion {
             ("POST", ["familiars", id, "call"]) => self.start_call(id),
             ("POST", ["familiars", id, "heard"]) => self.heard(id, &request.body),
             ("POST", ["familiars", id, "stop"]) => self.stop(id, &request.body).await,
+            ("GET", ["familiars", id, "models"]) => self.models(id).await,
+            ("POST", ["familiars", id, "model"]) => self.set_model(id, &request.body).await,
             ("GET", ["events"]) => {
                 let batch = self.events(&phone, &head.query).await;
                 // The phone may have been removed while it waited.
@@ -1127,6 +1141,40 @@ impl Companion {
         serde_json::from_slice::<Stop>(body).map_err(|_| "Bad request.")?;
         self.actions.stop(id).await.map(|_| json!({}))
     }
+
+    /// A familiar here whose model a phone may change. An ACP agent is set up in Familiar settings.
+    fn model_familiar(&self, id: &str) -> Result<crate::db::Agent, String> {
+        self.familiar_here(id)?;
+        let agent = self.db.get_agent(id)?.ok_or("That familiar isn't on this Mac.")?;
+        if agent.provider == crate::db::Provider::Acp {
+            return Err("Change an ACP agent in Familiar settings on your Mac.".into());
+        }
+        Ok(agent)
+    }
+
+    /// The models the familiar's provider lists, and the one it saved. No saved model means the provider's default.
+    async fn models(&self, id: &str) -> Result<Value, String> {
+        let agent = self.model_familiar(id)?;
+        let models: Vec<Value> = self.actions.models(&agent.provider).await?.into_iter()
+            .map(|m| json!({ "id": m.id, "name": m.name, "description": m.description, "isDefault": m.is_default }))
+            .collect();
+        Ok(json!({ "selected": agent.model, "active": agent.active_model, "models": models }))
+    }
+
+    /// Saves a model the provider lists. The effort stays only if the new model offers it, as on the Mac.
+    async fn set_model(&self, id: &str, body: &[u8]) -> Result<Value, String> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Pick {
+            model: String,
+        }
+        let agent = self.model_familiar(id)?;
+        let Pick { model } = serde_json::from_slice(body).map_err(|_| "Bad request.")?;
+        let models = self.actions.models(&agent.provider).await?;
+        let next = models.iter().find(|m| m.id == model).ok_or("That model isn't offered any more. Pick another.")?;
+        let effort = agent.effort.filter(|e| next.efforts.contains(e));
+        self.actions.set_model(id, model, effort).await.map(|saved| familiar_value(&saved))
+    }
 }
 
 enum Reply {
@@ -1194,6 +1242,23 @@ impl Actions for AppActions {
     fn stop(&self, agent_id: &str) -> BoxFuture<'_, Result<(), String>> {
         let agent_id = agent_id.to_string();
         Box::pin(async move { self.runtime.stop(&agent_id).await })
+    }
+
+    fn models(&self, provider: &crate::db::Provider) -> BoxFuture<'_, Result<Vec<crate::providers::ModelOption>, String>> {
+        let provider = provider.clone();
+        Box::pin(async move { self.runtime.list_models(&provider).await })
+    }
+
+    fn set_model(&self, agent_id: &str, model: String, effort: Option<String>) -> BoxFuture<'_, Result<crate::db::Agent, String>> {
+        let agent_id = agent_id.to_string();
+        Box::pin(async move {
+            let agent = self.db.get_agent(&agent_id)?.ok_or("That familiar no longer exists.")?;
+            let changes = crate::AgentChanges {
+                name: agent.name, provider: None, model: Some(model), access: agent.access,
+                avatar: agent.avatar, effort, coven_id: None,
+            };
+            crate::save_agent(&self.app, &self.db, &self.runtime, &agent_id, changes).await
+        })
     }
 
     fn approvals(&self) -> Vec<Request> {
@@ -1405,6 +1470,7 @@ mod tests {
         said: Mutex<Vec<(String, String, String)>>,
         started_call: Mutex<Vec<String>>,
         heard: Mutex<Vec<(String, i64, bool)>>,
+        picked: Mutex<Vec<(String, String, Option<String>)>>,
     }
 
     impl Actions for FakeActions {
@@ -1443,6 +1509,18 @@ mod tests {
         fn stop(&self, agent_id: &str) -> BoxFuture<'_, Result<(), String>> {
             self.stopped.lock().unwrap().push(agent_id.into());
             Box::pin(async { Ok(()) })
+        }
+        fn models(&self, _provider: &Provider) -> BoxFuture<'_, Result<Vec<crate::providers::ModelOption>, String>> {
+            let model = |id: &str, efforts: &[&str]| crate::providers::ModelOption {
+                id: id.into(), name: id.into(), description: String::new(),
+                efforts: efforts.iter().map(|e| e.to_string()).collect(), default_effort: None, is_default: false,
+            };
+            Box::pin(async move { Ok(vec![model("claude-opus-5-5", &["low", "high"]), model("claude-haiku-5-5", &[])]) })
+        }
+        fn set_model(&self, agent_id: &str, model: String, effort: Option<String>) -> BoxFuture<'_, Result<Agent, String>> {
+            self.picked.lock().unwrap().push((agent_id.into(), model.clone(), effort.clone()));
+            let saved = Agent { model: Some(model), effort, active_model: Some("claude-sonnet-5-5".into()), ..agent(agent_id) };
+            Box::pin(async move { Ok(saved) })
         }
         fn approvals(&self) -> Vec<Request> {
             self.approvals.lock().unwrap().clone()
@@ -1550,7 +1628,11 @@ mod tests {
     }
 
     fn familiar(db: &Db, id: &str) {
-        db.insert_agent(&Agent {
+        db.insert_agent(&agent(id)).unwrap();
+    }
+
+    fn agent(id: &str) -> Agent {
+        Agent {
             id: id.into(),
             name: id.into(),
             provider: Provider::Claude,
@@ -1564,8 +1646,7 @@ mod tests {
             coven_id: None,
             host: None,
             created_at: now_ms(),
-        })
-        .unwrap();
+        }
     }
 
     async fn start(companion: &Arc<Companion>) -> String {
@@ -1711,7 +1792,7 @@ mod tests {
         let hello = serde_json::from_str::<Value>(&body).unwrap();
         assert_eq!(hello["device"], "Pocket");
         assert_eq!(hello["deviceId"], phones[0].id);
-        assert_eq!(hello["companionVersion"], 3);
+        assert_eq!(hello["companionVersion"], 4);
 
         // The code is used up.
         let again = call(&address, "POST", "/api/pair", None, Some(json!({ "code": "ABCD2345", "name": "Other" }))).await;
@@ -2036,6 +2117,48 @@ mod tests {
         let (status, body) = send("ada", json!({ "text": "big", "attachment": { "name": "big.bin", "data": b64(&[limit, vec![7]].concat()) } })).await;
         assert_eq!((status, body.contains("4 MB")), (400, true), "{body}");
         assert!(staged_files(&s.attachments).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_phone_picks_a_model_the_provider_lists() {
+        let s = setup();
+        s.db.insert_agent(&Agent { effort: Some("high".into()), ..agent("ada") }).unwrap();
+        s.db.insert_agent(&Agent { provider: Provider::Acp, ..agent("relay") }).unwrap();
+        let (address, token) = paired(&s).await;
+        let pick = |id: &'static str, body: Value| {
+            let (address, token) = (address.clone(), token.clone());
+            async move { call(&address, "POST", &format!("/api/familiars/{id}/model"), Some(&token), Some(body)).await }
+        };
+
+        let (status, body) = call(&address, "GET", "/api/familiars/ada/models", Some(&token), None).await;
+        assert_eq!(status, 200, "{body}");
+        let listed: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(listed["selected"], Value::Null);
+        assert_eq!(listed["models"].as_array().unwrap().iter().map(|m| m["id"].as_str().unwrap()).collect::<Vec<_>>(), ["claude-opus-5-5", "claude-haiku-5-5"]);
+        assert_eq!(call(&address, "GET", "/api/familiars/ada/models", None, None).await.0, 401);
+        assert_eq!(call(&address, "POST", "/api/familiars/ada/model", None, Some(json!({ "model": "claude-opus-5-5" }))).await.0, 401);
+
+        // Opus offers high, so the effort stays. Haiku offers none, so it's cleared, as on the Mac.
+        let (status, body) = pick("ada", json!({ "model": "claude-opus-5-5" })).await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["model"], "claude-opus-5-5", "the new pick shows before its first turn");
+        assert_eq!(pick("ada", json!({ "model": "claude-haiku-5-5" })).await.0, 200);
+        assert_eq!(*s.actions.picked.lock().unwrap(), [
+            ("ada".into(), "claude-opus-5-5".into(), Some("high".into())),
+            ("ada".into(), "claude-haiku-5-5".into(), None),
+        ]);
+
+        let (status, body) = pick("ada", json!({ "model": "gpt-9" })).await;
+        assert_eq!((status, body.contains("isn't offered")), (400, true), "{body}");
+        assert_eq!(pick("ada", json!({ "model": "claude-opus-5-5", "access": "full" })).await.0, 400, "only the model can change");
+        assert_eq!(pick("ada", json!({ "model": "" })).await.0, 400);
+        assert_eq!(pick("peer:mac:ada", json!({ "model": "claude-opus-5-5" })).await.0, 400);
+        assert_eq!(pick("peer%3Amac%3Aada", json!({ "model": "claude-opus-5-5" })).await.0, 400);
+        assert_eq!(call(&address, "GET", "/api/familiars/peer:mac:ada/models", Some(&token), None).await.0, 400);
+        assert_eq!(pick("nobody", json!({ "model": "claude-opus-5-5" })).await.0, 400);
+        assert_eq!(call(&address, "GET", "/api/familiars/relay/models", Some(&token), None).await.0, 400);
+        assert_eq!(pick("relay", json!({ "model": "claude-opus-5-5" })).await.0, 400);
+        assert_eq!(s.actions.picked.lock().unwrap().len(), 2);
     }
 
     #[tokio::test]

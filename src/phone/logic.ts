@@ -1,5 +1,5 @@
 import type { Draft, InboxItem, InboxOption } from "../api";
-import type { Message } from "./api";
+import type { Message, ModelChoice } from "./api";
 import { isApproval, optionsInOrder } from "../inboxList";
 import { markdownToPlainText } from "../markdownCore";
 
@@ -144,7 +144,7 @@ export function plainPreview(text: string): string {
   return markdownToPlainText(text);
 }
 
-const PROVIDER_LABELS: Record<string, string> = {
+export const PROVIDER_LABELS: Record<string, string> = {
   claude: "Claude",
   codex: "Codex",
   antigravity: "Antigravity",
@@ -169,6 +169,13 @@ export function displayModel(model: string | null | undefined, provider: string)
       .replace(/^GPT /, "GPT-");
   }
   return model;
+}
+
+/** The listed model a familiar runs: its saved pick, else the one it last ran, else the provider's default. */
+export function currentModel(models: ModelChoice[], selected: string | null, active: string | null): string {
+  if (selected) return selected;
+  const ran = active ? models.find((m) => m.id === active) ?? models.find((m) => active.includes(m.id)) : undefined;
+  return (ran ?? models.find((m) => m.isDefault))?.id ?? "";
 }
 
 export type AudioPhase = "idle" | "listening" | "finishing" | "speaking" | "waiting";

@@ -4,7 +4,7 @@
  * Pair with the code ABCD2345. State lives in memory and resets when the dev server restarts.
  */
 import type { Draft, InboxItem } from "../api";
-import type { Familiar, Message } from "./api";
+import type { Familiar, Message, ModelChoice } from "./api";
 import type { PhoneEvent } from "./logic";
 
 export interface MockResponse {
@@ -22,6 +22,17 @@ const familiars: Familiar[] = [
   { id: "ember", name: "Ember", chatId: "chat-ember-1", provider: "claude", model: "claude-haiku-5-5", avatar: { shape: "candle", eyes: "slit", color: "#e46f4c" } },
 ];
 const busy = new Set<string>();
+const models: Record<string, ModelChoice[]> = {
+  claude: [
+    { id: "claude-opus-5-5", name: "Opus 5.5", description: "Most capable for complex work", isDefault: false },
+    { id: "claude-sonnet-5-5", name: "Sonnet 5.5", description: "Best for everyday tasks", isDefault: true },
+    { id: "claude-haiku-5-5", name: "Haiku 5.5", description: "Fastest for quick answers", isDefault: false },
+  ],
+  codex: [
+    { id: "gpt-6.3-astra", name: "GPT-6.3 Astra", description: "Latest frontier agentic coding model", isDefault: true },
+    { id: "gpt-6.2-sol", name: "GPT-6.2 Sol", description: "", isDefault: false },
+  ],
+};
 
 let inbox: InboxItem[] = [
   {
@@ -219,7 +230,7 @@ export async function handle(method: string, rawUrl: string, auth: string | unde
   const token = auth?.replace(/^Bearer /, "");
   if (!token || !tokens.has(token)) return fail(401, "Not paired.");
 
-  if (method === "GET" && path === "/api/hello") return ok({ mac: "Studio Mac", device: "Phone", version: "0.5.0", companionVersion: 3 });
+  if (method === "GET" && path === "/api/hello") return ok({ mac: "Studio Mac", device: "Phone", version: "0.5.0", companionVersion: 4 });
   if (method === "POST" && path === "/api/unpair") {
     tokens.delete(token);
     return ok({});
@@ -281,6 +292,20 @@ export async function handle(method: string, rawUrl: string, auth: string | unde
   }
 
   if (method === "POST" && /^\/api\/familiars\/[^/]+\/call$/.test(path)) return ok({});
+
+  m = path.match(/^\/api\/familiars\/([^/]+)\/(models|model)$/);
+  if (m) {
+    const familiar = familiars.find((f) => f.id === decodeURIComponent(m![1]));
+    if (!familiar) return fail(400, "That familiar isn't on this Mac.");
+    const list = models[familiar.provider] ?? [];
+    if (method === "GET" && m[2] === "models") return ok({ selected: familiar.model, active: null, models: list });
+    if (method === "POST" && m[2] === "model") {
+      if (!list.some((x) => x.id === input.model)) return fail(400, "That model isn't offered any more. Pick another.");
+      familiar.model = String(input.model);
+      emit({ kind: "familiars" });
+      return ok(familiar);
+    }
+  }
 
   m = path.match(/^\/api\/familiars\/([^/]+)\/heard$/);
   if (m && method === "POST") {

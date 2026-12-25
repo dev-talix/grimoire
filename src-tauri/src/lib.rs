@@ -341,14 +341,19 @@ async fn update_agent(
     agent_id: String,
     changes: AgentChanges,
 ) -> Result<Agent, String> {
-    link::local_only(&agent_id)?;
-    let mut agent = state.db.get_agent(&agent_id)?.ok_or("That familiar no longer exists.")?;
+    save_agent(&app, &state.db, &state.runtime, &agent_id, changes).await
+}
+
+/// Saves a familiar's settings, for the window or for a phone.
+async fn save_agent(app: &AppHandle, db: &Db, runtime: &Arc<Runtime>, agent_id: &str, changes: AgentChanges) -> Result<Agent, String> {
+    link::local_only(agent_id)?;
+    let mut agent = db.get_agent(agent_id)?.ok_or("That familiar no longer exists.")?;
     changes.avatar.validate()?;
     let switched = changes.provider.as_ref().is_some_and(|p| *p != agent.provider);
     agent.provider = changes.provider.unwrap_or(agent.provider);
     providers::local::validate(&agent.provider, changes.model.as_deref(), agent.host.as_deref())?;
     if agent.provider == Provider::Acp && (switched || changes.access == Access::Full) {
-        providers::acp_registry::resolve(&state.db, changes.model.as_deref().unwrap_or_default(), &changes.access)?;
+        providers::acp_registry::resolve(db, changes.model.as_deref().unwrap_or_default(), &changes.access)?;
     }
     let settings_changed = agent.model != clean_model(changes.model.clone()) || agent.access != changes.access;
     agent.name = clean_name(&changes.name)?;
@@ -356,20 +361,20 @@ async fn update_agent(
     agent.access = changes.access;
     agent.avatar = changes.avatar;
     agent.effort = clean_effort(changes.effort)?;
-    agent.coven_id = next_coven(&state.db, agent.coven_id.take(), changes.coven_id)?;
+    agent.coven_id = next_coven(db, agent.coven_id.take(), changes.coven_id)?;
     if switched {
-        state.runtime.switch_provider(&agent)?;
+        runtime.switch_provider(&agent)?;
         agent.session_id = None;
         agent.active_model = None;
         let _ = app.emit("agents_changed", ());
         return Ok(agent);
     }
-    state.db.update_agent(&agent)?;
+    db.update_agent(&agent)?;
     if settings_changed {
         if agent.provider == Provider::Acp {
-            state.runtime.stop_acp(&agent_id)?;
+            runtime.stop_acp(agent_id)?;
         } else {
-            state.runtime.settings_changed(&agent_id).await;
+            runtime.settings_changed(agent_id).await;
         }
     }
     let _ = app.emit("agents_changed", ());
