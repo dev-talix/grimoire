@@ -207,6 +207,39 @@ impl Codex {
         Codex { host: Some(host.to_string()), ..Codex::default() }
     }
 
+    async fn prepare_skills(&self, process: &CodexProcess, agent: &Agent) -> Result<Option<crate::skills::CodexSkills>, String> {
+        // Skills live on this Mac, so only a local app server gets the shared skill root.
+        let skills = match self.host {
+            None => crate::skills::codex(agent)?,
+            Some(_) => None,
+        };
+        if let Some(skills) = &skills {
+            share_skill_root(process, skills).await;
+        }
+        Ok(skills)
+    }
+
+    /// Starts the app server and resumes an existing main thread ahead of a voice call's first turn.
+    pub async fn warm(self: &Arc<Self>, agent: &Agent) -> Result<(), String> {
+        let process = self.ensure_process(&agent.workspace).await?;
+        self.idle.cancel();
+        let result = async {
+            let _gate = self.turn_gate.lock().await;
+            let skills = self.prepare_skills(&process, agent).await?;
+            if let Some(session) = agent.session_id.as_deref().filter(|s| !s.is_empty()) {
+                let (thread_id, _) = self.open_thread(&process, agent, &agent.id, None, skills.as_ref()).await?;
+                // A new thread means the saved one is gone. The turn starts its own and may already have.
+                if let Some(mut threads) = self.threads.lock().ok().filter(|_| thread_id == session) {
+                    threads.insert(agent.id.clone(), thread_id);
+                }
+            }
+            Ok(())
+        }
+        .await;
+        self.arm_idle_if_unused(&process);
+        result
+    }
+
     pub async fn start_turn(self: &Arc<Self>, agent: &Agent, text: &str, images: &[PathBuf], tx: EventTx) -> Result<(), String> {
         self.start_turn_in(agent, None, text, images, tx).await
     }
@@ -217,14 +250,7 @@ impl Codex {
         self.idle.cancel();
         let key = lane.map_or(&agent.id, |l| &l.key);
         let _gate = self.turn_gate.lock().await;
-        // Skills live on this Mac, so only a local app server gets the shared skill root.
-        let skills = match self.host {
-            None => crate::skills::codex(agent).inspect_err(|_| self.arm_idle_if_unused(&process))?,
-            Some(_) => None,
-        };
-        if let Some(skills) = &skills {
-            share_skill_root(&process, skills).await;
-        }
+        let skills = self.prepare_skills(&process, agent).await.inspect_err(|_| self.arm_idle_if_unused(&process))?;
         let known = match lane.map(|l| &l.session) {
             None => agent.session_id.as_deref(),
             Some(LaneSession::Resume(id)) => Some(id.as_str()),
@@ -498,8 +524,8 @@ where
     Fut: std::future::Future<Output = Result<Value, String>>,
 {
     let model_of = |result: &Value| result["model"].as_str().map(str::to_string);
-    // A change to the familiar's local servers opens the thread again with the new config.
-    let signature = skills.map_or(String::new(), |s| s.signature.clone()) + &crate::local_connectors::signature(agent);
+    // A change to the familiar's access or local servers opens the thread again with the new config.
+    let signature = format!("{:?}|{}{}", agent.access, skills.map_or("", |s| s.signature.as_str()), crate::local_connectors::signature(agent));
     let opened = |id: &str| drop(loaded.lock().map(|mut l| l.insert(id.to_string(), Some(signature.clone()))));
     let strict_fork = crate::checkins::is_review(key);
     let (saved, fork) = match lane.map(|l| &l.session) {
@@ -909,6 +935,37 @@ mod tests {
         .unwrap();
         assert_eq!(fallback, ("fresh-side-2".into(), None));
         assert_eq!(fallback_calls, ["thread/fork", "thread/start"]);
+    }
+
+    #[tokio::test]
+    async fn changed_access_opens_a_loaded_thread_again() {
+        let full = Agent {
+            id: "access-codex".into(),
+            name: "Ada".into(),
+            provider: crate::db::Provider::Codex,
+            model: None,
+            workspace: "/tmp/ada".into(),
+            access: Access::Full,
+            session_id: Some("main-thread".into()),
+            avatar: crate::db::Avatar::for_seed("access-codex"),
+            effort: None,
+            active_model: None,
+            coven_id: None,
+            host: None,
+            created_at: 0,
+        };
+        let workspace = Agent { access: Access::Workspace, ..full.clone() };
+        let loaded = Mutex::new(HashMap::new());
+        let mut calls = Vec::new();
+        for agent in [&full, &full, &workspace] {
+            open_thread_with(&loaded, agent, &agent.id, None, None, |method, params| {
+                calls.push(format!("{method} {}", params["sandbox"].as_str().unwrap_or_default()));
+                async move { Ok(json!({ "thread": { "id": "main-thread" } })) }
+            })
+            .await
+            .unwrap();
+        }
+        assert_eq!(calls, ["thread/resume danger-full-access", "thread/unsubscribe ", "thread/resume workspace-write"]);
     }
 
     #[tokio::test]

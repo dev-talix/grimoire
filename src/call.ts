@@ -46,29 +46,41 @@ export function createCall(chat: {
   let agentId = "";
   /** What was last said, until its reply can be heard. */
   let unheard: number | null = null;
+  let spoken = 0;
+  let started = false;
+  let reading = false;
   let version = 0;
 
-  const tell = (agentId: string, messageId: number | null, heard: boolean) => {
-    if (messageId !== null) void invoke("call_heard", { agentId, messageId, heard }).catch(() => {});
+  const tell = (to: string, messageId: number | null, heard: boolean) => {
+    if (messageId === null) return;
     if (unheard === messageId) unheard = null;
+    void invoke("call_heard", { agentId: to, messageId, heard }).catch(() => {});
+  };
+
+  const dropReply = () => {
+    tell(agentId, unheard, false);
+    spoken = 0;
+    started = false;
+    reading = false;
+    setPrompt(null);
   };
 
   const end = (problem = "", unsent?: string) => {
     if (!agentId) return;
     version++;
-    tell(agentId, unheard, false);
+    dropReply();
     agentId = "";
     quiet();
     setOn(false);
     setPhase("idle");
     setMuted(false);
-    setPrompt(null);
     if (problem) chat.onEnded(problem, unsent);
   };
 
   const say = async (words: string) => {
     const id = ++version;
     const to = agentId;
+    dropReply();
     setPhase("waiting");
     try {
       const sent = await invoke<Message>("send_call", { agentId: to, text: words });
@@ -99,42 +111,69 @@ export function createCall(chat: {
     }
   };
 
-  const speak = async (words: string) => {
+  const reply = createMemo(() => (prompt() === null || agentId !== chat.agent().id ? undefined : voiceAnswer(chat.messages(), prompt()!, chat.busy())));
+
+  const speakChunk = async (words: string) => {
     const id = ++version;
-    const [to, said] = [agentId, unheard];
+    reading = true;
     setPhase("speaking");
     try {
-      await readAloud(words, voice(), () => tell(to, said, true));
-      // Stopped before any of it could be heard.
-      if (said !== null && unheard === said) tell(to, said, false);
+      await readAloud(words, voice(), () => {
+        if (id !== version) return;
+        started = true;
+        if (reply()?.over) tell(agentId, unheard, true);
+      });
       if (id !== version) return;
-      if (muted()) setPhase("idle");
-      else void listen();
+      reading = false;
+      setPhase("waiting");
+      advance(reply());
     } catch (e) {
-      tell(to, said, false);
       if (id === version) end(errorText(e));
     }
   };
 
+  const speakSample = async (words: string) => {
+    const id = ++version;
+    setPhase("speaking");
+    try {
+      await readAloud(words, voice(), () => {});
+      if (id !== version) return;
+      if (muted()) setPhase("idle");
+      else void listen();
+    } catch (e) {
+      if (id === version) end(errorText(e));
+    }
+  };
+
+  const advance = (answer = reply()) => {
+    if (answer === undefined) return;
+    if (!answer) return end("The call ended before the reply could be read aloud.");
+    if (answer.over && started) tell(agentId, unheard, true);
+    if (reading) return;
+    const next = answer.text.slice(spoken).trim();
+    if (next) {
+      spoken = answer.text.length;
+      void speakChunk(next);
+      return;
+    }
+    if (!answer.over) return;
+    dropReply();
+    if (muted()) setPhase("idle");
+    else void listen();
+  };
+
   const pause = () => {
     version++;
+    dropReply();
     quiet();
     setPhase("idle");
   };
 
   const loadSound = () => void invoke<Sound>("call_sound").then(setSound, () => {});
 
-  createEffect(
-    () => (prompt() === null || agentId !== chat.agent().id ? undefined : voiceAnswer(chat.messages(), prompt()!, chat.busy())),
-    (answer) => {
-      if (answer === undefined) return;
-      setPrompt(null);
-      if (answer) void speak(answer);
-      else end("The call ended before the reply could be read aloud.");
-    },
-  );
+  createEffect(reply, (answer) => advance(answer));
 
-  createEffect(createMemo(() => voiceProgress(chat.messages(), prompt())), (progress) => {
+  createEffect(createMemo(() => (phase() === "speaking" ? null : voiceProgress(chat.messages(), prompt()))), (progress) => {
     if (progress === null) return;
     const timer = setTimeout(() => end("The call ended after two minutes without an update. The reply will show up here."), SILENCE_MS);
     return () => clearTimeout(timer);
@@ -157,16 +196,21 @@ export function createCall(chat: {
     end,
     loadSound,
     start: () => {
-      agentId = chat.agent().id;
+      const agent = chat.agent();
+      agentId = agent.id;
       setVoice(localStorage.getItem(voiceKey(agentId)) ?? "");
       setOn(true);
+      if (!agent.home) void invoke("call_start", { agentId }).catch(() => {});
       loadSound();
       flush();
       void listen();
     },
     /** Interrupts the reply, or sends what's been said so far. */
     track: () => {
-      if (phase() === "speaking") return muted() ? pause() : void listen();
+      if (phase() === "speaking") {
+        dropReply();
+        return muted() ? pause() : void listen();
+      }
       setPhase("finishing");
       void invoke("call_send_now").catch(() => {});
     },
@@ -187,7 +231,10 @@ export function createCall(chat: {
       setVoice(id);
       flush();
       // Names say little about how a voice sounds.
-      if (phase() === "listening" || phase() === "idle") void speak(`Hi, it’s ${chat.agent().name}. This is how I sound.`);
+      if (phase() === "listening" || phase() === "idle") {
+        dropReply();
+        void speakSample(`Hi, it’s ${chat.agent().name}. This is how I sound.`);
+      }
     },
   };
 }

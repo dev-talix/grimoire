@@ -5,9 +5,9 @@
 
 use std::time::Duration;
 
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 
-use crate::db::{Db, Message};
+use crate::db::{Db, Message, Provider};
 
 /// What the person said on a call.
 pub const HEARD: &str = "heard";
@@ -33,6 +33,33 @@ pub fn split(text: &str) -> (&str, &str) {
     let Some(at) = text.to_ascii_lowercase().find(POST) else { return (text, "") };
     let (spoken, post) = (text[..at].trim(), text[at + POST.len()..].trim());
     (if spoken.is_empty() && !post.is_empty() { POSTED } else { spoken }, post)
+}
+
+/// The reasoning effort for a call turn. Codex keeps the last effort sent on a thread, so lower it
+/// only when the familiar has its own effort set (which the next normal turn restores).
+pub fn effort(provider: &Provider, current: Option<&str>) -> Option<String> {
+    if *provider != Provider::Codex {
+        return current.map(str::to_string);
+    }
+    match current.filter(|e| !e.is_empty()) {
+        None => None,
+        Some(e) if matches!(e, "none" | "minimal" | "low") => Some(e.to_string()),
+        Some(_) => Some("low".into()),
+    }
+}
+
+fn effort_key(session: &str) -> String {
+    format!("call_effort:{session}")
+}
+
+/// Keeps the effort a call lowered in `session`, for its next normal turn.
+pub fn keep_effort(db: &Db, session: &str, effort: &str) {
+    let _ = db.set_setting(&effort_key(session), effort);
+}
+
+/// Takes back the effort `session` had before a call. Only a familiar whose own effort was cleared since needs it.
+pub fn take_effort(db: &Db, session: &str) -> Option<String> {
+    db.with(|c| c.query_row("DELETE FROM settings WHERE key = ?1 RETURNING value", [effort_key(session)], |r| r.get(0)).optional()).ok().flatten()
 }
 
 /// Puts what the person said in message `id`, and the replies to it, in the chat as normal messages.
@@ -69,5 +96,29 @@ mod tests {
         assert_eq!(split("İt's done. [Post] https://example.com"), ("İt's done.", "https://example.com"));
         assert_eq!(split("[post]\nThe plan"), (POSTED, "The plan"));
         assert_eq!(split("All set.\n[post]\n"), ("All set.", ""));
+    }
+
+    #[test]
+    fn lowers_only_explicit_codex_effort_on_calls() {
+        assert_eq!(effort(&Provider::Codex, None), None);
+        assert_eq!(effort(&Provider::Codex, Some("")), None);
+        for kept in ["none", "minimal", "low"] {
+            assert_eq!(effort(&Provider::Codex, Some(kept)).as_deref(), Some(kept));
+        }
+        for lowered in ["medium", "high", "xhigh", "persistent"] {
+            assert_eq!(effort(&Provider::Codex, Some(lowered)).as_deref(), Some("low"));
+        }
+        assert_eq!(effort(&Provider::Claude, Some("high")).as_deref(), Some("high"));
+        assert_eq!(effort(&Provider::Claude, None), None);
+    }
+
+    #[test]
+    fn gives_back_the_effort_a_call_lowered_once() {
+        let db = Db::open_in_memory().unwrap();
+        assert_eq!(take_effort(&db, "s1"), None);
+        keep_effort(&db, "s1", "high");
+        assert_eq!(take_effort(&db, "s2"), None);
+        assert_eq!(take_effort(&db, "s1").as_deref(), Some("high"));
+        assert_eq!(take_effort(&db, "s1"), None);
     }
 }

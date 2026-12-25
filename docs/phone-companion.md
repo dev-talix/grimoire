@@ -92,9 +92,9 @@ a send can leave the outcome uncertain. Check the chat before sending again.
   before you send. The original stays on your phone. The Mac stores the attachment with the chat.
 - **Dictate** puts the transcript into the composer for review. Dictation stops after a minute.
 - The phone button starts a **voice call** with the familiar. A bar over the chat shows whose turn
-  it is. Each thing you say is sent when you pause. The reply is read aloud, then the phone listens
-  again. Tap the line in the bar to send right away or to interrupt. You can mute the microphone,
-  and scroll or type in the chat during the call.
+  it is. Each thing you say is sent after a short pause, and sentences are read aloud as they
+  arrive, then the phone listens again. Tap the line in the bar to send right away or to interrupt.
+  You can mute the microphone, and scroll or type in the chat during the call.
 - What you and the familiar say on a call stays out of the chat. The familiar still remembers it,
   and posts an outcome such as a list, a link or a decision as a normal message. If you hang up
   before a reply is read, your question and the reply show up in the chat. The Mac still shows the

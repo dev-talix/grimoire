@@ -148,7 +148,7 @@ final class Dictation {
             if continuous, state == .listening, !isFinal {
                 pause?.cancel()
                 pause = Task { [weak self] in
-                    try? await Task.sleep(for: .seconds(2))
+                    try? await Task.sleep(for: .seconds(1))
                     guard !Task.isCancelled, let self, self.session == session else { return }
                     try? self.finish()
                 }

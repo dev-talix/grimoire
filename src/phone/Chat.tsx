@@ -252,6 +252,9 @@ export function Conversation(props: {
   const dictating = () => recording() && !handsFree();
   // What was last said on a call, until its reply can be heard.
   let unheard: { agent: string; id: number } | null = null;
+  let spoken = 0;
+  let started = false;
+  let reading = false;
   let version = 0;
   let disposed = false;
   let picker!: HTMLInputElement;
@@ -351,23 +354,31 @@ export function Conversation(props: {
   );
 
   const tellMac = (said: typeof unheard, heard: boolean) => {
-    if (said) void api.heard(said.agent, said.id, heard).catch(() => {});
+    if (!said) return;
     if (unheard === said) unheard = null;
+    void api.heard(said.agent, said.id, heard).catch(() => {});
+  };
+
+  const dropReply = () => {
+    tellMac(unheard, false);
+    spoken = 0;
+    started = false;
+    reading = false;
+    setAwaiting(null);
   };
 
   const quiet = () => {
     version++;
-    tellMac(unheard, false);
+    dropReply();
     if (recording()) void device("cancel").catch(() => {});
     if (audio() === "speaking") void device("silence").catch(() => {});
     setAudio("idle");
     setHandsFree(false);
-    setAwaiting(null);
     setMuted(false);
   };
 
   keepScreenAwake(() => handsFree() || audio() !== "idle");
-  const progress = createMemo(() => voiceProgress(props.messages, awaiting()));
+  const progress = createMemo(() => (audio() === "speaking" ? null : voiceProgress(props.messages, awaiting())));
   createEffect(progress, (value) => {
     if (value === null) return;
     const timer = setTimeout(() => {
@@ -428,6 +439,7 @@ export function Conversation(props: {
     const said = isDictated && props.quietCalls ? true : undefined;
     const id = ++version;
     if (onCall) {
+      dropReply();
       if (!isDictated && audio() === "listening") void device("cancel").catch(() => {});
       if (audio() === "speaking") void device("silence").catch(() => {});
       setAudio("waiting");
@@ -529,25 +541,65 @@ export function Conversation(props: {
     return () => clearTimeout(timer);
   });
 
+  const reply = createMemo(() => (awaiting() === null ? undefined : voiceAnswer(props.messages, awaiting()!, props.busy)));
+
   const speak = async (words: string) => {
     const id = ++version;
-    const said = unheard;
     setAudio("speaking");
     setError("");
     try {
-      await device("speak", { text: words, voice: voice() || undefined, mic: (handsFree() && mic()) || undefined }, () => tellMac(said, true));
-      // Stopped before any of it could be heard.
-      if (unheard === said) tellMac(said, false);
+      await device("speak", { text: words, voice: voice() || undefined, mic: (handsFree() && mic()) || undefined });
       if (id !== version) return;
       if (handsFree() && !muted()) void listen(true);
       else setAudio("idle");
     } catch (e) {
-      tellMac(said, false);
       if (id === version) failed(e);
     }
   };
 
+  const speakChunk = async (words: string) => {
+    const id = ++version;
+    reading = true;
+    setAudio("speaking");
+    setError("");
+    try {
+      await device("speak", { text: words, voice: voice() || undefined, mic: (handsFree() && mic()) || undefined }, () => {
+        if (id !== version) return;
+        started = true;
+        if (reply()?.over) tellMac(unheard, true);
+      });
+      if (id !== version) return;
+      reading = false;
+      setAudio("waiting");
+      advance(reply());
+    } catch (e) {
+      if (id === version) failed(e);
+    }
+  };
+
+  const advance = (answer = reply()) => {
+    if (answer === undefined) return;
+    if (!answer || !handsFree() || !props.active || document.hidden) {
+      quiet();
+      setError("The call ended before the reply could be read aloud.");
+      return;
+    }
+    if (answer.over && started) tellMac(unheard, true);
+    if (reading) return;
+    const next = answer.text.slice(spoken).trim();
+    if (next) {
+      spoken = answer.text.length;
+      void speakChunk(next);
+      return;
+    }
+    if (!answer.over) return;
+    dropReply();
+    if (handsFree() && !muted()) void listen(true);
+    else setAudio("idle");
+  };
+
   const interrupt = () => {
+    dropReply();
     if (!muted()) return void listen(true);
     version++;
     void device("silence").catch(() => {});
@@ -565,6 +617,7 @@ export function Conversation(props: {
 
   const startCall = () => {
     haptic("medium");
+    if (props.quietCalls) void api.startCall(props.familiar.id).catch(() => {});
     void loadSound();
     void listen(true);
   };
@@ -588,6 +641,7 @@ export function Conversation(props: {
     setMuted(on);
     if (on && audio() === "listening") {
       version++;
+      dropReply();
       void device("cancel").catch(() => {});
       setAudio("idle");
     } else if (!on && audio() === "idle") void listen(true);
@@ -609,6 +663,7 @@ export function Conversation(props: {
     if (audio() !== "listening" && audio() !== "idle") return;
     // Names say little about how a voice sounds.
     if (audio() === "listening") void device("cancel").catch(() => {});
+    dropReply();
     void speak(`Hi, it’s ${props.familiar.name}. This is how I sound.`);
   };
 
@@ -617,19 +672,7 @@ export function Conversation(props: {
     if (stick) requestAnimationFrame(() => list && (list.scrollTop = list.scrollHeight));
   });
 
-  createEffect(
-    () => awaiting() === null ? undefined : voiceAnswer(props.messages, awaiting()!, props.busy),
-    (answer) => {
-      if (answer === undefined) return;
-      setAwaiting(null);
-      if (!answer || !handsFree() || !props.active || document.hidden) {
-        quiet();
-        setError("The call ended before the reply could be read aloud.");
-        return;
-      }
-      void speak(answer);
-    },
-  );
+  createEffect(reply, (answer) => advance(answer));
 
   const stop = async () => {
     quiet();
