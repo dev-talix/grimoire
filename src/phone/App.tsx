@@ -8,7 +8,7 @@ import { applyChatEvent, backoff, draftAlert, inboxAlert, insertFailedDraft, mer
 import Pair from "./Pair";
 import type { Mode, Routes } from "./pairing";
 import TodayPage from "./Today";
-import { device, haptic, native, onBack, onNotification, onSwipe, setCanGoBack, type AlertDestination, type SwipePhase } from "./native";
+import { device, haptic, native, onBack, onNotification, onPairingLink, onSwipe, setCanGoBack, type AlertDestination, type SwipePhase } from "./native";
 import { Settings, TabBar, Toast, TopBar, type Connection, type Tab } from "./Shell";
 
 export default function App() {
@@ -19,7 +19,9 @@ export default function App() {
   const [adding, setAdding] = createSignal(false);
   const [problem, setProblem] = createSignal("");
   const [notification, setNotification] = createSignal<AlertDestination>();
+  const [pairingLink, setPairingLink] = createSignal<string>();
   onCleanup(onNotification(setNotification));
+  onCleanup(onPairingLink(setPairingLink));
   const openAlert = (mac: Mac, target: AlertDestination) => {
     setNotification(undefined);
     select(mac.id);
@@ -52,7 +54,10 @@ export default function App() {
     setMacs(all => [...all, mac]);
     return () => setMacs(all => all.filter(m => m !== mac));
   };
-  const cancel = () => setAdding(false);
+  const cancel = () => {
+    setAdding(false);
+    setPairingLink(undefined);
+  };
   return (
     <>
       <Show when={problem() || profiles() === null}>
@@ -62,8 +67,8 @@ export default function App() {
           <Show when={problem()}><button class="ghost" onClick={() => void readState()}>Try again</button></Show>
         </div></div>
       </Show>
-      <Show when={!problem() && (adding() || profiles()?.length === 0)}>
-        <Pair onPaired={readState} onCancel={profiles()?.length ? cancel : undefined} />
+      <Show when={!problem() && profiles() !== null && (adding() || profiles()?.length === 0 || pairingLink())}>
+        <Pair onPaired={(id) => { setPairingLink(undefined); void readState(id); }} onCancel={profiles()?.length ? cancel : undefined} link={pairingLink()} />
       </Show>
       <Show when={notification() && !adding() && !problem() && profiles()?.length}>
         <div class="pair"><div class="pair-card">

@@ -21,6 +21,8 @@ final class Bridge: NSObject, WKScriptMessageHandler {
     private var page = 0
     /// True once the current page has sent a message, so it is ready for grimoireOpen.
     private var pageReady = false
+    /// A grimoire://pair link waiting for the page, until the page takes it.
+    private var pendingPairingLink: String?
 
     convenience override init() {
         self.init(macs: PairedMacs())
@@ -79,6 +81,7 @@ final class Bridge: NSObject, WKScriptMessageHandler {
 
         pageReady = true
         deliverOpen()
+        deliverPairingLink()
 
         let page = self.page
         guard let action = fields["action"] as? String else {
@@ -251,6 +254,30 @@ final class Bridge: NSObject, WKScriptMessageHandler {
             guard let self, page == self.page, case .success(let opened) = result, opened as? Bool == true,
                   Push.shared.pending == target else { return }
             Push.shared.pending = nil
+        }
+    }
+
+    // MARK: Pairing links
+
+    /// Takes a grimoire://pair link from Messages, Notes or the Mac. The page checks it again before it pairs.
+    func openURL(_ url: URL) {
+        guard url.scheme == "grimoire", url.host == "pair", url.absoluteString.utf8.count <= 4096 else { return }
+        pendingPairingLink = url.absoluteString
+        deliverPairingLink()
+    }
+
+    private func deliverPairingLink() {
+        guard pageReady, let webView, let link = pendingPairingLink else { return }
+        let page = self.page
+        webView.callAsyncJavaScript(
+            "if (typeof window.grimoirePairing !== 'function') return false; window.grimoirePairing(link); return true;",
+            arguments: ["link": link],
+            in: nil,
+            in: .page
+        ) { [weak self] result in
+            guard let self, page == self.page, case .success(let taken) = result, taken as? Bool == true,
+                  self.pendingPairingLink == link else { return }
+            self.pendingPairingLink = nil
         }
     }
 }

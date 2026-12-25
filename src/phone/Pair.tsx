@@ -1,7 +1,7 @@
-import { createSignal, onCleanup, Show } from "solid-js";
+import { createEffect, createSignal, onCleanup, Show } from "solid-js";
 import { companion, errorText } from "./api";
 import { device, native, onBack, setCanGoBack } from "./native";
-import { macAddress, parsePairing, type Pairing, type Mode } from "./pairing";
+import { macAddress, parsePairing, parsePairingLink, type Pairing, type Mode } from "./pairing";
 
 export function RouteChoice(props: { mode: Mode; disabled: boolean; select: (mode: Mode) => void }) {
   return (
@@ -16,7 +16,7 @@ export function RouteChoice(props: { mode: Mode; disabled: boolean; select: (mod
   );
 }
 
-export default function Pair(props: { onPaired: (id?: string) => void; onCancel?: () => void }) {
+export default function Pair(props: { onPaired: (id?: string) => void; onCancel?: () => void; link?: string }) {
   const api = companion();
   const [code, setCode] = createSignal("");
   const [name, setName] = createSignal(native ? "My phone" : "");
@@ -36,14 +36,31 @@ export default function Pair(props: { onPaired: (id?: string) => void; onCancel?
   const ready = () => name().trim().length > 0 && !pairing() && (!!scanned() ||
     (manual() && code().length === 8 && (!native || origin().trim().length > 0)));
 
+  const adopt = (result: Pairing) => {
+    setScanned(result);
+    setManual(false);
+    setMode(result.lan ? result.origin ? "auto" : "lan" : "tailscale");
+  };
+
+  // A link from the Mac fills in the same details as a scanned QR code. The person still taps Pair.
+  createEffect(
+    () => props.link,
+    (link) => {
+      if (!link) return;
+      try {
+        adopt(parsePairingLink(link));
+        setError("");
+      } catch (err) {
+        setError(errorText(err));
+      }
+    },
+  );
+
   const scan = async () => {
     setPairing(true);
     setError("");
     try {
-      const result = parsePairing(await device<string>("scan"));
-      setScanned(result);
-      setManual(false);
-      setMode(result.lan ? result.origin ? "auto" : "lan" : "tailscale");
+      adopt(parsePairing(await device<string>("scan")));
     } catch (err) {
       setError(errorText(err));
     } finally {

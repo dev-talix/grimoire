@@ -3,7 +3,7 @@ import { api, errorText, onEvent, onMountAsync, relativeTime, type CompanionStat
 import { countdown } from "./linked";
 import { Page, Toggle } from "./ui";
 import { BackgroundSection } from "./BackgroundSettings";
-import { pairingText, type Lan } from "./phone/pairing";
+import { pairingLink, pairingText, type Lan } from "./phone/pairing";
 import qrcode from "qrcode-generator";
 
 function pairingQR(origin: string, code: string, lan?: Lan | null) {
@@ -43,9 +43,22 @@ export default function PhonePage() {
     const code = pairing();
     return code ? countdown(code.expiresAt, now()) : null;
   };
+  const [copied, setCopied] = createSignal(false);
+  const copyLink = async () => {
+    const code = pairing();
+    if (!code) return;
+    setPairingError("");
+    try {
+      await navigator.clipboard.writeText(pairingLink(url(), code.code, lan()));
+      setCopied(true);
+    } catch {
+      setPairingError("Couldn't copy the pairing link. Try again.");
+    }
+  };
   const showCode = async () => {
     setStarting(true);
     setPairingError("");
+    setCopied(false);
     try {
       setPairing(await api.companionStartPairing(local()));
       setNow(Date.now());
@@ -149,12 +162,17 @@ export default function PhonePage() {
                       Expires in {left()}
                     </p>
                     <Show when={url() || lan()} fallback={<p class="settings-detail">Waiting for a network address on this Mac…</p>}>
-                      <p class="settings-detail">In Grimoire on your phone, tap Scan QR code, then Pair.</p>
+                      <p class="settings-detail">In Grimoire on your phone, tap Scan QR code, then Pair. Or copy the pairing link and open it on your phone.</p>
                       <Show when={url()}>
                         <p class="settings-detail">Manual pairing on Tailscale uses <code>{url()}</code>.</p>
                       </Show>
                     </Show>
                     <div class="pairing-actions">
+                      <Show when={url() || lan()}>
+                        <button type="button" class="ghost small" onClick={() => void copyLink()}>
+                          {copied() ? "Link copied" : "Copy pairing link"}
+                        </button>
+                      </Show>
                       <button type="button" class="ghost small" disabled={!status() || starting()} onClick={() => void showCode()}>
                         New code
                       </button>

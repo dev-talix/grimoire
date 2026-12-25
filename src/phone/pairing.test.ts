@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { macAddress, pairingText, parsePairing } from "./pairing";
+import { macAddress, pairingLink, pairingText, parsePairing, parsePairingLink } from "./pairing";
 
 test("a QR code carries a tailnet address and a one-time code", () => {
   for (const ip of ["100.64.1.2", "100.127.0.255", "[fd7a:115c:a1e0::1]"]) {
@@ -38,4 +38,28 @@ test("rejects malformed LAN routes even with a valid fallback", () => {
     expect(() => parsePairing(pairingText("", code, { origins: [valid], pin: bad }))).toThrow();
   }
   expect(() => parsePairing(pairingText("", code))).toThrow();
+});
+
+test("a pairing link opens with the same details as the QR code", () => {
+  const origin = "http://100.64.0.1:47621";
+  const link = pairingLink(origin, code);
+  expect(link.startsWith("grimoire://pair?p=")).toBe(true);
+  expect(parsePairingLink(link)).toEqual({ origin, code });
+  const lan = { origins: ["https://192.168.10.21:47621"], pin };
+  expect(parsePairingLink(pairingLink("", code, lan))).toEqual({ origin: "", code, lan });
+});
+
+test("rejects links that are not a pairing for Grimoire", () => {
+  const payload = encodeURIComponent(pairingText("http://100.64.0.1:47621", code));
+  for (const link of [
+    "https://grimoire.example/pair?p=" + payload,
+    "grimoire://open?p=" + payload,
+    "grimoire://pair",
+    "grimoire://pair?p=not-json",
+    "grimoire://pair?p=" + encodeURIComponent(pairingText("http://100.64.0.1:47621", "short")),
+    "grimoire://pair?p=" + "x".repeat(2100),
+    "not a link",
+  ]) {
+    expect(() => parsePairingLink(link)).toThrow();
+  }
 });

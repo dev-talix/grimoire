@@ -84,6 +84,7 @@ public final class MainActivity extends ComponentActivity {
     private boolean ready;
     private record Destination(String tab, String deviceId) {}
     private Destination pendingOpen;
+    private String pendingPairing;
     private boolean opening;
     private boolean destroyed;
     private boolean canGoBack;
@@ -118,6 +119,7 @@ public final class MainActivity extends ComponentActivity {
         speaking = new Speaking(this);
         scanning = new Scanning(this);
         takeTab(getIntent());
+        takePairing(getIntent());
 
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
             showError(getString(R.string.error_webview_old));
@@ -341,6 +343,7 @@ public final class MainActivity extends ComponentActivity {
         }
         ready = true;
         deliverTab();
+        deliverPairing();
         Reply reply = replyTo(id);
         String action = text(message, "action");
         if (action == null) {
@@ -615,11 +618,31 @@ public final class MainActivity extends ComponentActivity {
         });
     }
 
+    // ----- Pairing from a grimoire://pair link -----
+
+    private void takePairing(Intent intent) {
+        Uri data = intent == null ? null : intent.getData();
+        if (data == null || !"grimoire".equals(data.getScheme()) || !"pair".equals(data.getHost())) return;
+        intent.setData(null);
+        pendingPairing = data.toString();
+        deliverPairing();
+    }
+
+    private void deliverPairing() {
+        if (pendingPairing == null || !ready || web == null) return;
+        String link = pendingPairing;
+        int asked = page;
+        web.evaluateJavascript("typeof window.grimoirePairing==='function'?(window.grimoirePairing(" + Rules.jsString(link) + "),true):false", value -> {
+            if (page == asked && "true".equals(value) && link.equals(pendingPairing)) pendingPairing = null;
+        });
+    }
+
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
         takeTab(intent);
+        takePairing(intent);
     }
 
     // ----- Lifecycle -----
