@@ -51,6 +51,7 @@ export default function Pair(props: { onPaired: (id?: string) => void; onCancel?
         adopt(parsePairingLink(link));
         setError("");
       } catch (err) {
+        setScanned(undefined);
         setError(errorText(err));
       }
     },
@@ -62,6 +63,7 @@ export default function Pair(props: { onPaired: (id?: string) => void; onCancel?
     try {
       adopt(parsePairing(await device<string>("scan")));
     } catch (err) {
+      setScanned(undefined);
       setError(errorText(err));
     } finally {
       setPairing(false);

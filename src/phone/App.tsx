@@ -22,6 +22,7 @@ export default function App() {
   const [pairingLink, setPairingLink] = createSignal<string>();
   onCleanup(onNotification(setNotification));
   onCleanup(onPairingLink(setPairingLink));
+  const pairingOpen = () => adding() || !!pairingLink() || profiles()?.length === 0;
   const openAlert = (mac: Mac, target: AlertDestination) => {
     setNotification(undefined);
     select(mac.id);
@@ -29,7 +30,7 @@ export default function App() {
   };
   createEffect(() => {
     const target = notification();
-    if (!target || adding() || problem() || !profiles()?.length) return;
+    if (!target || pairingOpen() || problem() || !profiles()?.length) return;
     const mac = alertMac(macs(), profiles() ?? [], target.deviceId);
     return mac && { mac, target };
   }, match => {
@@ -67,10 +68,10 @@ export default function App() {
           <Show when={problem()}><button class="ghost" onClick={() => void readState()}>Try again</button></Show>
         </div></div>
       </Show>
-      <Show when={!problem() && profiles() !== null && (adding() || profiles()?.length === 0 || pairingLink())}>
+      <Show when={!problem() && profiles() !== null && pairingOpen()}>
         <Pair onPaired={(id) => { setPairingLink(undefined); void readState(id); }} onCancel={profiles()?.length ? cancel : undefined} link={pairingLink()} />
       </Show>
-      <Show when={notification() && !adding() && !problem() && profiles()?.length}>
+      <Show when={notification() && !pairingOpen() && !problem() && profiles()?.length}>
         <div class="pair"><div class="pair-card">
           <p class="wordmark">Grimoire</p>
           <Show when={notification()?.deviceId} fallback={<>
@@ -84,7 +85,7 @@ export default function App() {
       </Show>
       <For each={profiles() ?? []}>{(profile) => (
         <Home profile={profile} macs={macs()} register={register}
-          active={!problem() && !adding() && !notification() && current() === profile}
+          active={!problem() && !pairingOpen() && !notification() && current() === profile}
           select={select} onAdd={() => setAdding(true)}
           onUnpaired={() => {
             setProfiles(all => all?.filter(p => p !== profile) ?? []);
