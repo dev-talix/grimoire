@@ -572,7 +572,8 @@ where
     Fut: std::future::Future<Output = Result<Value, String>>,
 {
     let model_of = |result: &Value| result["model"].as_str().map(str::to_string);
-    let opened = |id: &str| drop(loaded.lock().map(|mut l| l.insert(id.to_string(), Some(thread_signature(agent, skills)))));
+    let signature = thread_signature(agent, skills);
+    let opened = |id: &str| drop(loaded.lock().map(|mut l| l.insert(id.to_string(), Some(signature.clone()))));
     let strict_fork = crate::checkins::is_review(key);
     let (saved, fork) = match lane.map(|l| &l.session) {
         None => (agent.session_id.as_deref(), None),
