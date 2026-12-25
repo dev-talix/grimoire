@@ -1,5 +1,6 @@
 use super::{launch, spawn_error, EventTx, IdleTimer, Lane, LaneSession, ModelOption, ProviderEvent, StderrTail};
 use crate::db::{Access, Agent};
+use crate::link::BoxFuture;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -12,6 +13,8 @@ use tokio::sync::oneshot;
 
 const IDLE_EXIT: Duration = Duration::from_secs(10 * 60);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
+/// How long getting ready for a call may keep other turns waiting.
+const WARM_LIMIT: Duration = Duration::from_secs(10);
 
 type Pending = Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>;
 
@@ -220,24 +223,26 @@ impl Codex {
     }
 
     /// Starts the app server and resumes an existing main thread ahead of a voice call's first turn.
+    /// It never starts a thread, and lets other turns go ahead after `WARM_LIMIT`.
     pub async fn warm(self: &Arc<Self>, agent: &Agent) -> Result<(), String> {
         let process = self.ensure_process(&agent.workspace).await?;
         self.idle.cancel();
-        let result = async {
-            let _gate = self.turn_gate.lock().await;
+        let gate = self.turn_gate.lock().await;
+        let result = tokio::time::timeout(WARM_LIMIT, async {
             let skills = self.prepare_skills(&process, agent).await?;
             if let Some(session) = agent.session_id.as_deref().filter(|s| !s.is_empty()) {
-                let (thread_id, _) = self.open_thread(&process, agent, &agent.id, None, skills.as_ref()).await?;
-                // A new thread means the saved one is gone. The turn starts its own and may already have.
-                if let Some(mut threads) = self.threads.lock().ok().filter(|_| thread_id == session) {
-                    threads.insert(agent.id.clone(), thread_id);
+                let mut request = requests(&process);
+                resume_thread_with(&process.loaded, agent, &agent.id, session, skills.as_ref(), &mut request).await?;
+                if let Ok(mut threads) = self.threads.lock() {
+                    threads.insert(agent.id.clone(), session.to_string());
                 }
             }
             Ok(())
-        }
+        })
         .await;
+        drop(gate);
         self.arm_idle_if_unused(&process);
-        result
+        result.unwrap_or_else(|_| Err("codex took too long to get ready for a call.".into()))
     }
 
     pub async fn start_turn(self: &Arc<Self>, agent: &Agent, text: &str, images: &[PathBuf], tx: EventTx) -> Result<(), String> {
@@ -355,11 +360,7 @@ impl Codex {
     }
 
     async fn open_thread(&self, process: &Arc<CodexProcess>, agent: &Agent, key: &str, lane: Option<&Lane>, skills: Option<&crate::skills::CodexSkills>) -> Result<(String, Option<String>), String> {
-        open_thread_with(&process.loaded, agent, key, lane, skills, |method, params| {
-            let process = process.clone();
-            async move { process.request(method, params).await }
-        })
-        .await
+        open_thread_with(&process.loaded, agent, key, lane, skills, requests(process)).await
     }
 
     pub async fn list_models(self: &Arc<Self>, cwd: &str) -> Result<Vec<ModelOption>, String> {
@@ -511,6 +512,53 @@ impl Codex {
     }
 }
 
+fn requests(process: &Arc<CodexProcess>) -> impl FnMut(&'static str, Value) -> BoxFuture<'static, Result<Value, String>> {
+    let process = process.clone();
+    move |method, params| {
+        let process = process.clone();
+        Box::pin(async move { process.request(method, params).await })
+    }
+}
+
+/// What a familiar's thread was opened with. A change to its access, skills or local servers opens the
+/// thread again with the new config.
+fn thread_signature(agent: &Agent, skills: Option<&crate::skills::CodexSkills>) -> String {
+    format!("{:?}|{}{}", agent.access, skills.map_or("", |s| s.signature.as_str()), crate::local_connectors::signature(agent))
+}
+
+/// Resumes the thread `saved` unless it's already open with the familiar's current settings, and
+/// returns the model Codex named.
+async fn resume_thread_with<F, Fut>(
+    loaded: &Mutex<HashMap<String, Option<String>>>,
+    agent: &Agent,
+    key: &str,
+    saved: &str,
+    skills: Option<&crate::skills::CodexSkills>,
+    request: &mut F,
+) -> Result<Option<String>, String>
+where
+    F: FnMut(&'static str, Value) -> Fut,
+    Fut: std::future::Future<Output = Result<Value, String>>,
+{
+    let signature = thread_signature(agent, skills);
+    let open_here = loaded.lock().map(|l| l.get(saved).cloned()).unwrap_or(None);
+    match open_here {
+        Some(Some(opened_with)) if opened_with == signature => return Ok(None),
+        // Codex keeps a thread's first config across resumes while it's subscribed, so let go
+        // of it first; the resume below subscribes again with the new config.
+        Some(_) => drop(request("thread/unsubscribe", json!({ "threadId": saved })).await),
+        None => {}
+    }
+    // Codex may still open it after this stops waiting, so until it answers the next turn lets go of it first.
+    let note = |with: Option<String>| drop(loaded.lock().map(|mut l| l.insert(saved.to_string(), with)));
+    note(None);
+    let mut params = thread_params(agent, key, skills);
+    params["threadId"] = json!(saved);
+    let result = request("thread/resume", params).await?;
+    note(Some(signature));
+    Ok(result["model"].as_str().map(str::to_string))
+}
+
 async fn open_thread_with<F, Fut>(
     loaded: &Mutex<HashMap<String, Option<String>>>,
     agent: &Agent,
@@ -524,9 +572,7 @@ where
     Fut: std::future::Future<Output = Result<Value, String>>,
 {
     let model_of = |result: &Value| result["model"].as_str().map(str::to_string);
-    // A change to the familiar's access or local servers opens the thread again with the new config.
-    let signature = format!("{:?}|{}{}", agent.access, skills.map_or("", |s| s.signature.as_str()), crate::local_connectors::signature(agent));
-    let opened = |id: &str| drop(loaded.lock().map(|mut l| l.insert(id.to_string(), Some(signature.clone()))));
+    let opened = |id: &str| drop(loaded.lock().map(|mut l| l.insert(id.to_string(), Some(thread_signature(agent, skills)))));
     let strict_fork = crate::checkins::is_review(key);
     let (saved, fork) = match lane.map(|l| &l.session) {
         None => (agent.session_id.as_deref(), None),
@@ -538,19 +584,8 @@ where
         return Err("codex memory review requires forking the prior chat thread".into());
     }
     if let Some(saved) = saved {
-        let open_here = loaded.lock().map(|l| l.get(saved).cloned()).unwrap_or(None);
-        match open_here {
-            Some(Some(opened_with)) if opened_with == signature => return Ok((saved.to_string(), None)),
-            // Codex keeps a thread's first config across resumes while it's subscribed, so let go
-            // of it first; the resume below subscribes again with the new config.
-            Some(_) => drop(request("thread/unsubscribe", json!({ "threadId": saved })).await),
-            None => {}
-        }
-        let mut params = thread_params(agent, key, skills);
-        params["threadId"] = json!(saved);
-        if let Ok(result) = request("thread/resume", params).await {
-            opened(saved);
-            return Ok((saved.to_string(), model_of(&result)));
+        if let Ok(model) = resume_thread_with(loaded, agent, key, saved, skills, &mut request).await {
+            return Ok((saved.to_string(), model));
         }
     }
     if let Some(main) = fork {
@@ -966,6 +1001,46 @@ mod tests {
             .unwrap();
         }
         assert_eq!(calls, ["thread/resume danger-full-access", "thread/unsubscribe ", "thread/resume workspace-write"]);
+    }
+
+    #[tokio::test]
+    async fn getting_ready_for_a_call_only_resumes_and_can_be_cut_short() {
+        let agent = Agent {
+            id: "warm-codex".into(),
+            name: "Ada".into(),
+            provider: crate::db::Provider::Codex,
+            model: None,
+            workspace: "/tmp/ada".into(),
+            access: Access::Full,
+            session_id: Some("main-thread".into()),
+            avatar: crate::db::Avatar::for_seed("warm-codex"),
+            effort: None,
+            active_model: None,
+            coven_id: None,
+            host: None,
+            created_at: 0,
+        };
+        let mut calls = Vec::new();
+        let failed = resume_thread_with(&Mutex::new(HashMap::new()), &agent, &agent.id, "main-thread", None, &mut |method, _| {
+            calls.push(method);
+            async { Err::<Value, String>("no rollout found".into()) }
+        })
+        .await;
+        assert!(failed.is_err());
+        assert_eq!(calls, ["thread/resume"], "no thread is started for a call that may never need it");
+
+        let loaded = Mutex::new(HashMap::new());
+        let mut stalled = |_: &'static str, _: Value| std::future::pending::<Result<Value, String>>();
+        let resume = resume_thread_with(&loaded, &agent, &agent.id, "main-thread", None, &mut stalled);
+        assert!(tokio::time::timeout(Duration::from_millis(5), resume).await.is_err());
+        let mut calls = Vec::new();
+        open_thread_with(&loaded, &agent, &agent.id, None, None, |method, _| {
+            calls.push(method);
+            async { Ok(json!({})) }
+        })
+        .await
+        .unwrap();
+        assert_eq!(calls, ["thread/unsubscribe", "thread/resume"], "Codex may have opened it late, with older settings");
     }
 
     #[tokio::test]

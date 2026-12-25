@@ -250,8 +250,9 @@ export function Conversation(props: {
 
   const recording = () => audio() === "listening" || audio() === "finishing";
   const dictating = () => recording() && !handsFree();
-  // What was last said on a call, until its reply can be heard.
+  // What was last said on a call, until the end of its reply can be heard.
   let unheard: { agent: string; id: number } | null = null;
+  let acknowledged = false;
   let spoken = 0;
   let started = false;
   let reading = false;
@@ -355,12 +356,22 @@ export function Conversation(props: {
 
   const tellMac = (said: typeof unheard, heard: boolean) => {
     if (!said) return;
-    if (unheard === said) unheard = null;
     void api.heard(said.agent, said.id, heard).catch(() => {});
+  };
+
+  // Once a reply is finished, the Mac waits only seconds to learn it's being heard, so say so while an
+  // earlier part plays. If the rest never starts, `dropReply` takes it back and the reply goes in the chat.
+  const hear = (answer = reply()) => {
+    if (!answer?.over || !started) return;
+    if (!acknowledged) tellMac(unheard, true);
+    acknowledged = true;
+    if (!answer.text.slice(spoken).trim()) unheard = null;
   };
 
   const dropReply = () => {
     tellMac(unheard, false);
+    unheard = null;
+    acknowledged = false;
     spoken = 0;
     started = false;
     reading = false;
@@ -462,9 +473,10 @@ export function Conversation(props: {
       }
       const sent = await api.post(agent, body, upload, said);
       if (said) {
-        unheard = { agent, id: sent.id };
+        const heard = { agent, id: sent.id };
         // The call ended while this was on its way.
-        if (disposed || id !== version) tellMac(unheard, false);
+        if (disposed || id !== version) tellMac(heard, false);
+        else unheard = heard;
       }
       if (disposed) return;
       setPendingSubmission(null);
@@ -559,21 +571,25 @@ export function Conversation(props: {
 
   const speakChunk = async (words: string) => {
     const id = ++version;
+    const said = unheard;
     reading = true;
+    started = false;
     setAudio("speaking");
     setError("");
     try {
       await device("speak", { text: words, voice: voice() || undefined, mic: (handsFree() && mic()) || undefined }, () => {
         if (id !== version) return;
         started = true;
-        if (reply()?.over) tellMac(unheard, true);
+        hear();
       });
       if (id !== version) return;
       reading = false;
       setAudio("waiting");
       advance(reply());
     } catch (e) {
-      if (id === version) failed(e);
+      if (id !== version) return;
+      unheard = said;
+      failed(e);
     }
   };
 
@@ -584,7 +600,7 @@ export function Conversation(props: {
       setError("The call ended before the reply could be read aloud.");
       return;
     }
-    if (answer.over && started) tellMac(unheard, true);
+    hear(answer);
     if (reading) return;
     const next = answer.text.slice(spoken).trim();
     if (next) {

@@ -44,8 +44,9 @@ export function createCall(chat: {
   const [prompt, setPrompt] = createSignal<number | null>(null);
   /** Who the call is with, or "" without one. */
   let agentId = "";
-  /** What was last said, until its reply can be heard. */
+  /** What was last said, until the end of its reply can be heard. */
   let unheard: number | null = null;
+  let acknowledged = false;
   let spoken = 0;
   let started = false;
   let reading = false;
@@ -53,12 +54,24 @@ export function createCall(chat: {
 
   const tell = (to: string, messageId: number | null, heard: boolean) => {
     if (messageId === null) return;
-    if (unheard === messageId) unheard = null;
     void invoke("call_heard", { agentId: to, messageId, heard }).catch(() => {});
+  };
+
+  /**
+   * Once a reply is finished, the app waits only seconds to learn it's being heard, so say so while an
+   * earlier part plays. If the rest never starts, `dropReply` takes it back and the reply goes in the chat.
+   */
+  const hear = (answer = reply()) => {
+    if (!answer?.over || !started) return;
+    if (!acknowledged) tell(agentId, unheard, true);
+    acknowledged = true;
+    if (!answer.text.slice(spoken).trim()) unheard = null;
   };
 
   const dropReply = () => {
     tell(agentId, unheard, false);
+    unheard = null;
+    acknowledged = false;
     spoken = 0;
     started = false;
     reading = false;
@@ -115,20 +128,24 @@ export function createCall(chat: {
 
   const speakChunk = async (words: string) => {
     const id = ++version;
+    const said = unheard;
     reading = true;
+    started = false;
     setPhase("speaking");
     try {
       await readAloud(words, voice(), () => {
         if (id !== version) return;
         started = true;
-        if (reply()?.over) tell(agentId, unheard, true);
+        hear();
       });
       if (id !== version) return;
       reading = false;
       setPhase("waiting");
       advance(reply());
     } catch (e) {
-      if (id === version) end(errorText(e));
+      if (id !== version) return;
+      unheard = said;
+      end(errorText(e));
     }
   };
 
@@ -148,7 +165,7 @@ export function createCall(chat: {
   const advance = (answer = reply()) => {
     if (answer === undefined) return;
     if (!answer) return end("The call ended before the reply could be read aloud.");
-    if (answer.over && started) tell(agentId, unheard, true);
+    hear(answer);
     if (reading) return;
     const next = answer.text.slice(spoken).trim();
     if (next) {
