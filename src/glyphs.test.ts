@@ -5,8 +5,11 @@ import { GLYPHS } from "./glyphs";
 
 test("every shape has a glyph that draws", () => {
   for (const { value } of SHAPES) {
-    const markup = GLYPHS[value].body({ color: "#4c7ef3", stroke: 2 });
-    expect(markup).toContain("#4c7ef3");
+    for (const detail of [true, false]) {
+      const markup = GLYPHS[value].body({ color: "#4c7ef3", stroke: 2, detail });
+      expect(markup).toContain("#4c7ef3");
+      expect(markup).not.toMatch(/NaN|undefined/);
+    }
   }
 });
 

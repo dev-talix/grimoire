@@ -1,4 +1,4 @@
-export type Shape =
+export type OutlineShape =
   | "orbit"
   | "spark"
   | "cloud"
@@ -11,6 +11,10 @@ export type Shape =
   | "cauldron"
   | "crystal"
   | "bat";
+export type FlatShape = "sprout" | "ghost" | "bloom" | "star" | "toadstool" | "frog" | "cactus" | "fox";
+export type FeltShape = "pompom" | "yeti" | "bunny" | "bear" | "cyclops" | "gremlin" | "brick" | "lamb";
+export type MachineShape = "telly" | "astro" | "toaster" | "walkie" | "handheld" | "alarm" | "rover" | "kettle";
+export type Shape = OutlineShape | FlatShape | FeltShape | MachineShape;
 export type Eyes = "pill" | "dot" | "slit";
 
 export interface Avatar {
@@ -24,7 +28,7 @@ export interface PartOption<T> {
   label: string;
 }
 
-export const SHAPES: PartOption<Shape>[] = [
+const OUTLINE: PartOption<OutlineShape>[] = [
   { value: "orbit", label: "Orbit" },
   { value: "spark", label: "Spark" },
   { value: "cloud", label: "Cloud" },
@@ -38,6 +42,49 @@ export const SHAPES: PartOption<Shape>[] = [
   { value: "crystal", label: "Crystal ball" },
   { value: "bat", label: "Bat" },
 ];
+
+const FLAT: PartOption<FlatShape>[] = [
+  { value: "sprout", label: "Sprout" },
+  { value: "ghost", label: "Ghost" },
+  { value: "bloom", label: "Bloom" },
+  { value: "star", label: "Star" },
+  { value: "toadstool", label: "Toadstool" },
+  { value: "frog", label: "Frog" },
+  { value: "cactus", label: "Cactus" },
+  { value: "fox", label: "Fox" },
+];
+
+const FELT: PartOption<FeltShape>[] = [
+  { value: "pompom", label: "Pompom" },
+  { value: "yeti", label: "Yeti" },
+  { value: "bunny", label: "Bunny" },
+  { value: "bear", label: "Bear" },
+  { value: "cyclops", label: "Cyclops" },
+  { value: "gremlin", label: "Gremlin" },
+  { value: "brick", label: "Brick" },
+  { value: "lamb", label: "Lamb" },
+];
+
+const MACHINES: PartOption<MachineShape>[] = [
+  { value: "telly", label: "Telly" },
+  { value: "astro", label: "Astro" },
+  { value: "toaster", label: "Toaster" },
+  { value: "walkie", label: "Walkie-talkie" },
+  { value: "handheld", label: "Handheld" },
+  { value: "alarm", label: "Alarm clock" },
+  { value: "rover", label: "Rover" },
+  { value: "kettle", label: "Kettle" },
+];
+
+/** The shapes by how they're drawn, in the order the studio lists them. */
+export const SHAPE_STYLES: { value: string; label: string; shapes: PartOption<Shape>[] }[] = [
+  { value: "outline", label: "Outline", shapes: OUTLINE },
+  { value: "flat", label: "Flat", shapes: FLAT },
+  { value: "felt", label: "Felt", shapes: FELT },
+  { value: "machines", label: "Machines", shapes: MACHINES },
+];
+
+export const SHAPES: PartOption<Shape>[] = SHAPE_STYLES.flatMap((style) => style.shapes);
 
 export const EYES: PartOption<Eyes>[] = [
   { value: "pill", label: "Pills" },

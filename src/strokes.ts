@@ -3,6 +3,8 @@
 export interface GlyphStyle {
   color: string;
   stroke: number;
+  /** Drawn large enough for fine detail like fur to show. */
+  detail: boolean;
 }
 
 export const outlined = (s: GlyphStyle) =>

@@ -1,0 +1,136 @@
+/* Flat, felt and machine shapes. Most moves come from styles.css: the shared hop, shake and glance, and the
+   antenna, bulb and ear parts these shapes reuse. This file adds a squish on a fidget and the odd parts. */
+.solid.fidget .bot-body {
+  transform-origin: 50% 100%;
+  animation: bot-squish 620ms cubic-bezier(0.3, 0.7, 0.3, 1);
+}
+
+/* Googly pupils slide further than the eye on a glance. */
+.eye-pupil {
+  transition: transform 280ms cubic-bezier(0.3, 0.7, 0.3, 1);
+}
+
+.glance-l .eye-pupil {
+  transform: translateX(-1.4px);
+}
+
+.glance-r .eye-pupil {
+  transform: translateX(1.4px);
+}
+
+.g-petals,
+.g-toast,
+.g-bells {
+  transform-box: fill-box;
+  transform-origin: center;
+  transition: transform 420ms cubic-bezier(0.3, 0.7, 0.3, 1);
+}
+
+/* A pair of antennas droops less than a single one, or the far side dips behind the head. */
+.shape-telly.mood-concerned .g-antenna,
+.shape-cyclops.mood-concerned .g-antenna {
+  transform: rotate(12deg);
+}
+
+/* Ghost and yeti: sway while working. Pompom and lamb: wobble like jelly on a fidget. */
+.shape-ghost.mood-working .bot-body,
+.shape-yeti.mood-working .bot-body {
+  transform-origin: 50% 100%;
+  animation: bot-slosh 1.8s ease-in-out infinite;
+}
+
+.shape-pompom.fidget .bot-body,
+.shape-lamb.fidget .bot-body {
+  animation: bot-jelly 900ms ease-in-out;
+}
+
+/* Bloom: the petals turn a notch on a fidget and keep turning while working. */
+.shape-bloom.fidget .g-petals {
+  transform: rotate(45deg);
+}
+
+.shape-bloom.mood-working .g-petals {
+  animation: fam-petals 9s linear infinite;
+}
+
+@keyframes fam-petals {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Star: twinkles on a fidget, spins when happy. */
+.shape-star.fidget .bot-body {
+  transform-origin: center;
+  animation: bot-twinkle 700ms ease-in-out;
+}
+
+.shape-star.mood-happy .bot-body {
+  transform-origin: center;
+  animation: bot-twirl 760ms cubic-bezier(0.3, 0.7, 0.3, 1);
+}
+
+/* Toaster: the toast bobs while working, pops up when happy, sinks when concerned. */
+.shape-toaster.mood-working .g-toast {
+  animation: fam-toast 2.6s ease-in-out infinite;
+}
+
+@keyframes fam-toast {
+  0%,
+  55%,
+  100% {
+    transform: translateY(5px);
+  }
+  70% {
+    transform: translateY(-5px);
+  }
+  85% {
+    transform: translateY(-2px);
+  }
+}
+
+.shape-toaster.mood-happy .g-toast {
+  transform: translateY(-4px);
+}
+
+.shape-toaster.mood-concerned .g-toast {
+  transform: translateY(9px);
+}
+
+/* Alarm clock: the bells ring on a fidget, while working and when happy. */
+.shape-alarm.fidget .g-bells,
+.shape-alarm.mood-happy .g-bells {
+  animation: fam-ring 300ms ease-in-out 2;
+}
+
+.shape-alarm.mood-working .g-bells {
+  animation: fam-ring 600ms ease-in-out infinite;
+}
+
+@keyframes fam-ring {
+  25% {
+    transform: rotate(-5deg);
+  }
+  75% {
+    transform: rotate(5deg);
+  }
+}
+
+/* Kettle: steams while working. */
+.shape-kettle.mood-working .g-kettle-steam {
+  animation: fam-kettle-steam 1.6s ease-out infinite;
+}
+
+@keyframes fam-kettle-steam {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  40% {
+    opacity: 0.9;
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}

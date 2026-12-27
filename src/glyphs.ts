@@ -3,10 +3,14 @@ import { bat } from "./familiars/bat";
 import { candle } from "./familiars/candle";
 import { cauldron } from "./familiars/cauldron";
 import { crystal } from "./familiars/crystal";
+import { felts } from "./familiars/felt";
+import { flat } from "./familiars/flat";
+import { machines } from "./familiars/machines";
 import { owl } from "./familiars/owl";
 import { tome } from "./familiars/tome";
 import { lineOnly, outlined, type GlyphStyle } from "./strokes";
 
+/** Where the eyes sit. The same `left` and `right` means a single eye. */
 export interface EyeAnchor {
   left: number;
   right: number;
@@ -17,6 +21,10 @@ export interface EyeAnchor {
 export interface Glyph {
   body: (s: GlyphStyle) => string;
   eyes: EyeAnchor;
+  /** The eye color for a body color. Only solid shapes set it: an outline's eyes match its lines. */
+  eyeColor?: (color: string) => string;
+  /** Eyes with pupils that look around. */
+  googly?: boolean;
 }
 
 const moon = (s: GlyphStyle, begin: string) => {
@@ -63,4 +71,7 @@ export const GLYPHS: Record<Shape, Glyph> = {
   cauldron,
   crystal,
   bat,
+  ...flat,
+  ...felts,
+  ...machines,
 };

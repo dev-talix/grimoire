@@ -1,7 +1,8 @@
-/* One file per familiar shape, loaded after styles.css so they can reuse its keyframes. */
+/* One file per outline shape and one for the flat, felt and machine shapes, loaded after styles.css so they can reuse its keyframes. */
 @import "./owl.css";
 @import "./candle.css";
 @import "./tome.css";
 @import "./cauldron.css";
 @import "./crystal.css";
 @import "./bat.css";
+@import "./solid.css";

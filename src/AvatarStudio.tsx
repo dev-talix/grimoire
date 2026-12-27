@@ -1,8 +1,9 @@
-import { createSignal, For, onCleanup } from "solid-js";
+import { createMemo, createSignal, For, onCleanup } from "solid-js";
 import BotAvatar, { type Mood } from "./BotAvatar";
-import { EYES, PALETTE, SHAPES, isHexColor, randomAvatar, type Avatar, type PartOption } from "./avatar";
+import { EYES, PALETTE, SHAPE_STYLES, isHexColor, randomAvatar, type Avatar, type PartOption, type Shape } from "./avatar";
 import { ShuffleIcon } from "./icons";
 import { rovingRadioKey } from "./roving";
+import { Segmented } from "./ui";
 
 type PartKey = "shape" | "eyes";
 
@@ -66,17 +67,32 @@ export default function AvatarStudio(props: { avatar: Avatar; name: string; onCh
   const custom = () => !PALETTE.some((p) => p.value === props.avatar.color);
   const setColor = (color: string) => isHexColor(color) && props.onChange({ ...props.avatar, color: color.toLowerCase() });
   let colorGroup!: HTMLDivElement;
+  const style = createMemo(() => SHAPE_STYLES.find((s) => s.shapes.some((shape) => shape.value === props.avatar.shape)) ?? SHAPE_STYLES[0]);
+  // The shape last worn in each style, so looking at another style and coming back changes nothing.
+  const worn: Record<string, Shape> = {};
+  const change = (next: Avatar) => {
+    worn[style().value] = props.avatar.shape;
+    props.onChange(next);
+  };
+  const setStyle = (next: string) => {
+    if (next === style().value) return;
+    change({ ...props.avatar, shape: worn[next] ?? SHAPE_STYLES.find((s) => s.value === next)!.shapes[0].value });
+  };
 
   return (
     <div class="studio">
       <div class="studio-stage">
         <BotAvatar avatar={props.avatar} size={112} fluid mood={previewMood()} label={`${props.name || "New familiar"} avatar`} />
-        <button type="button" class="ghost small" onClick={() => props.onChange(randomAvatar())}>
+        <button type="button" class="ghost small" onClick={() => change(randomAvatar())}>
           <ShuffleIcon /> Shuffle
         </button>
       </div>
       <div class="studio-controls">
-        <PartRow title="Shape" part="shape" options={SHAPES} avatar={props.avatar} onChange={props.onChange} />
+        <div class="studio-row">
+          <span class="studio-label">Style</span>
+          <Segmented label="Style" value={style().value} options={SHAPE_STYLES} onChange={setStyle} />
+        </div>
+        <PartRow title="Shape" part="shape" options={style().shapes} avatar={props.avatar} onChange={props.onChange} />
         <PartRow title="Eyes" part="eyes" options={EYES} avatar={props.avatar} onChange={props.onChange} />
         <div ref={colorGroup} class="studio-row" role="radiogroup" aria-label="Color">
           <span class="studio-label">Color</span>
