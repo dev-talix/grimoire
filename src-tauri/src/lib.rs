@@ -1094,6 +1094,7 @@ pub fn run() {
             notify::notification_settings,
             notify::save_notification_settings,
             tray::set_open_agent,
+            tray::set_menu_faces,
             tray::menu_bar_visible,
             tray::set_menu_bar_visible,
             budgets::list_budgets,

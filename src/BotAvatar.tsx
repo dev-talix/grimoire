@@ -1,6 +1,6 @@
 import { createMemo, createSignal, Match, onCleanup, onSettled, Show, Switch } from "solid-js";
 import { onCue } from "./animator";
-import { luminance, shade, type Avatar, type Eyes } from "./avatar";
+import { inkFor, luminance, shade, type Avatar, type Eyes } from "./avatar";
 import { GLYPHS } from "./glyphs";
 
 export type Mood = "idle" | "working" | "happy" | "concerned";
@@ -59,14 +59,23 @@ export default function BotAvatar(props: {
   mood?: Mood;
   fluid?: boolean;
   alive?: boolean;
+  /** Filled with its color, which reads better than an outline at menu size. */
+  solid?: boolean;
   label?: string;
 }) {
   const size = () => props.size ?? 32;
   const stroke = () => (size() >= 72 ? 3 : size() >= 40 ? 2.4 : 1.8);
-  const deep = createMemo(() => luminance(props.avatar.color) < 0.08);
-  const color = createMemo(() => (luminance(props.avatar.color) > 0.4 ? shade(props.avatar.color, -0.2) : props.avatar.color));
+  const deep = createMemo(() => !props.solid && luminance(props.avatar.color) < 0.08);
+  const color = createMemo(() => {
+    const light = luminance(props.avatar.color);
+    // A solid one sits on a light or a dark menu, so a near-black has to stand out on both.
+    if (props.solid && light < 0.12) return shade(props.avatar.color, 0.3);
+    return light > 0.4 ? shade(props.avatar.color, -0.2) : props.avatar.color;
+  });
+  const eyeColor = () => (props.solid ? inkFor(color()) : color());
   const glyph = createMemo(() => GLYPHS[props.avatar.shape]);
-  const body = createMemo(() => glyph().body({ color: color(), stroke: stroke() }));
+  const body = createMemo(() => glyph().body({ color: color(), stroke: stroke(), solid: props.solid }));
+  const eyeScale = () => glyph().eyes.scale * (props.solid ? 1.25 : 1);
   const mood = (): Mood => props.mood ?? (props.working ? "working" : "idle");
   const floating = () => mood() === "working" && !reducedMotion();
 
@@ -136,10 +145,10 @@ export default function BotAvatar(props: {
                     <Eye
                       x={glyph().eyes.left}
                       y={glyph().eyes.y}
-                      k={glyph().eyes.scale}
+                      k={eyeScale()}
                       kind={props.avatar.eyes}
                       mood={mood()}
-                      color={color()}
+                      color={eyeColor()}
                       side={-1}
                     />
                   </g>
@@ -147,10 +156,10 @@ export default function BotAvatar(props: {
                     <Eye
                       x={glyph().eyes.right}
                       y={glyph().eyes.y}
-                      k={glyph().eyes.scale}
+                      k={eyeScale()}
                       kind={props.avatar.eyes}
                       mood={mood()}
-                      color={color()}
+                      color={eyeColor()}
                       side={1}
                     />
                   </g>

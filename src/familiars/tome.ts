@@ -1,5 +1,5 @@
 import type { Glyph } from "../glyphs";
-import { lineOnly, outlined } from "../strokes";
+import { filled, lineOnly, outlined } from "../strokes";
 
 // Closed grimoire standing upright: the page block peeks out right and below the cover, a spine with
 // head and tail bands on the left, and a bookmark ribbon hanging below the page block.
@@ -8,7 +8,7 @@ import { lineOnly, outlined } from "../strokes";
 export const tome: Glyph = {
   body: (s) =>
     `<g class="g-tome-tail"><path class="g-tome-ribbon" d="M35 59v7l2-1.8 2 1.8v-7" ${outlined(s)}/></g>` +
-    `<path d="M46 11h5a3 3 0 0 1 3 3v42a3 3 0 0 1-3 3H17a3 3 0 0 1-3-3v-1H46z" fill="${s.color}" fill-opacity="0.12"/>` +
+    `<path d="M46 11h5a3 3 0 0 1 3 3v42a3 3 0 0 1-3 3H17a3 3 0 0 1-3-3v-1H46z" ${filled(s)}/>` +
     `<path d="M46 11h5a3 3 0 0 1 3 3v42a3 3 0 0 1-3 3H17a3 3 0 0 1-3-3v-1" ${lineOnly(s)}/>` +
     `<path d="M50 14.5V55H18" ${lineOnly(s, 0.45)}/>` +
     `<path class="g-tome-leaf" d="M54 21q3-3.5 7-3" ${lineOnly(s, 0.85)}/>` +

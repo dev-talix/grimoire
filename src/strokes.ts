@@ -3,10 +3,14 @@
 export interface GlyphStyle {
   color: string;
   stroke: number;
+  /** Fills the body with its color instead of tinting it. */
+  solid?: boolean;
 }
 
+export const filled = (s: GlyphStyle) => `fill="${s.color}" fill-opacity="${s.solid ? 1 : 0.12}"`;
+
 export const outlined = (s: GlyphStyle) =>
-  `stroke="${s.color}" stroke-width="${s.stroke}" vector-effect="non-scaling-stroke" stroke-linecap="round" stroke-linejoin="round" fill="${s.color}" fill-opacity="0.12"`;
+  `stroke="${s.color}" stroke-width="${s.stroke}" vector-effect="non-scaling-stroke" stroke-linecap="round" stroke-linejoin="round" ${filled(s)}`;
 
 export const lineOnly = (s: GlyphStyle, opacity = 1) =>
   `stroke="${s.color}" stroke-opacity="${opacity}" stroke-width="${s.stroke}" vector-effect="non-scaling-stroke" stroke-linecap="round" stroke-linejoin="round" fill="none"`;

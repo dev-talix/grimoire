@@ -942,6 +942,8 @@ export const api = {
   mainReady: () => invoke<string | null>("main_ready"),
   /** Tells the menu bar which familiar's chat the main window shows. */
   setOpenAgent: (agentId: string | null) => invoke<void>("set_open_agent", { agentId }),
+  /** Gives the menu bar's menu each familiar's face, as base64 PNGs by familiar id. */
+  setMenuFaces: (faces: Record<string, string>) => invoke<void>("set_menu_faces", { faces }),
   listBudgets: () => invoke<Budgets.BudgetStatus[]>("list_budgets"),
   setBudget: (agentId: string, budget: Budgets.Budget | null) => invoke<void>("set_budget", { agentId, budget }),
   getPlanGuard: () => invoke<Budgets.PlanGuard>("get_plan_guard"),
