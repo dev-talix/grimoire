@@ -501,8 +501,8 @@ fn dock_edge(state: State<AppState>) -> Option<dock::Edge> {
 }
 
 #[tauri::command]
-fn dock_resize(app: AppHandle, state: State<AppState>, width: f64, height: f64, focus: bool) -> Result<(), String> {
-    state.dock.resize(&app, width, height, focus)
+fn dock_resize(app: AppHandle, state: State<AppState>, width: f64, height: f64, focus: bool, at_edge: bool) -> Result<(), String> {
+    state.dock.resize(&app, width, height, focus, at_edge)
 }
 
 #[tauri::command]
@@ -1000,6 +1000,10 @@ pub fn run() {
             dock_resize,
             dock::dock_hidden,
             dock::set_dock_hidden,
+            dock::dock_order,
+            dock::set_dock_order,
+            dock::dock_autohide,
+            dock::set_dock_autohide,
             dock::dock_hide,
             show_main,
             quick::quick_hide,

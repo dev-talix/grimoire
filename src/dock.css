@@ -51,6 +51,20 @@ html.dock-window #root {
   transform: none;
 }
 
+/* Tucked away, the rail slides off its edge. The window only shrinks to a strip after it's gone. */
+.dock[data-edge="right"] {
+  --stow: calc(100% + 20px);
+}
+
+.dock[data-edge="left"] {
+  --stow: calc(-100% - 20px);
+}
+
+.dock.stowed .dock-rail {
+  opacity: 0;
+  transform: translateX(var(--stow));
+}
+
 .dock-agent {
   position: relative;
   width: 40px;
@@ -79,6 +93,18 @@ html.dock-window #root {
 
 .dock.entered .dock-agent:active {
   transform: scale(0.95);
+}
+
+/* The button under the pointer follows it exactly, so it skips the spring. */
+.dock .dock-agent.dragging {
+  z-index: 1;
+  cursor: grabbing;
+  transition: none;
+}
+
+/* Let go off the rail and the familiar leaves the dock. */
+.dock .dock-agent.away {
+  opacity: 0.4;
 }
 
 .dock-agent.active {
