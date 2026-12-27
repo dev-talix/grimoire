@@ -378,8 +378,9 @@ export default function Dock() {
                 style={{ "--agent": agent.avatar.color, "--stagger": `${index() * 35}ms` }}
                 aria-label={`${agent.name}, ${status(agent)}`}
                 aria-pressed={selected() === agent.id && panelVisible() ? "true" : "false"}
-                onClick={() => {
-                  if (!skipClick) void open(agent.id);
+                onClick={(e) => {
+                  // The keyboard and VoiceOver click with no press before them, so there's no drag to skip.
+                  if (!skipClick || !e.detail) void open(agent.id);
                   skipClick = false;
                 }}
                 onPointerDown={(e) => onGrab(agent, e)}
