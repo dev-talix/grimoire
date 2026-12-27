@@ -4,6 +4,61 @@ import { inkFor } from "./avatar";
 import { api, errorText, onEvent, onMountAsync, type Agent, type ApprovalDecision, type ApprovalRequest } from "./api";
 import { Shield } from "./Shield";
 
+/** Where the person types a password or key a familiar asked for. The card stays until it's handed over. */
+function SecretForm(props: { request: ApprovalRequest; onGiven: () => void; onDeny: () => void }) {
+  const login = () => props.request.secret!.kind === "login";
+  const [username, setUsername] = createSignal(props.request.secret!.username ?? "");
+  const [value, setValue] = createSignal("");
+  const [save, setSave] = createSignal(true);
+  const [busy, setBusy] = createSignal(false);
+  const [error, setError] = createSignal("");
+  const give = async (e: SubmitEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      await api.giveRequestedSecret(props.request.id, username() || null, value(), save());
+      props.onGiven();
+    } catch (err) {
+      setError(errorText(err));
+      setBusy(false);
+    }
+  };
+  return (
+    <form class="approval-secret" onSubmit={give}>
+      <Show when={login()}>
+        <label>
+          <span>Username or email</span>
+          <input value={username()} autocomplete="off" spellcheck={false} onInput={(e) => setUsername(e.currentTarget.value)} />
+        </label>
+      </Show>
+      <label>
+        <span>{login() ? "Password" : "API key"}</span>
+        <input type="password" value={value()} autocomplete="off" onInput={(e) => setValue(e.currentTarget.value)} />
+      </label>
+      <label class="approval-save">
+        <input type="checkbox" checked={save()} onChange={(e) => setSave(e.currentTarget.checked)} />
+        <span>Save to my vault as {props.request.secret!.name}</span>
+      </label>
+      <p class="approval-detail">{save() ? "The model never sees it." : "Grimoire won't keep it. The model never sees it."}</p>
+      <Show when={error()}>
+        <p class="error-box" role="alert">
+          {error()}
+        </p>
+      </Show>
+      <div class="approval-actions">
+        <button type="button" class="ghost small" onClick={props.onDeny}>
+          Not now
+        </button>
+        <span class="spacer" />
+        <button type="submit" class="primary small" disabled={busy() || !value().trim()}>
+          {save() ? "Save and use once" : "Use once"}
+        </button>
+      </div>
+    </form>
+  );
+}
+
 /** Familiars' requests that wait on the person, shown in the corner until answered or timed out. */
 export default function Approvals(props: { agents: Agent[] }) {
   const [requests, setRequests] = createSignal<ApprovalRequest[]>([]);
@@ -46,20 +101,25 @@ export default function Approvals(props: { agents: Agent[] }) {
                       </Show>
                     </div>
                   </div>
-                  <div class="approval-actions">
-                    <button class="ghost small" onClick={() => void answer(request, "deny")}>
-                      Deny
-                    </button>
-                    <span class="spacer" />
-                    <Show when={request.canRemember}>
-                      <button class="ghost small" onClick={() => void answer(request, "always")}>
-                        Always allow
+                  <Show
+                    when={!request.secret}
+                    fallback={<SecretForm request={request} onGiven={() => drop(request.id)} onDeny={() => void answer(request, "deny")} />}
+                  >
+                    <div class="approval-actions">
+                      <button class="ghost small" onClick={() => void answer(request, "deny")}>
+                        Deny
                       </button>
-                    </Show>
-                    <button class="primary small" onClick={() => void answer(request, "once")}>
-                      Allow once
-                    </button>
-                  </div>
+                      <span class="spacer" />
+                      <Show when={request.canRemember}>
+                        <button class="ghost small" onClick={() => void answer(request, "always")}>
+                          Always allow
+                        </button>
+                      </Show>
+                      <button class="primary small" onClick={() => void answer(request, "once")}>
+                        Allow once
+                      </button>
+                    </div>
+                  </Show>
                 </div>
               );
             }}

@@ -370,6 +370,7 @@ impl Runtime {
 
     pub async fn stop(self: &Arc<Self>, agent_id: &str) -> Result<(), String> {
         self.drain_queue(agent_id, &TurnOutcome::Stopped)?;
+        crate::permissions::withdraw_secrets(agent_id);
         match self.db.get_agent(agent_id)? {
             Some(agent) if agent.provider.text_only() => {
                 self.local.stop(agent_id);

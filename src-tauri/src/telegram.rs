@@ -1432,7 +1432,7 @@ mod tests {
     async fn approvals_get_a_heads_up_without_buttons_and_runs_follow_the_notification_settings() {
         let s = setup().await;
         familiar(&s.db, "ada", "Ada");
-        let request = Request { id: "r1".into(), agent_id: "ada".into(), kind: "command", title: "Ada wants to run a command".into(), detail: "git push".into(), can_remember: true };
+        let request = Request { id: "r1".into(), agent_id: "ada".into(), kind: "command", title: "Ada wants to run a command".into(), detail: "git push".into(), can_remember: true, secret: None };
         assert_eq!(s.telegram.approval_text(&request), None, "nothing goes out before pairing");
         paired(&s).await;
         assert_eq!(s.telegram.approval_text(&request), Some((1, "Ada needs your OK: git push. Open Grimoire to answer.".into())));

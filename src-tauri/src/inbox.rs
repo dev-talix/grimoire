@@ -191,11 +191,15 @@ pub fn recommend(request: &Request) -> &'static str {
 
 pub fn approval_item(request: &Request) -> InboxItem {
     let option = |value: &str, label: &str| InboxOption { value: value.into(), label: label.into() };
-    let mut options = vec![option("once", "Allow once")];
+    let mut options = Vec::new();
+    // A secret is typed into its card on the Mac, so the inbox can only turn it down.
+    if request.secret.is_none() {
+        options.push(option("once", "Allow once"));
+    }
     if request.can_remember {
         options.push(option("always", "Always allow"));
     }
-    options.push(option("deny", "Deny"));
+    options.push(option("deny", if request.secret.is_some() { "Not now" } else { "Deny" }));
     InboxItem {
         id: request.id.clone(),
         kind: request.kind.into(),
@@ -408,7 +412,7 @@ mod tests {
     }
 
     fn request(kind: &'static str, detail: &str, can_remember: bool) -> Request {
-        Request { id: "r".into(), agent_id: "a~chat".into(), kind, title: "a wants to".into(), detail: detail.into(), can_remember }
+        Request { id: "r".into(), agent_id: "a~chat".into(), kind, title: "a wants to".into(), detail: detail.into(), can_remember, secret: None }
     }
 
     #[test]
@@ -432,5 +436,8 @@ mod tests {
         let item = approval_item(&request("vault", "", true));
         assert_eq!(item.options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>(), ["Allow once", "Always allow", "Deny"]);
         assert_eq!(item.created_at, None);
+        let secret = crate::approvals::NewSecret { kind: crate::vault::Kind::ApiKey, name: "OpenAI".into(), site: None, username: None, unsaved: Default::default() };
+        let item = approval_item(&Request { secret: Some(secret), ..request("secret", "", false) });
+        assert_eq!(item.options.iter().map(|o| o.value.as_str()).collect::<Vec<_>>(), ["deny"], "there's nowhere to type it here");
     }
 }

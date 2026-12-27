@@ -133,6 +133,12 @@ pub fn install(app: AppHandle, db: Arc<Db>, approvals: Arc<Approvals>) {
     let _ = GATE.set(Gate { app, db, approvals });
 }
 
+pub fn withdraw_secrets(agent_id: &str) {
+    if let Some(gate) = GATE.get() {
+        gate.approvals.withdraw_secrets(agent_id);
+    }
+}
+
 /// Whether familiars' commands go through approvals at all.
 pub fn active() -> bool {
     GATE.get().is_some_and(|gate| load(&gate.db).mode != Mode::Off)
@@ -171,6 +177,7 @@ pub async fn check_command_in(agent_id: &str, command: &str, folder: Option<&str
         // An allow rule can't beat a matching "always ask" rule, so offering "Always allow" would be a lie.
         // Nor can one keep the folder.
         can_remember: folder.is_none() && !matches(&permissions, RuleKind::Ask, command),
+        secret: None,
     };
     match gate.approvals.ask(&gate.app, request).await {
         Decision::Always if folder.is_none() => {
@@ -195,7 +202,7 @@ pub async fn confirm(agent_id: &str, kind: &'static str, wants_to: &str, detail:
     let Some(gate) = GATE.get() else { return false };
     let title = format!("{} wants to {wants_to}", name_of(gate, agent_id));
     let detail = if detail.trim().is_empty() { "It didn't say which.".into() } else { detail };
-    let request = approvals::Request { id, agent_id: agent_id.to_string(), kind, title, detail, can_remember: false };
+    let request = approvals::Request { id, agent_id: agent_id.to_string(), kind, title, detail, can_remember: false, secret: None };
     gate.approvals.ask(&gate.app, request).await != Decision::Deny
 }
 

@@ -1992,6 +1992,7 @@ mod tests {
             title: "Ada wants to run a command".into(),
             detail: "ls".into(),
             can_remember: true,
+            secret: None,
         });
         let (address, token) = paired(&s).await;
         let (_, body) = call(&address, "GET", "/api/inbox", Some(&token), None).await;

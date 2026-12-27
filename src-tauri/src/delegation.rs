@@ -317,6 +317,7 @@ where
         title: format!("{} wants to {verb} {target}", asker.name),
         detail: preview(message),
         can_remember: false,
+        secret: None,
     };
     match approve(request).await {
         Decision::Deny => {
@@ -958,6 +959,7 @@ pub fn incoming(
         title: format!("{asker} wants to {} {}", kind.as_str(), target.name),
         detail: preview(&message),
         can_remember: false,
+        secret: None,
     });
     let (chat_id, db, here_name) = (chat.clone(), db.clone(), target.name.clone());
     let turn = Box::pin(async move {

@@ -864,6 +864,7 @@ async fn delegate(ctx: &crate::tools::Context, chief: &str, args: &Value) -> Res
             title: format!("{chief_name}, your chief of staff, wants to hand {} a task", worker.name),
             detail: worker_brief(&chief_name, &handoff.run.goal, &task.task),
             can_remember: false,
+            secret: None,
         };
         if ctx.approvals.ask(&ctx.app, request).await == Decision::Deny {
             set_task(db, &task.id, "denied", Some("The person didn't allow this handoff."))?;
@@ -930,6 +931,7 @@ async fn route(ctx: &crate::tools::Context, caller: &str, goal: &str) -> Result<
             title: format!("{} wants to send a goal to {}", asker.name, chief.name),
             detail: goal.to_owned(),
             can_remember: false,
+            secret: None,
         };
         if ctx.approvals.ask(&ctx.app, request).await == Decision::Deny {
             return Err("The person declined this goal.".into());

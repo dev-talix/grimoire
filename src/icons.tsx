@@ -110,6 +110,15 @@ export const KeyIcon = () => (
   </Icon>
 );
 
+export const PasskeyIcon = () => (
+  <Icon>
+    <circle cx="6" cy="5" r="2.6" />
+    <path d="M1.8 13.5c0-2.6 1.8-4.2 4.2-4.2.8 0 1.6.2 2.2.5" />
+    <circle cx="11.8" cy="8.8" r="1.9" />
+    <path d="M11.8 10.7v3.6M11.8 12.6h1.5" />
+  </Icon>
+);
+
 export const CardIcon = () => (
   <Icon>
     <rect x="1.8" y="3.5" width="12.4" height="9" rx="1.6" />
