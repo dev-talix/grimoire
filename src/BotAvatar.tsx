@@ -22,7 +22,8 @@ const GOOGLY: Record<Eyes, { rx: number; ry: number; pupil: number }> = {
 /** `side` tilts a worried eye outward. A lone eye has side 0 and stays level. */
 function Eye(props: { x: number; y: number; k: number; kind: Eyes; mood: Mood; color: string; side: -1 | 0 | 1; googly?: boolean }) {
   const k = () => props.k;
-  const googly = () => GOOGLY[props.kind];
+  // An eye style from a newer version draws as pills, like it does on the other shapes.
+  const googly = () => GOOGLY[props.kind] ?? GOOGLY.pill;
   return (
     <Switch>
       <Match when={props.mood === "happy"}>
