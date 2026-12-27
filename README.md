@@ -149,8 +149,8 @@ warning. You don't need Bun or Rust.
 
 On first launch, a setup wizard checks for the Codex and Claude command-line tools. It can install
 either one: Claude with Anthropic's installer, and Codex with Homebrew, or npm when Homebrew isn't
-there. "Sign in" opens Terminal to run `codex login` or `claude auth login`. Once one of them is
-signed in, pick a starter familiar (Researcher, Writer, Code helper, or Planner) and Grimoire
+there. Choose **Sign in** and finish in your browser. Grimoire checks the account again
+automatically. Pick a starter familiar (Researcher, Writer, Code helper, or Planner) and Grimoire
 summons it with workspace-only access. "Skip setup" goes straight to the summon form.
 
 <table>
@@ -166,23 +166,24 @@ version. Turn this off in Settings, Updates.
 
 ## Models and plans
 
-Open **Settings > Models & plans** to check your Codex and Claude sign-ins, see the plan and
-limits each tool reports, and pick a default provider for new familiars on this Mac. Sign in
-through Terminal, then click **Refresh**. Claude reports limits after a turn. The default
-doesn't change existing familiars or the billing method. Claude's **API key** setting still
+Open **Settings > Models & plans > Accounts** to see connected providers and their limits.
+Select a row for the version, setup instructions or Claude billing. Choose **Sign in** to
+start the provider's login. If the browser doesn't open, use **Copy sign-in link** when
+available. **Cancel** stops the pending login.
+
+The default provider applies only to new familiars on this Mac. Claude's **API key** setting
 uses your environment and can incur separate charges. See [Claude billing](#how-it-works).
 
 **Antigravity, Grok Build, OpenCode and Muse Code** work with files, commands, images, Grimoire's
 tools and hosted connectors too, on the subscription or keys you use them with. Install the ones you
-want, click **Sign in** on their rows in Models & plans, then click **Refresh**. OpenCode 1 and 2 both
-work. See [what's different about them](#other-coding-agents).
+want and click **Sign in** on their rows in Models & plans. For OpenCode 2, use
+`/connect` in OpenCode and refresh Accounts. See [how the agents differ](#other-coding-agents).
 
-For **chat providers via OpenCode**, install [OpenCode](https://opencode.ai) on this Mac.
-In **Settings > Models & plans**, search for OpenCode Zen, Google Gemini, xAI Grok, DeepSeek,
-OpenRouter, Mistral, Groq, Moonshot AI, Z.AI or MiniMax. Choose **Connect**, finish signing in
-through Terminal, then click **Refresh**. Zen also lists some free models without sign-in.
-OpenCode stores your credentials. Grimoire ignores
-API keys in its environment for these chats.
+For **chat providers via OpenCode**, install [OpenCode](https://opencode.ai) 1 on this Mac.
+In **Settings > Models & plans > Cloud chat**, search for OpenCode Zen, Google Gemini, xAI Grok,
+DeepSeek, OpenRouter, Mistral, Groq, Moonshot AI, Z.AI or MiniMax. Choose **Connect** and
+follow the prompts. Zen also lists some free models without sign-in.
+OpenCode stores your credentials. Grimoire ignores API keys in its environment for these chats.
 
 Summon a familiar and choose a provider and model. To switch models, click the model name
 below the chat box and search by name or ID. OpenCode sends the provider your message,
@@ -213,7 +214,7 @@ finish or stop it first. A helper that's already running finishes on the old pro
 
 ### Other providers
 
-For **ACP agents**, open **Settings > Models & plans > Browse agents**. Search the
+For **ACP agents**, open **Settings > Models & plans > ACP > Browse agents**. Search the
 [ACP Registry](https://agentclientprotocol.com/get-started/registry) or choose **Local ACP command**.
 Review the executable and arguments before adding it. Install the executable or package runner
 on this Mac and sign in through Terminal. Registry entries that use `npx` or `uvx` can download
@@ -232,8 +233,8 @@ active turns when you save. Removing an agent stops its familiars until you sele
 agent and grant access again.
 Backups omit the commands and imported ACP familiars start disabled.
 
-For **GitHub Copilot**, install [OpenCode](https://opencode.ai), choose **Sign in** in Models & plans,
-select GitHub Copilot in Terminal and finish signing in with GitHub. Refresh and choose a named model.
+For **GitHub Copilot**, install [OpenCode](https://opencode.ai) 1, choose **Sign in** on the
+GitHub Copilot row and enter the device code on GitHub.com. Then choose a named model.
 Grimoire checks the GitHub sign-in and the tool permissions before sending text. If it can't verify
 either one, the chat pauses. The model receives your text, recent chat history and the familiar's
 memory. It can't use attachments, workspace tools or remote hosts. Grimoire doesn't have a Copilot
@@ -241,6 +242,7 @@ usage meter. Check [GitHub's usage limits](https://docs.github.com/en/copilot/co
 before enabling paid usage beyond your allowance.
 
 For local chat, download a chat model in Ollama or LM Studio and start its local server.
+Check **Settings > Models & plans > Local** to see which models are available.
 You can skip first-run setup. Summon a familiar, select the provider, then choose a downloaded
 model. Use the model name below the chat box to change models on that provider.
 
@@ -935,8 +937,10 @@ Settings, Usage shows your plan limits and what Grimoire itself used:
 
 - **Codex**: the 5-hour and weekly limits from `account/rateLimits/read`. Opening the page starts
   `codex app-server` if it isn't running; it stops again after 10 idle minutes.
-- **Claude**: Claude only reports limits while it replies (`rate_limit_event`), so the page shows the
-  latest snapshot and how old it is.
+- **Claude** reports limits while it replies. After a reset, Grimoire waits for a new
+  `rate_limit_event` before showing that limit again.
+- **Gemini** shows the five-hour and weekly limits that Antigravity reports through
+  `agy usage --json`. Google Gemini API keys in Cloud chat have separate usage.
 - **Grimoire, last 7 days**: tokens per turn, input and output together, by source (you, rituals,
   spells) or by familiar, with a daily chart and a table of the numbers.
 

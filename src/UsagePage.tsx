@@ -3,7 +3,7 @@ import BotAvatar from "./BotAvatar";
 import { api, errorText, relativeTime, type Agent, type PlanLimits } from "./api";
 import { RefreshIcon } from "./icons";
 import { Page, Segmented } from "./ui";
-import { claudeWindows, codexWindows, compact, ORIGINS, since, summarize, type LimitWindow, type Origin, type UsageRow } from "./usage";
+import { claudeWindows, codexWindows, compact, currentWindows, ORIGINS, since, summarize, usedPercent, type LimitWindow, type Origin, type UsageRow } from "./usage";
 import { BudgetBar, PlanGuardSetting } from "./BudgetControls";
 import { familiarRows, type BudgetStatus } from "./budgets";
 import "./usage.css";
@@ -17,7 +17,7 @@ export function Meter(props: { window: LimitWindow }) {
       <div class="usage-meter-head">
         <span>{props.window.label}</span>
         <span class="usage-meter-value">
-          {Math.round(props.window.percent)}% used
+          {usedPercent(props.window.percent)} used
           <Show when={props.window.resetsAt}>{(at) => <span class="usage-faint">, resets {relativeTime(at())}</span>}</Show>
         </span>
       </div>
@@ -27,9 +27,10 @@ export function Meter(props: { window: LimitWindow }) {
         aria-label={props.window.label}
         aria-valuemin={0}
         aria-valuemax={100}
-        aria-valuenow={Math.round(props.window.percent)}
+        aria-valuenow={props.window.percent}
+        aria-valuetext={usedPercent(props.window.percent)}
       >
-        <span style={{ width: `${Math.max(props.window.percent, 0.6)}%` }} />
+        <span style={{ width: `${props.window.percent ? Math.max(props.window.percent, 0.6) : 0}%` }} />
       </div>
       <Show when={high()}>
         <p class="usage-warning">{props.window.percent >= 100 ? "Limit reached." : "Almost at this limit."}</p>
@@ -57,12 +58,17 @@ function PlanCard(props: { name: string; plan?: string | null; windows: LimitWin
   );
 }
 
-export const planName = (plan: unknown) => (typeof plan === "string" && plan ? `${plan.charAt(0).toUpperCase()}${plan.slice(1)} plan` : null);
+export function planName(plan: unknown) {
+  if (typeof plan !== "string" || !plan) return null;
+  return plan === "prolite" ? "Pro Lite" : plan.charAt(0).toUpperCase() + plan.slice(1);
+}
+
 const dayName = (start: number) => new Date(start).toLocaleDateString(undefined, { weekday: "short" });
 const fullDay = (start: number) => new Date(start).toLocaleDateString(undefined, { weekday: "long", month: "short", day: "numeric" });
 
 export default function UsagePage(props: { agents: Agent[] }) {
   const [limits, setLimits] = createSignal<PlanLimits | null>(null);
+  const [gemini, setGemini] = createSignal<LimitWindow[] | null>(null);
   const [rows, setRows] = createSignal<UsageRow[] | null>(null);
   const [loading, setLoading] = createSignal(false);
   const [error, setError] = createSignal("");
@@ -74,12 +80,13 @@ export default function UsagePage(props: { agents: Agent[] }) {
     setLoading(true);
     setError("");
     const now = Date.now();
-    const [plan, usage] = await Promise.allSettled([api.planLimits(), api.usageSince(since(now, DAYS))]);
-    setBudgets(await api.listBudgets().catch(() => []));
-    if (plan.status === "fulfilled") setLimits(plan.value);
-    else setError(errorText(plan.reason));
-    if (usage.status === "fulfilled") setRows(usage.value);
-    else setError(errorText(usage.reason));
+    const failed = (reason: unknown) => setError(errorText(reason));
+    await Promise.all([
+      api.planLimits().then(setLimits, failed),
+      api.usageSince(since(now, DAYS)).then(setRows, failed),
+      api.geminiLimits().then(setGemini, () => setGemini([])),
+      api.listBudgets().then(setBudgets, () => setBudgets([])),
+    ]);
     setLoading(false);
   };
   onSettled(() => void load());
@@ -110,15 +117,18 @@ export default function UsagePage(props: { agents: Agent[] }) {
           <PlanCard
             name="Codex"
             plan={planName((limits()?.codex as { rateLimits?: { planType?: string } } | null)?.rateLimits?.planType)}
-            windows={codexWindows(limits()?.codex as Record<string, unknown> | null)}
+            windows={currentWindows(codexWindows(limits()?.codex))}
             empty={limits() ? limits()?.codexError ?? "Codex didn't report any limits." : "Checking…"}
           />
           <PlanCard
             name="Claude"
-            windows={claudeWindows((limits()?.claude?.info ?? null) as Record<string, unknown> | null)}
-            note={limits()?.claude ? `As of ${relativeTime(limits()!.claude!.at)}, from the last Claude reply.` : undefined}
-            empty="Claude reports its limits while it replies. They show here after a Claude familiar's next turn."
+            windows={currentWindows(claudeWindows(limits()?.claude?.info))}
+            note={limits()?.claude ? `Last reported ${relativeTime(limits()!.claude!.at)}` : undefined}
+            empty="Limits update after your next Claude reply."
           />
+          <Show when={gemini()}>{(windows) => (
+            <PlanCard name="Gemini" plan="Antigravity" windows={currentWindows(windows())} empty="Gemini limits unavailable. Try refreshing." />
+          )}</Show>
         </div>
 
         <PlanGuardSetting />
@@ -261,7 +271,7 @@ export default function UsagePage(props: { agents: Agent[] }) {
           </details>
         </Show>
         <p class="hint settings-footnote">
-          Grimoire counts the tokens each turn reports, input and output together. Plan limits come from your Codex and Claude accounts.
+          Grimoire counts the tokens each turn reports, input and output together. Plan limits include usage outside Grimoire.
         </p>
       </div>
     </Page>

@@ -48,12 +48,12 @@
   padding: 14px 16px;
 }
 
-.list-row.settings-row:has(.settings-detail, .pairing-panel, .model-billing) {
+.list-row.settings-row:has(.settings-detail, .pairing-panel) {
   align-items: flex-start;
 }
 
-.list-row.settings-row:has(.settings-detail, .pairing-panel, .model-billing) > .toggle,
-.list-row.settings-row:has(.settings-detail, .pairing-panel, .model-billing) > .settings-value {
+.list-row.settings-row:has(.settings-detail, .pairing-panel) > .toggle,
+.list-row.settings-row:has(.settings-detail, .pairing-panel) > .settings-value {
   margin-top: 2px;
 }
 
@@ -551,8 +551,101 @@ span.provider-logo {
   font-weight: 500;
 }
 
-.model-settings .usage-meter {
-  margin-top: 10px;
+.model-toolbar {
+  margin-bottom: 16px;
+}
+
+.model-default,
+.account-status {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.model-account {
+  display: block;
+  padding: 10px 16px;
+}
+
+.account-heading,
+.account-details,
+.account-status {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.account-details {
+  flex: 1;
+  min-width: 0;
+  min-height: 34px;
+  justify-content: flex-start;
+  padding: 0;
+  border: 0;
+}
+
+.account-details:disabled {
+  opacity: 1;
+}
+
+.account-details .list-title,
+.account-details .provider-logo {
+  flex-shrink: 0;
+}
+
+.account-status {
+  margin-left: auto;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.account-status .status-dot {
+  margin: 0;
+}
+
+.account-details > svg {
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.account-details:hover > svg {
+  color: var(--text);
+}
+
+.account-details[aria-expanded="true"] > svg {
+  transform: rotate(90deg);
+}
+
+.account-limits,
+.account-extra {
+  margin: 6px 22px 6px 30px;
+}
+
+.account-limits {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(278px, 100%), 1fr));
+  gap: 12px 24px;
+}
+
+.account-limits .usage-track {
+  height: 5px;
+}
+
+.account-extra {
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+@container settings-content (max-width: 540px) {
+  .model-toolbar > .segmented {
+    width: 100%;
+  }
+  .model-toolbar > .segmented button {
+    flex: 1 0 auto;
+    padding-inline: 8px;
+  }
+  .model-default {
+    width: 100%;
+  }
 }
 
 .model-default select {
@@ -638,4 +731,21 @@ span.provider-logo {
   height: min(360px, 44vh);
   overflow-y: auto;
   overscroll-behavior: contain;
+}
+
+.provider-sign-in {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.provider-sign-in h1 {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-right: 30px;
+}
+
+.provider-sign-in code {
+  user-select: text;
 }
