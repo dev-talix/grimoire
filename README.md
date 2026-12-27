@@ -52,8 +52,9 @@
 - **Themes** come as seven built-in inks, and you can edit or write your own as JSON.
 - **Familiars make things too.** Ask one for "a spell that…" or "a theme that feels like a rainy
   library" and it saves it through Grimoire's own tools, credited to it.
-- **The vault** keeps logins, API keys, and cards in your macOS Keychain. Familiars can use a
-  secret in a command without ever seeing it, and Grimoire asks you first.
+- **The vault** keeps logins, API keys, cards, and passkeys in your macOS Keychain. Familiars can use a
+  secret in a command without ever seeing it, and Grimoire asks you first. When a familiar needs one
+  that isn't there, it asks and you type it into a private card.
 - **Connectors** let familiars use hosted MCP servers. The [catalog](docs/integrations.md) in Settings has 81,
   including Linear, Notion, Atlassian, Figma, Stripe, Todoist, Miro, Dropbox, Granola, Attio, GitLab,
   and PostHog, with a search box. You can also paste any server's URL. Then sign in with your own
@@ -101,7 +102,9 @@
   folder for that familiar, so it never opens a window on your screen or touches your own browser, and
   sign-ins stay between sessions. The Browser button in the chat header shows the page live. For a
   sign-in or a 2FA code, press Take over: your clicks, scrolls, typing, and pastes go to the page, and
-  the familiar's browser tools wait until you press Hand back. Grimoire uses Chrome, Chromium, Edge,
+  the familiar's browser tools wait until you press Hand back. A passkey you add on a site while you
+  have control goes in the [vault](#passkeys), and the familiar signs in with it through
+  `browser_passkey` once you allow it. Grimoire uses Chrome, Chromium, Edge,
   Brave, Playwright's Chrome for Testing, or Helium, in that order, or the browser `GRIMOIRE_BROWSER`
   points to. Only http and https pages open. Up to 4 run at once, each closes after 15 idle minutes,
   and deleting a familiar deletes its profile.
@@ -766,9 +769,9 @@ minutes for its tool calls, since their defaults are shorter than a reply can ta
 
 ## Vault
 
-Settings, Vault holds logins, API keys, and cards. Secret values go in your macOS Keychain under
-`dev.talix.grimoire.vault`; Grimoire's database stores only the name, site, username, and a card's
-last four digits.
+Settings, Vault holds logins, API keys, cards, and passkeys. Secret values go in your macOS Keychain
+under `dev.talix.grimoire.vault`; Grimoire's database stores only the name, site, username, and a
+card's last four digits.
 
 Familiars can find items with `vault_search` (no secrets) and use one with `vault_use`:
 
@@ -782,6 +785,35 @@ Familiars can find items with `vault_search` (no secrets) and use one with `vaul
 A familiar with shell access could still print what it reads, so Grimoire tells familiars never to,
 and every request shows in the item's history. An item's page lists the familiars you've always
 allowed, with a button to make them ask again.
+
+When the vault doesn't have what a familiar needs, it asks with `vault_request`. A card in the corner
+of the window says which password or API key it wants and why. Type it in and press Save and use once:
+the value goes to your Keychain, and the familiar gets a one-time path as above. Its next use asks you
+again. To keep nothing, turn off Save to my vault and press Use once: the familiar gets the path, and
+the value is gone once it's read or after 2 minutes. The card closes after 10 minutes, or press Not now. A notification, the Inbox, and the phone
+app show the request, but only the card on your Mac takes the value.
+
+### Passkeys
+
+1. Open the familiar's Browser from its chat header and press Take over.
+2. Sign in to the site and add a passkey in its security settings. Grimoire saves it in the vault and
+   says so above the page.
+3. Press Hand back. From then on the familiar can sign in with `browser_passkey`: Grimoire asks you
+   like any other vault item, loads that one passkey, clicks the sign-in button, and takes the passkey
+   out again.
+
+The private key goes only from your Keychain to that browser. The familiar and the Vault page never get
+it. Chromium offers a site only its own passkeys.
+
+- macOS doesn't let apps read the passkeys in your Passwords app, so add a new one for each site. Most
+  sites allow several.
+- They work in your familiars' browsers, not in Safari or your own browser.
+- A familiar can't add a passkey to your account. Only you can, while you have control.
+- Adding another passkey for the same account replaces the one in the vault, as it does on a phone.
+- Grimoire tells the site you were verified when you allow the sign-in. It doesn't ask for Touch ID.
+- With two passkeys for one site, the familiar's request names the account.
+- While you have control, only new passkeys and ones you've always allowed that familiar to use work. A
+  page can sign in with a loaded passkey without a click, so the others wait for Hand back and a request.
 
 ## Mac apps
 
@@ -1080,8 +1112,8 @@ bunx tauri icon app-icon.png    # then delete the android and ios folders it add
   (Claude through its interrupt request, Codex through `turn/interrupt`) and cancels the queue.
 - **Familiar tools.** Grimoire gives each familiar an MCP server named `grimoire` (`--mcp-config`
   for Claude, thread config for Codex, the session's server list for the others) with `list_familiars`, `list_spells`, `create_spell`,
-  `list_themes`, `create_theme`, `set_theme`, `vault_search`, `vault_use`, `ask_familiar`,
-  `read_memory`, `remember`, `forget_memory`, `search_chats`, `list_skills`, `create_skill`, and
+  `list_themes`, `create_theme`, `set_theme`, `vault_search`, `vault_use`,
+  `vault_request`, `ask_familiar`, `read_memory`, `remember`, `forget_memory`, `search_chats`, `list_skills`, `create_skill`, and
   `update_skill`, plus the [Mac app](#mac-apps) tools a familiar has turned on. The CLI starts
   `grimoire mcp <socket> <agent-id>`, which asks the app for that familiar's tool list and relays
   calls to the app over `grimoire.sock` in its data folder (owner-only). Each server gets

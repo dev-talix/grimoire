@@ -836,6 +836,17 @@ fn answer_approval(state: State<AppState>, id: String, decision: approvals::Deci
     state.approvals.answer(&id, decision)
 }
 
+/// Takes the password or key a familiar asked for, as the person typed it. `save` keeps it in the vault.
+#[tauri::command]
+fn give_requested_secret(app: AppHandle, state: State<AppState>, id: String, username: Option<String>, value: String, save: bool) -> Result<(), String> {
+    if !save {
+        return state.approvals.use_secret(&id, username, &value);
+    }
+    state.approvals.save_secret(&state.db, state.secrets.as_ref(), &id, username, value)?;
+    let _ = app.emit("vault_changed", ());
+    Ok(())
+}
+
 #[tauri::command]
 fn waiting_approvals(state: State<AppState>) -> Vec<approvals::Request> {
     state.approvals.waiting()
@@ -864,7 +875,6 @@ pub fn run() {
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
             memory::init(&dir);
-            browser::install(app.handle(), &dir);
             attachments::clear_staging(&attachments::root(&dir));
             // A setup error ends the app with a panic nobody sees, so say what's wrong first.
             let db = Arc::new(Db::open(&dir.join("grimoire.db")).inspect_err(|e| startup_alert(&e.to_string()))?);
@@ -909,6 +919,7 @@ pub fn run() {
             permissions::install(app.handle().clone(), db.clone(), approvals.clone());
             #[cfg(target_os = "macos")]
             let secrets: Arc<dyn vault::SecretStore> = Arc::new(vault::Keychain);
+            browser::install(app.handle(), &dir, db.clone(), secrets.clone());
             connectors::install(db.clone());
             local_connectors::install(db.clone());
             skills::install(db.clone(), &dir);
@@ -1070,6 +1081,7 @@ pub fn run() {
             vault_activity,
             revoke_vault_grant,
             answer_approval,
+            give_requested_secret,
             waiting_approvals,
             get_permissions,
             save_permissions,

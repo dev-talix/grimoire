@@ -247,7 +247,9 @@ function InboxCard(props: {
         </Show>
       </Show>
       <Show when={approval()}>
-        <p class="card-note">Counts as Deny after 2 minutes. Always allow stays on your Mac.</p>
+        <p class="card-note">
+          {props.item.kind === "secret" ? "Type it into Grimoire on your Mac within 10 minutes." : "Counts as Deny after 2 minutes. Always allow stays on your Mac."}
+        </p>
       </Show>
       <div
         class={[

@@ -718,6 +718,7 @@ impl Computer {
             title: format!("{} wants to control your Mac", agent.name),
             detail: "It can see your screen, open apps, click, type, and press keys for this turn only. Stop it at any time. Control ends after 10 idle minutes. Watch, take over, or stop it from the Computer panel.".into(),
             can_remember: false,
+            secret: None,
         };
         let decision = ask(request).await;
         let mut current = guard(&self.current);

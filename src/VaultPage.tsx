@@ -1,6 +1,6 @@
 import { createMemo, createSignal, For, onCleanup, onSettled, Show } from "solid-js";
 import { api, errorText, onEvent, onMountAsync, relativeTime, type Agent, type VaultActivity, type VaultItem, type VaultKind } from "./api";
-import { CardIcon, CopyIcon, KeyIcon, PlusIcon, SearchIcon } from "./icons";
+import { CardIcon, CopyIcon, KeyIcon, PasskeyIcon, PlusIcon, SearchIcon } from "./icons";
 import { EmptyState, Page, Sheet } from "./ui";
 import "./vault.css";
 
@@ -8,10 +8,14 @@ const KINDS: { kind: VaultKind; label: string; plural: string }[] = [
   { kind: "login", label: "Login", plural: "Logins" },
   { kind: "api_key", label: "API key", plural: "API keys" },
   { kind: "card", label: "Card", plural: "Cards" },
+  { kind: "passkey", label: "Passkey", plural: "Passkeys" },
 ];
+/** A site makes a passkey in a familiar's browser, so there's nothing to type in for one. */
+const TYPED_KINDS = KINDS.filter((k) => k.kind !== "passkey");
+const KIND_ICONS = { api_key: KeyIcon, card: CardIcon, passkey: PasskeyIcon };
 
-const FIELD_LABELS: Record<string, string> = { password: "Password", key: "Key", number: "Card number", expiry: "Expiry", cvc: "Security code" };
-const SECRET_FIELDS: Record<VaultKind, string[]> = { login: ["password"], api_key: ["key"], card: ["number", "expiry", "cvc"] };
+const FIELD_LABELS: Record<string, string> = { password: "Password", key: "Key", number: "Card number", expiry: "Expiry", cvc: "Security code", passkey: "Passkey" };
+const SECRET_FIELDS: Record<VaultKind, string[]> = { login: ["password"], api_key: ["key"], card: ["number", "expiry", "cvc"], passkey: [] };
 const kindLabel = (kind: VaultKind) => KINDS.find((k) => k.kind === kind)!.label;
 
 /** What the list shows under an item's name. */
@@ -21,9 +25,7 @@ function ItemTile(props: { item: VaultItem }) {
   const letter = () => (props.item.site ?? props.item.name).replace(/^https?:\/\/(www\.)?/, "").charAt(0).toUpperCase();
   return (
     <span class={["vault-tile", `vault-tile-${props.item.kind}`]} aria-hidden="true">
-      <Show when={props.item.kind === "login"} fallback={props.item.kind === "card" ? <CardIcon /> : <KeyIcon />}>
-        {letter()}
-      </Show>
+      {props.item.kind === "login" ? letter() : KIND_ICONS[props.item.kind]()}
     </span>
   );
 }
@@ -80,7 +82,7 @@ export default function VaultPage(props: { agents: Agent[] }) {
       </button>
       <Show when={menu()}>
         <div class="vault-menu" role="menu">
-          <For each={KINDS}>
+          <For each={TYPED_KINDS}>
             {(k) => (
               <button role="menuitem" onClick={() => start(k.kind)}>
                 {k.label}
@@ -105,7 +107,7 @@ export default function VaultPage(props: { agents: Agent[] }) {
           fallback={
             <EmptyState
               title="Your vault is empty"
-              body="Save logins, API keys, and cards. Familiars can use them in commands without ever seeing them, and Grimoire asks you first."
+              body="Save logins, API keys, and cards. Familiars can use them in commands without ever seeing them, and Grimoire asks you first. To save a passkey, take over a familiar's browser and add one on the site."
             />
           }
         >
@@ -273,6 +275,13 @@ function ItemDetails(props: { item: VaultItem; agents: Agent[]; onEdit: () => vo
         </For>
       </dl>
 
+      <Show when={props.item.kind === "passkey"}>
+        <p class="hint">
+          Works in your familiars' browsers. The private key stays in your macOS Keychain and can't be shown. If you delete this, remove the passkey
+          on {props.item.site} too.
+        </p>
+      </Show>
+
       <h2 class="section-title">Familiars</h2>
       <Show
         when={activity()?.alwaysAllowed.length}
@@ -406,13 +415,13 @@ function ItemEditor(props: { kind: VaultKind; item: VaultItem | null; onDone: ()
           onInput={(e) => setName(e.currentTarget.value)}
         />
       </label>
-      <Show when={props.kind !== "card"}>
+      <Show when={props.kind !== "card" && props.kind !== "passkey"}>
         <label class="field">
           <span>{props.kind === "api_key" ? "Service" : "Site"}</span>
           <input value={site()} placeholder={props.kind === "api_key" ? "api.openai.com" : "github.com"} onInput={(e) => setSite(e.currentTarget.value)} />
         </label>
       </Show>
-      <Show when={props.kind !== "api_key"}>
+      <Show when={props.kind !== "api_key" && props.kind !== "passkey"}>
         <label class="field">
           <span>{props.kind === "card" ? "Name on card" : "Username or email"}</span>
           <input value={username()} autocomplete="off" onInput={(e) => setUsername(e.currentTarget.value)} />
@@ -435,9 +444,11 @@ function ItemEditor(props: { kind: VaultKind; item: VaultItem | null; onDone: ()
           {secretInput("cvc", "123", { inputmode: "numeric", maxlength: 4 })}
         </div>
       </Show>
-      <label class="vault-show">
-        <input type="checkbox" checked={showSecret()} onChange={(e) => setShowSecret(e.currentTarget.checked)} /> Show what I type
-      </label>
+      <Show when={props.kind !== "passkey"}>
+        <label class="vault-show">
+          <input type="checkbox" checked={showSecret()} onChange={(e) => setShowSecret(e.currentTarget.checked)} /> Show what I type
+        </label>
+      </Show>
       <p class="hint">Secrets are kept in your macOS Keychain. Grimoire's own database only stores the name, site, and username.</p>
 
       <Show when={error()}>

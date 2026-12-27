@@ -1,8 +1,9 @@
-//! The vault: logins, API keys, and cards. Secret values live in the macOS Keychain; Grimoire's
+//! The vault: logins, API keys, cards, and passkeys. Secret values live in the macOS Keychain; Grimoire's
 //! database keeps only what the list shows (name, site, username, the last digits of a card).
 //!
 //! Familiars never get a secret as text. `hand_off` puts it in a one-time named pipe, and the
 //! familiar reads that path inside the command that needs it, so the value stays out of the model.
+//! A passkey goes only to the familiar's own browser, which signs with it.
 
 use crate::db::{now_ms, Db};
 use rusqlite::{params, OptionalExtension};
@@ -58,6 +59,8 @@ pub enum Kind {
     Login,
     ApiKey,
     Card,
+    /// Made by a site in a familiar's browser, never typed in.
+    Passkey,
 }
 
 impl Kind {
@@ -67,6 +70,7 @@ impl Kind {
             Kind::Login => &["password"],
             Kind::ApiKey => &["key"],
             Kind::Card => &["number", "expiry", "cvc"],
+            Kind::Passkey => &["passkey"],
         }
     }
 
@@ -75,11 +79,12 @@ impl Kind {
             Kind::Login => "login",
             Kind::ApiKey => "api_key",
             Kind::Card => "card",
+            Kind::Passkey => "passkey",
         }
     }
 
     fn parse(value: &str) -> Option<Kind> {
-        [Kind::Login, Kind::ApiKey, Kind::Card].into_iter().find(|k| k.as_str() == value)
+        [Kind::Login, Kind::ApiKey, Kind::Card, Kind::Passkey].into_iter().find(|k| k.as_str() == value)
     }
 }
 
@@ -97,6 +102,13 @@ pub struct VaultItem {
     pub hint: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
+}
+
+impl VaultItem {
+    /// How a question names the item: its site, or else its name.
+    pub fn label(&self) -> &str {
+        self.site.as_deref().unwrap_or(&self.name)
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -162,11 +174,18 @@ pub fn secret(store: &dyn SecretStore, id: &str) -> Result<Map<String, Value>, S
 /// An item's secret fields for the vault page. The Keychain store also holds connector sign-ins and
 /// linked-Mac tokens, so only ids of vault items are read.
 pub fn item_secret(db: &Db, store: &dyn SecretStore, id: &str) -> Result<Map<String, Value>, String> {
-    get(db, id)?.ok_or("That vault item no longer exists.")?;
+    if get(db, id)?.ok_or("That vault item no longer exists.")?.kind == Kind::Passkey {
+        return Err("A passkey's private key can't be shown.".into());
+    }
     secret(store, id)
 }
 
 pub fn save(db: &Db, store: &dyn SecretStore, input: ItemInput) -> Result<VaultItem, String> {
+    save_as(db, store, input, uuid::Uuid::new_v4().to_string())
+}
+
+/// Saves an item, under `new_id` when it's a new one.
+pub fn save_as(db: &Db, store: &dyn SecretStore, mut input: ItemInput, new_id: String) -> Result<VaultItem, String> {
     let name = input.name.trim().to_string();
     if name.is_empty() || name.chars().count() > 80 {
         return Err("Give the item a name of 1 to 80 characters.".into());
@@ -177,6 +196,11 @@ pub fn save(db: &Db, store: &dyn SecretStore, input: ItemInput) -> Result<VaultI
     };
     if existing.as_ref().is_some_and(|e| e.kind != input.kind) {
         return Err("An item can't change its kind.".into());
+    }
+    if input.kind == Kind::Passkey {
+        // The site and account are part of the passkey, so only its name can change.
+        let item = existing.as_ref().filter(|_| input.secret.is_empty()).ok_or("A site makes a passkey in a familiar's browser. You can't type one in.")?;
+        (input.site, input.username) = (item.site.clone(), item.username.clone());
     }
     let mut secret = match &existing {
         Some(item) => self::secret(store, &item.id).unwrap_or_default(),
@@ -213,7 +237,7 @@ pub fn save(db: &Db, store: &dyn SecretStore, input: ItemInput) -> Result<VaultI
     };
     let now = now_ms();
     let item = VaultItem {
-        id: existing.as_ref().map(|e| e.id.clone()).unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
+        id: existing.as_ref().map(|e| e.id.clone()).unwrap_or(new_id),
         kind: input.kind,
         name,
         site: clean(input.site),
@@ -222,6 +246,12 @@ pub fn save(db: &Db, store: &dyn SecretStore, input: ItemInput) -> Result<VaultI
         created_at: existing.as_ref().map(|e| e.created_at).unwrap_or(now),
         updated_at: now,
     };
+    write(db, store, &item, secret, existing.is_none())?;
+    Ok(item)
+}
+
+/// Writes the secret, then the row. A new item whose row fails takes its secret back out.
+fn write(db: &Db, store: &dyn SecretStore, item: &VaultItem, secret: Map<String, Value>, new: bool) -> Result<(), String> {
     store.set(&item.id, &Value::Object(secret).to_string())?;
     let saved = db.with(|c| {
         c.execute(
@@ -231,13 +261,77 @@ pub fn save(db: &Db, store: &dyn SecretStore, input: ItemInput) -> Result<VaultI
             params![item.id, item.kind.as_str(), item.name, item.site, item.username, item.hint, item.created_at, item.updated_at],
         )
     });
-    if let Err(e) = saved {
-        if existing.is_none() {
-            let _ = store.delete(&item.id);
-        }
-        return Err(e);
+    if saved.is_err() && new {
+        let _ = store.delete(&item.id);
     }
+    saved.map(|_| ())
+}
+
+/// Keeps a passkey a site just made in a familiar's browser. `credential` is Chromium's
+/// WebAuthn.Credential, which goes back to the browser whole when the passkey is used. A new passkey
+/// for the same account takes the old one's place, since the browser refuses to load both.
+pub fn add_passkey(db: &Db, store: &dyn SecretStore, credential: &Value) -> Result<VaultItem, String> {
+    let text = |field: &str| clean(credential[field].as_str().map(String::from));
+    let site = text("rpId").ok_or("The browser didn't say which site the passkey is for.")?;
+    if text("credentialId").is_none() || text("privateKey").is_none() {
+        return Err("The browser didn't hand over the whole passkey.".into());
+    }
+    let now = now_ms();
+    let username = text("userName").or_else(|| text("userDisplayName"));
+    let same_account = |held: &Value| credential["isResidentCredential"] == true && ["isResidentCredential", "rpId", "userHandle"].iter().all(|f| held[f] == credential[f]);
+    let old = match passkeys(db, store)?.into_iter().find(|(_, held)| same_account(held)) {
+        Some((id, _)) => get(db, &id)?,
+        None => None,
+    };
+    let new = old.is_none();
+    let item = match old {
+        Some(old) => VaultItem { username, updated_at: now, ..old },
+        None => VaultItem {
+            id: uuid::Uuid::new_v4().to_string(),
+            kind: Kind::Passkey,
+            name: site.chars().take(80).collect(),
+            site: Some(site),
+            username,
+            hint: None,
+            created_at: now,
+            updated_at: now,
+        },
+    };
+    write(db, store, &item, Map::from_iter([("passkey".to_string(), credential.clone())]), new)?;
     Ok(item)
+}
+
+/// Every passkey, as its item id and the credential the browser takes. One that can't be read is
+/// left out, so it doesn't keep the others from working.
+pub fn passkeys(db: &Db, store: &dyn SecretStore) -> Result<Vec<(String, Value)>, String> {
+    let items = list(db)?.into_iter().filter(|i| i.kind == Kind::Passkey);
+    Ok(items.filter_map(|i| passkey(store, &i.id).ok().map(|credential| (i.id, credential))).collect())
+}
+
+/// The passkeys a familiar may always use. A page can sign in with a loaded passkey without a click,
+/// so while the person drives, only these are loaded.
+pub fn allowed_passkeys(db: &Db, store: &dyn SecretStore, agent_id: &str) -> Result<Vec<(String, Value)>, String> {
+    let mut allowed = Vec::new();
+    for (id, credential) in passkeys(db, store)? {
+        if db.has_grant(agent_id, &scope(&id))? {
+            allowed.push((id, credential));
+        }
+    }
+    Ok(allowed)
+}
+
+pub fn passkey(store: &dyn SecretStore, id: &str) -> Result<Value, String> {
+    secret(store, id)?.remove("passkey").ok_or("This passkey is missing from the Keychain.".into())
+}
+
+/// Keeps a passkey's use count, which goes up with each sign-in. A site can refuse one that goes back.
+pub fn count_passkey_use(store: &dyn SecretStore, id: &str, count: u64) -> Result<(), String> {
+    let mut credential = passkey(store, id)?;
+    if credential["signCount"].as_u64().unwrap_or(0) < count {
+        credential["signCount"] = count.into();
+        store.set(id, &Value::Object(Map::from_iter([("passkey".to_string(), credential)])).to_string())?;
+    }
+    Ok(())
 }
 
 /// Removes the item and its grants, then its secret. A failed database write leaves the secret in
@@ -279,10 +373,11 @@ pub fn uses(db: &Db, item_id: &str) -> Result<Vec<Use>, String> {
     })
 }
 
-/// Finds an item by id, or by a name or site that matches exactly one item.
-pub fn resolve(db: &Db, wanted: &str) -> Result<VaultItem, String> {
+/// Finds an item by id, or by a name or site that matches exactly one item. Only passkeys, or only
+/// the rest: a site often has both a login and a passkey, and each tool takes one or the other.
+pub fn resolve(db: &Db, wanted: &str, passkeys: bool) -> Result<VaultItem, String> {
     let wanted = wanted.trim();
-    let items = list(db)?;
+    let items: Vec<VaultItem> = list(db)?.into_iter().filter(|i| (i.kind == Kind::Passkey) == passkeys).collect();
     if let Some(item) = items.iter().find(|i| i.id == wanted) {
         return Ok(item.clone());
     }
@@ -294,7 +389,7 @@ pub fn resolve(db: &Db, wanted: &str) -> Result<VaultItem, String> {
         .collect();
     match matches.as_slice() {
         [item] => Ok((*item).clone()),
-        [] => Err(format!("Nothing in the vault matches \"{wanted}\". Use vault_search to see what's there.")),
+        [] => Err(format!("{} matches \"{wanted}\". Use vault_search to see what's there.", if passkeys { "No passkey in the vault" } else { "Nothing in the vault" })),
         _ => Err(format!("More than one vault item matches \"{wanted}\". Use its id instead.")),
     }
 }
@@ -467,10 +562,58 @@ mod tests {
     fn resolves_by_id_name_or_site() {
         let (db, store) = (Db::open_in_memory().unwrap(), MemoryStore::new());
         let item = save(&db, &store, input(Kind::Login, "GitHub", json!({ "password": "x" }))).unwrap();
-        assert_eq!(resolve(&db, &item.id).unwrap().id, item.id);
-        assert_eq!(resolve(&db, "github").unwrap().id, item.id);
-        assert_eq!(resolve(&db, "https://www.github.com/").unwrap().id, item.id);
-        assert!(resolve(&db, "gitlab").unwrap_err().contains("Nothing in the vault"));
+        assert_eq!(resolve(&db, &item.id, false).unwrap().id, item.id);
+        assert_eq!(resolve(&db, "github", false).unwrap().id, item.id);
+        assert_eq!(resolve(&db, "https://www.github.com/", false).unwrap().id, item.id);
+        assert!(resolve(&db, "gitlab", false).unwrap_err().contains("Nothing in the vault"));
+    }
+
+    #[test]
+    fn passkeys_come_only_from_the_browser_and_stay_out_of_the_page() {
+        let (db, store) = (Db::open_in_memory().unwrap(), MemoryStore::new());
+        let credential = json!({ "credentialId": "Y3JlZA==", "rpId": "github.com", "privateKey": "a2V5", "userHandle": "AQID", "isResidentCredential": true, "signCount": 1, "userName": "ada" });
+        let passkey_item = add_passkey(&db, &store, &credential).unwrap();
+        assert_eq!((passkey_item.name.as_str(), passkey_item.site.as_deref(), passkey_item.username.as_deref()), ("github.com", Some("github.com"), Some("ada")));
+        assert!(add_passkey(&db, &store, &json!({ "rpId": "github.com" })).is_err());
+        assert!(item_secret(&db, &store, &passkey_item.id).unwrap_err().contains("can't be shown"));
+
+        // Renaming keeps the key, the site, and the account. Typing one in, or over one, is refused.
+        let edit = |id: Option<String>, secret| ItemInput { id, site: Some("evil.com".into()), ..input(Kind::Passkey, "Work GitHub", secret) };
+        let renamed = save(&db, &store, edit(Some(passkey_item.id.clone()), json!({}))).unwrap();
+        assert_eq!((renamed.name.as_str(), renamed.site.as_deref(), renamed.username.as_deref()), ("Work GitHub", Some("github.com"), Some("ada")));
+        assert!(save(&db, &store, edit(None, json!({}))).is_err());
+        assert!(save(&db, &store, edit(Some(passkey_item.id.clone()), json!({ "passkey": "x" }))).is_err());
+        assert_eq!(passkeys(&db, &store).unwrap(), [(passkey_item.id.clone(), credential)]);
+
+        // Taking over loads only what the familiar may always use.
+        db.with(|c| c.execute("INSERT INTO agents (id, name, provider, workspace, access, created_at) VALUES ('a', 'A', '\"codex\"', '/tmp/a', '\"workspace\"', 0)", []).map(|_| ())).unwrap();
+        assert!(allowed_passkeys(&db, &store, "a").unwrap().is_empty());
+        db.add_grant("a", &scope(&passkey_item.id)).unwrap();
+        assert_eq!((allowed_passkeys(&db, &store, "a").unwrap().len(), allowed_passkeys(&db, &store, "b").unwrap().len()), (1, 0));
+
+        // The count only goes up.
+        for (count, kept) in [(4, 4), (2, 4)] {
+            count_passkey_use(&store, &passkey_item.id, count).unwrap();
+            assert_eq!(passkey(&store, &passkey_item.id).unwrap()["signCount"], kept);
+        }
+
+        // A second passkey for the account replaces the first and keeps its name. Another account gets its own.
+        let with = |fields: Value| {
+            let mut credential = passkeys(&db, &store).unwrap().remove(0).1;
+            credential.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
+            add_passkey(&db, &store, &credential).unwrap()
+        };
+        let again = with(json!({ "credentialId": "bmV3", "signCount": 1 }));
+        assert_eq!((again.id.as_str(), again.name.as_str(), list(&db).unwrap().len()), (passkey_item.id.as_str(), "Work GitHub", 1));
+        assert_eq!(passkey(&store, &passkey_item.id).unwrap()["credentialId"], "bmV3");
+        let other = with(json!({ "credentialId": "b3RoZXI=", "userHandle": "BAUG" }));
+        assert_eq!(list(&db).unwrap().len(), 2);
+        delete(&db, &store, &other.id).unwrap();
+
+        // A login for the same site still answers to the site's name.
+        let login = save(&db, &store, input(Kind::Login, "GitHub", json!({ "password": "x" }))).unwrap();
+        assert_eq!(resolve(&db, "github.com", false).unwrap().id, login.id);
+        assert_eq!(resolve(&db, "github.com", true).unwrap().id, passkey_item.id);
     }
 
     #[test]

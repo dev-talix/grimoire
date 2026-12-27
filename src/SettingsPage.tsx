@@ -305,7 +305,7 @@ export const SETTINGS_SECTIONS: { id: SettingsSection; label: string; icon: () =
   { id: "models", label: "Models & plans", icon: KeyIcon, keywords: "accounts providers subscriptions sign in codex chatgpt claude antigravity grok build muse code meta github copilot opencode zen google gemini xai deepseek openrouter mistral groq moonshot kimi zai glm minimax acp registry agents local command billing api key local ollama lm studio" },
   { id: "appearance", label: "Appearance", icon: PaletteIcon, keywords: "theme dark light mode app icon colors" },
   { id: "notifications", label: "Notifications", icon: BellIcon, keywords: "alerts banners finished approvals rituals" },
-  { id: "vault", label: "Vault", icon: VaultIcon, keywords: "keychain passwords logins api keys cards secrets" },
+  { id: "vault", label: "Vault", icon: VaultIcon, keywords: "keychain passwords passkeys logins api keys cards secrets" },
   { id: "connectors", label: "Connectors", icon: PlugIcon, keywords: "mcp servers linear notion github sentry jira oauth sign in apps integrations convex shadcn mailgun" },
   { id: "permissions", label: "Permissions", icon: ShieldIcon, keywords: "approvals rules commands ask allow" },
   { id: "links", label: "Linked Macs", icon: LinkIcon, keywords: "link pair tailscale tailnet other mac devices" },

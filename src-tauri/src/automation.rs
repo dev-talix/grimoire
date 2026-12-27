@@ -273,6 +273,7 @@ pub async fn call(ctx: &Context, caller: &str, tool: &str, args: Value) -> Resul
                 title: format!("{} wants to change your schedule", agent.name),
                 detail: change.preview(),
                 can_remember: false,
+                secret: None,
             },
         )
         .await;

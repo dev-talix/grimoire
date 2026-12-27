@@ -157,6 +157,11 @@ pub(crate) fn approval_text(name: &str, request: &Request) -> (String, String) {
             Some(rest) => capitalize(rest),
             None => request.title.clone(),
         },
+        // The title reads "Researcher needs the password for github.com".
+        "secret" => match request.title.strip_prefix(&format!("{name} needs ")) {
+            Some(rest) => format!("Add {rest}"),
+            None => request.title.clone(),
+        },
         // "Run the Shortcut "Log Water". Input: …", since Allow on the notification answers without the card.
         "mac" => {
             let action = request.title.strip_prefix(&format!("{name} wants to ")).map(capitalize).unwrap_or_else(|| request.title.clone());
@@ -237,8 +242,8 @@ pub fn turn_ended(app: &AppHandle, agent_id: &str, source: Option<&str>, outcome
 
 fn approval_target(request: &Request) -> Target {
     let (agent_id, id) = (request.agent_id.clone(), request.id.clone());
-    // These decisions need the full scope and prompt, which don't fit in a notification.
-    if matches!(request.kind, "computer" | "schedule") {
+    // These decisions need the full scope and prompt, or a value typed in, which don't fit in a notification.
+    if matches!(request.kind, "computer" | "schedule" | "secret") {
         Target::Review { agent_id, id }
     } else {
         Target::Approval { agent_id, id }
@@ -558,6 +563,7 @@ mod tests {
             title: "Warden wants to run a command".into(),
             detail: "  git push origin main\n".into(),
             can_remember: true,
+            secret: None,
         };
         assert_eq!(approval_text("Warden", &request), ("Warden needs your OK".into(), "git push origin main".into()));
         request.kind = "vault";

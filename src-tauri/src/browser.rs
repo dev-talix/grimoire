@@ -5,8 +5,13 @@
 //!
 //! The familiar uses it through the browser_* tools. The person watches a live view in the chat and
 //! can take over, for a sign-in or a 2FA code; the familiar's tools wait until they hand it back.
+//!
+//! Passkeys come from the vault through Chromium's virtual authenticator, which is on only while the
+//! person drives, or for one sign-in they allowed. Chromium itself gives a site only its own passkeys.
 
+use crate::approvals::{self, Decision};
 use crate::db::Db;
+use crate::vault::{self, SecretStore};
 use crate::AppState;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -21,7 +26,7 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, State};
 use tokio::sync::oneshot;
 
-pub const TOOL_NAMES: [&str; 5] = ["browser_open", "browser_read", "browser_click", "browser_type", "browser_close"];
+pub const TOOL_NAMES: [&str; 6] = ["browser_open", "browser_read", "browser_click", "browser_type", "browser_passkey", "browser_close"];
 pub const CHANGED: &str = "browser_changed";
 pub const FRAME: &str = "browser_frame";
 const WIDTH: u32 = 1280;
@@ -82,6 +87,18 @@ pub fn definitions() -> Vec<Value> {
             }
         }),
         json!({
+            "name": "browser_passkey",
+            "description": "Sign in with a passkey from the vault. Give the numbered element that starts the sign-in, like a \"Sign in with a passkey\" button. Don't click it yourself first. Grimoire may ask the person, then clicks it and signs in for you. You never see the key. Returns the page after. When the vault has no passkey for the site, the person can add one: they take over your browser and create it in the site's security settings, and Grimoire saves it.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "item": { "type": "string", "description": "The passkey's id, name, or site, from vault_search." },
+                    "element": { "type": "integer", "minimum": 1, "description": "The number of the element that starts the sign-in, from the latest page read." }
+                },
+                "required": ["item", "element"]
+            }
+        }),
+        json!({
             "name": "browser_close",
             "description": "Close your browser when you're done. Sign-ins stay for next time. It also closes by itself after 15 idle minutes.",
             "inputSchema": { "type": "object", "properties": {} }
@@ -100,10 +117,12 @@ pub struct Status {
     pub url: Option<String>,
     pub title: Option<String>,
     pub browser: Option<String>,
+    /// What happened to a passkey the person just made, since a lost one has to be made again.
+    pub notice: Option<String>,
 }
 
 fn off(agent_id: &str) -> Status {
-    Status { agent_id: agent_id.into(), running: false, control: "familiar", url: None, title: None, browser: None }
+    Status { agent_id: agent_id.into(), running: false, control: "familiar", url: None, title: None, browser: None, notice: None }
 }
 
 /// The person's input while they have control. Coordinates are page CSS pixels.
@@ -266,6 +285,18 @@ struct Page {
     title: String,
 }
 
+/// What the tabs' authenticators hold while they're on.
+struct Loaded {
+    /// Vault item ids with the credentials the browser takes.
+    passkeys: Vec<(String, Value)>,
+    /// The person is driving, so a passkey a site makes is theirs to keep.
+    person: bool,
+    /// A site has signed in with one.
+    used: bool,
+    /// Sessions of the tabs that have an authenticator.
+    tabs: Vec<String>,
+}
+
 pub struct Session {
     agent_id: String,
     browser: String,
@@ -289,10 +320,14 @@ pub struct Session {
     /// Marks the page read that numbered the elements, so a number from another tab or an older
     /// read is refused instead of clicking whatever has that number now.
     read_id: Mutex<String>,
+    db: Arc<Db>,
+    secrets: Arc<dyn SecretStore>,
+    passkeys: Mutex<Option<Loaded>>,
+    notice: Mutex<Option<String>>,
 }
 
 impl Session {
-    async fn start(exe: &Path, browser: &str, profile: &Path, agent_id: &str, notify: Notify) -> Result<Arc<Session>, String> {
+    async fn start(exe: &Path, browser: &str, profile: &Path, agent_id: &str, notify: Notify, db: Arc<Db>, secrets: Arc<dyn SecretStore>) -> Result<Arc<Session>, String> {
         {
             use std::os::unix::fs::DirBuilderExt;
             std::fs::DirBuilder::new().recursive(true).mode(0o700).create(profile).map_err(|e| format!("Couldn't make the browser profile folder: {e}"))?;
@@ -315,6 +350,10 @@ impl Session {
             profile: profile.to_path_buf(),
             frame: Mutex::default(),
             read_id: Mutex::default(),
+            db,
+            secrets,
+            passkeys: Mutex::default(),
+            notice: Mutex::default(),
         });
         let reading = session.clone();
         std::thread::spawn(move || read_loop(reading, reader));
@@ -405,6 +444,7 @@ impl Session {
             url: page.as_ref().map(|p| p.url.clone()).filter(|u| !u.is_empty()),
             title: page.map(|p| p.title).filter(|t| !t.is_empty()),
             browser: Some(self.browser.clone()),
+            notice: guard(&self.notice).clone(),
         }
     }
 
@@ -517,6 +557,8 @@ impl Session {
                     self.changed();
                 }
             }
+            "WebAuthn.credentialAdded" => self.passkey_made(&params["credential"]),
+            "WebAuthn.credentialAsserted" => self.passkey_used(&params["credential"]),
             "Target.targetDestroyed" | "Target.detachedFromTarget" => {
                 let target = params["targetId"].as_str().unwrap_or_default();
                 let new_top = {
@@ -557,9 +599,130 @@ impl Session {
         if let Some(previous) = previous {
             self.post("Page.stopScreencast", json!({}), Some(&previous.session));
         }
+        // A sign-in often opens a window of its own.
+        if let Err(e) = self.add_authenticator(&session).await {
+            eprintln!("Passkeys are off in a new browser tab: {e}");
+        }
         self.send("Page.startScreencast", screencast_params(), Some(&session)).await?;
         self.changed();
         Ok(())
+    }
+
+    /// Lets every tab sign in with `passkeys` until `unload_passkeys`.
+    async fn load_passkeys(&self, passkeys: Vec<(String, Value)>, person: bool) -> Result<(), String> {
+        self.unload_passkeys().await;
+        *guard(&self.passkeys) = Some(Loaded { passkeys, person, used: false, tabs: Vec::new() });
+        let tabs: Vec<String> = guard(&self.pages).iter().map(|p| p.session.clone()).collect();
+        for tab in tabs {
+            self.add_authenticator(&tab).await?;
+        }
+        Ok(())
+    }
+
+    /// Gives a tab an authenticator with the loaded passkeys, if any are loaded.
+    async fn add_authenticator(&self, tab: &str) -> Result<(), String> {
+        let credentials: Vec<Value> = {
+            let mut loaded = guard(&self.passkeys);
+            let Some(loaded) = loaded.as_mut().filter(|l| !l.tabs.iter().any(|t| t == tab)) else { return Ok(()) };
+            loaded.tabs.push(tab.into());
+            loaded.passkeys.iter().map(|(_, credential)| credential.clone()).collect()
+        };
+        self.send("WebAuthn.enable", json!({}), Some(tab)).await?;
+        let added = self.send("WebAuthn.addVirtualAuthenticator", json!({ "options": authenticator_options() }), Some(tab)).await?;
+        // One the browser refuses doesn't keep the rest out.
+        let mut refused = Ok(());
+        for credential in credentials {
+            if let Err(e) = self.send("WebAuthn.addCredential", json!({ "authenticatorId": added["authenticatorId"], "credential": credential }), Some(tab)).await {
+                refused = Err(e);
+            }
+        }
+        // Unloaded meanwhile, so this tab's turn to be switched off has already passed.
+        if guard(&self.passkeys).is_none() {
+            self.send("WebAuthn.disable", json!({}), Some(tab)).await?;
+        }
+        refused
+    }
+
+    /// Takes the passkeys out of every tab.
+    async fn unload_passkeys(&self) {
+        loop {
+            let tab = {
+                let mut loaded = guard(&self.passkeys);
+                match loaded.as_mut().and_then(|l| l.tabs.pop()) {
+                    Some(tab) => tab,
+                    None => {
+                        *loaded = None;
+                        return;
+                    }
+                }
+            };
+            // Waiting for the reply lets a passkey made just before this still reach the vault.
+            let _ = self.send("WebAuthn.disable", json!({}), Some(&tab)).await;
+        }
+    }
+
+    /// A site made a passkey. Only the person adds them: one made during a familiar's sign-in is
+    /// dropped, so it can't open the account later.
+    fn passkey_made(&self, credential: &Value) {
+        if !guard(&self.passkeys).as_ref().is_some_and(|l| l.person) {
+            return;
+        }
+        let notice = match vault::add_passkey(&self.db, self.secrets.as_ref(), credential) {
+            Ok(item) => {
+                let notice = format!("Saved the passkey for {} in your vault.", item.label());
+                if let Some(loaded) = guard(&self.passkeys).as_mut() {
+                    loaded.passkeys.retain(|(id, _)| *id != item.id);
+                    loaded.passkeys.push((item.id, credential.clone()));
+                }
+                (self.notify)("vault_changed", Value::Null);
+                notice
+            }
+            Err(e) => format!("Couldn't save the new passkey, so remove it on the site and add it again. {e}"),
+        };
+        *guard(&self.notice) = Some(notice);
+        self.changed();
+    }
+
+    fn passkey_used(&self, credential: &Value) {
+        let id = {
+            let mut loaded = guard(&self.passkeys);
+            let Some(loaded) = loaded.as_mut() else { return };
+            loaded.used = true;
+            let Some((id, held)) = loaded.passkeys.iter_mut().find(|(_, held)| held["credentialId"] == credential["credentialId"]) else { return };
+            held["signCount"] = credential["signCount"].clone();
+            id.clone()
+        };
+        if let Err(e) = vault::count_passkey_use(self.secrets.as_ref(), &id, credential["signCount"].as_u64().unwrap_or(0)) {
+            eprintln!("Couldn't keep a passkey's use count: {e}");
+        }
+    }
+
+    /// Clicks the element that starts a sign-in, with this one passkey loaded until the site uses it.
+    async fn sign_in(&self, passkey: (String, Value), element: u32) -> Result<String, String> {
+        let _busy = self.busy.lock().await;
+        if self.person.load(Ordering::Relaxed) {
+            return Err(TAKEN_OVER.into());
+        }
+        self.touch();
+        let session = self.top_session()?;
+        let (x, y) = self.locate(&session, element).await?;
+        let clicked = match self.load_passkeys(vec![passkey], false).await {
+            Ok(()) => self.run_events(&session, input_events(&Input::Click { x, y })?).await,
+            Err(e) => Err(e),
+        };
+        let used = || guard(&self.passkeys).as_ref().is_some_and(|l| l.used);
+        let started = Instant::now();
+        while clicked.is_ok() && !used() && !self.closed.load(Ordering::Relaxed) && started.elapsed() < LOAD_TIMEOUT {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let used = used();
+        self.unload_passkeys().await;
+        clicked?;
+        if !used {
+            return Err("The page didn't use the passkey. It may be for another site, or that element doesn't start a passkey sign-in. If you clicked it earlier, the page is still waiting on that click: open the page again, then retry.".into());
+        }
+        self.settle().await;
+        self.read().await
     }
 
     /// Chrome closed its end: the browser quit or crashed.
@@ -660,9 +823,7 @@ impl Session {
             return Err(TAKEN_OVER.into());
         }
         self.touch();
-        let element = || -> Result<u32, String> {
-            arguments.get("element").and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()).ok_or_else(|| "Give the element's number from browser_read.".to_string())
-        };
+        let element = || element_number(arguments);
         match tool {
             "browser_open" => {
                 let url = check_url(arguments.get("url").and_then(Value::as_str).unwrap_or_default())?;
@@ -715,6 +876,24 @@ fn read_loop(session: Arc<Session>, reader: File) {
         }
     }
     session.ended();
+}
+
+fn element_number(arguments: &Value) -> Result<u32, String> {
+    arguments.get("element").and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()).ok_or_else(|| "Give the element's number from browser_read.".to_string())
+}
+
+/// An authenticator built into the device, like Touch ID. It tells sites the person was checked,
+/// since it's on only when they allowed the sign-in or are driving.
+fn authenticator_options() -> Value {
+    json!({
+        "protocol": "ctap2",
+        "ctap2Version": "ctap2_1",
+        "transport": "internal",
+        "hasResidentKey": true,
+        "hasUserVerification": true,
+        "isUserVerified": true,
+        "automaticPresenceSimulation": true,
+    })
 }
 
 /// The fields of a cookie that Storage.setCookies takes back.
@@ -881,6 +1060,8 @@ fn input_events(input: &Input) -> Result<Vec<(&'static str, Value)>, String> {
 struct Browsers {
     root: PathBuf,
     notify: Notify,
+    db: Arc<Db>,
+    secrets: Arc<dyn SecretStore>,
     sessions: Mutex<HashMap<String, Arc<Session>>>,
     starting: tokio::sync::Mutex<()>,
 }
@@ -892,12 +1073,12 @@ fn browsers() -> Result<&'static Browsers, String> {
 }
 
 /// Sets up browsers under `data_dir/browser` and closes idle ones every minute.
-pub fn install(app: &AppHandle, data_dir: &Path) {
+pub fn install(app: &AppHandle, data_dir: &Path, db: Arc<Db>, secrets: Arc<dyn SecretStore>) {
     let app = app.clone();
     let notify: Notify = Arc::new(move |event, payload| {
         let _ = app.emit(event, payload);
     });
-    let _ = BROWSERS.set(Browsers { root: data_dir.join("browser"), notify, sessions: Mutex::default(), starting: tokio::sync::Mutex::new(()) });
+    let _ = BROWSERS.set(Browsers { root: data_dir.join("browser"), notify, db, secrets, sessions: Mutex::default(), starting: tokio::sync::Mutex::new(()) });
     tauri::async_runtime::spawn(async {
         loop {
             tokio::time::sleep(Duration::from_secs(60)).await;
@@ -931,7 +1112,7 @@ impl Browsers {
             return Err(format!("{MAX_RUNNING} familiars already have a browser open. Close one first."));
         }
         let (exe, name) = find_browser().ok_or(NO_BROWSER)?;
-        let session = Session::start(&exe, &name, &profile_dir(&self.root, agent_id), agent_id, self.notify.clone()).await?;
+        let session = Session::start(&exe, &name, &profile_dir(&self.root, agent_id), agent_id, self.notify.clone(), self.db.clone(), self.secrets.clone()).await?;
         guard(&self.sessions).insert(agent_id.into(), session.clone());
         session.changed();
         Ok(session)
@@ -963,8 +1144,13 @@ impl Browsers {
     }
 }
 
-/// Runs a browser tool for `caller`, which the tool server has already matched to its token.
-pub async fn call_tool(db: &Db, caller: &str, tool: &str, arguments: Value) -> Result<String, String> {
+/// Runs a browser tool for `caller`, which the tool server has already matched to its token. `ask`
+/// puts a question to the person, before a passkey is used.
+pub async fn call_tool<Ask, Answer>(db: &Db, caller: &str, tool: &str, arguments: Value, ask: Ask) -> Result<String, String>
+where
+    Ask: FnOnce(approvals::Request) -> Answer,
+    Answer: std::future::Future<Output = Decision>,
+{
     let agent = db.get_agent(caller)?.ok_or("Only a familiar can use the browser.")?;
     if agent.host.is_some() {
         return Err("Familiars on another Mac don't get a browser.".into());
@@ -978,6 +1164,16 @@ pub async fn call_tool(db: &Db, caller: &str, tool: &str, arguments: Value) -> R
         "browser_open" => browsers.open(caller).await?,
         _ => browsers.get(caller).ok_or("Your browser isn't open. Open a page with browser_open first.")?,
     };
+    if tool == "browser_passkey" {
+        let element = element_number(&arguments)?;
+        let item = vault::resolve(db, arguments.get("item").and_then(Value::as_str).unwrap_or_default(), true)?;
+        let account = item.username.as_deref().map(|name| format!(" as {name}")).unwrap_or_default();
+        let detail = format!("It signs in{account} in its own browser. The model never sees the key.");
+        crate::tools::allow_vault_use(db, caller, &item, "passkey", &detail, ask).await?;
+        (browsers.notify)("vault_changed", Value::Null);
+        let credential = vault::passkey(browsers.secrets.as_ref(), &item.id)?;
+        return session.sign_in((item.id, credential), element).await;
+    }
     session.act(tool, &arguments).await
 }
 
@@ -1061,6 +1257,18 @@ pub async fn browser_control(state: State<'_, AppState>, agent_id: String, perso
     let _busy = session.busy.lock().await;
     session.person.store(person, Ordering::Relaxed);
     session.touch();
+    if person {
+        *guard(&session.notice) = None;
+        let loaded = match vault::allowed_passkeys(&session.db, session.secrets.as_ref(), &agent_id) {
+            Ok(passkeys) => session.load_passkeys(passkeys, true).await,
+            Err(e) => Err(e),
+        };
+        if let Err(e) = loaded {
+            *guard(&session.notice) = Some(format!("Some passkeys won't work in this browser right now. {e}"));
+        }
+    } else {
+        session.unload_passkeys().await;
+    }
     session.changed();
     Ok(session.status())
 }
@@ -1226,7 +1434,8 @@ mod tests {
             }
         });
 
-        let session = Session::start(&exe, &name, &profile, "test", notify.clone()).await.unwrap();
+        let (db, secrets) = (Arc::new(Db::open_in_memory().unwrap()), Arc::new(vault::MemoryStore::new()));
+        let session = Session::start(&exe, &name, &profile, "test", notify.clone(), db.clone(), secrets.clone()).await.unwrap();
         let page = session.act("browser_open", &json!({ "url": url })).await.unwrap();
         assert!(page.contains("Title: Test page"), "{page}");
         assert!(page.contains("First visit"), "{page}");
@@ -1245,9 +1454,82 @@ mod tests {
         session.person.store(false, Ordering::Relaxed);
         session.shutdown().await;
 
-        let session = Session::start(&exe, &name, &profile, "test", notify).await.unwrap();
+        let session = Session::start(&exe, &name, &profile, "test", notify, db, secrets).await.unwrap();
         let page = session.act("browser_open", &json!({ "url": url })).await.unwrap();
         assert!(page.contains("Welcome back, still signed in"), "a cookie didn't survive a restart: {page}");
+        session.shutdown().await;
+        let _ = std::fs::remove_dir_all(&profile);
+    }
+
+    /// Makes a passkey as the person and signs in with it as the familiar, in a real browser. Gated
+    /// like the test above.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn saves_a_passkey_and_signs_in_with_it() {
+        if std::env::var("GRIMOIRE_BROWSER_TEST").as_deref() != Ok("1") {
+            return;
+        }
+        let Some((exe, name)) = find_browser() else { panic!("{NO_BROWSER}") };
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        // Passkeys need a secure page, which localhost counts as.
+        let url = format!("http://localhost:{}/", server.local_addr().unwrap().port());
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let page = r#"<!doctype html><title>Passkeys</title>
+<button onclick="make()">Add a passkey</button><button onclick="use()">Sign in with a passkey</button><p id="out"></p>
+<script>
+const say = (text) => (document.getElementById('out').textContent = text);
+const make = () => navigator.credentials.create({ publicKey: { challenge: new Uint8Array(32), rp: { name: 'Demo' }, user: { id: new Uint8Array([7]), name: 'ada@example.com', displayName: 'Ada' },
+  pubKeyCredParams: [{ type: 'public-key', alg: -7 }], authenticatorSelection: { residentKey: 'required', userVerification: 'required' } } }).then(() => say('Passkey added'), (e) => say('Failed: ' + e.name));
+const use = () => navigator.credentials.get({ publicKey: { challenge: new Uint8Array(32), userVerification: 'required' } })
+  .then((c) => say('Signed in, use ' + new DataView(c.response.authenticatorData).getUint32(33)), (e) => say('Failed: ' + e.name));
+</script>"#;
+            while let Ok((mut stream, _)) = server.accept().await {
+                let mut buf = [0; 4096];
+                let _ = stream.read(&mut buf).await;
+                let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}", page.len());
+                let _ = stream.write_all(reply.as_bytes()).await;
+            }
+        });
+        let profile = std::env::temp_dir().join(format!("grimoire-passkey-test-{}", uuid::Uuid::new_v4()));
+        let (db, secrets) = (Arc::new(Db::open_in_memory().unwrap()), Arc::new(vault::MemoryStore::new()));
+        let start = || Session::start(&exe, &name, &profile, "test", Arc::new(|_, _| {}), db.clone(), secrets.clone());
+        let saved = || vault::passkeys(&db, secrets.as_ref()).unwrap();
+
+        let session = start().await.unwrap();
+        session.act("browser_open", &json!({ "url": url })).await.unwrap();
+        // The person drives and adds a passkey, which lands in the vault.
+        // Adding one for the same account again replaces it.
+        let mut made = Vec::new();
+        for _ in 0..2 {
+            session.load_passkeys(saved(), true).await.unwrap();
+            session.act("browser_click", &json!({ "element": 1 })).await.unwrap();
+            session.unload_passkeys().await;
+            assert_eq!(saved().len(), 1);
+            made.push(saved()[0].1["credentialId"].clone());
+        }
+        assert_ne!(made[0], made[1]);
+        assert_eq!(session.status().notice.as_deref(), Some("Saved the passkey for localhost in your vault."));
+        session.shutdown().await;
+
+        // A new browser, so the passkey can only come from the vault. One it refuses doesn't stop the rest.
+        let session = start().await.unwrap();
+        session.act("browser_open", &json!({ "url": url })).await.unwrap();
+        let broken = ("broken".to_string(), json!({ "credentialId": "eA==", "rpId": "localhost", "isResidentCredential": true, "privateKey": "eA==", "signCount": 1 }));
+        assert!(session.load_passkeys(vec![broken, saved().remove(0)], true).await.is_err());
+        assert!(session.act("browser_click", &json!({ "element": 2 })).await.unwrap().contains("Signed in, use 2"));
+        for count in [3, 4] {
+            let page = session.sign_in(saved().remove(0), 2).await.unwrap();
+            assert!(page.contains(&format!("Signed in, use {count}")), "{page}");
+            assert_eq!(saved()[0].1["signCount"], count);
+            assert!(guard(&session.passkeys).is_none(), "the passkey stays loaded only for its sign-in");
+        }
+        // A passkey a site makes during the familiar's sign-in isn't kept.
+        assert!(session.sign_in(saved().remove(0), 1).await.unwrap_err().contains("didn't use the passkey"));
+        assert_eq!(saved().len(), 1);
+        // Another site's passkey doesn't work here.
+        let (id, mut other) = saved().remove(0);
+        other["rpId"] = json!("example.com");
+        assert!(session.sign_in((id, other), 2).await.unwrap_err().contains("didn't use the passkey"));
         session.shutdown().await;
         let _ = std::fs::remove_dir_all(&profile);
     }

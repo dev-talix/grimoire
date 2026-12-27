@@ -18,7 +18,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 
 pub const SERVER_NAME: &str = "grimoire";
-const TOOL_NAMES: [&str; 14] = [
+const TOOL_NAMES: [&str; 15] = [
     "list_familiars",
     "list_spells",
     "create_spell",
@@ -27,6 +27,7 @@ const TOOL_NAMES: [&str; 14] = [
     "set_theme",
     "vault_search",
     "vault_use",
+    "vault_request",
     "ask_familiar",
     "message_familiar",
     crate::checkins::SEARCH_TOOL,
@@ -160,7 +161,7 @@ pub fn definitions() -> Value {
         },
         {
             "name": "vault_search",
-            "description": "Search the user's vault of logins, API keys, and cards. Returns names, sites, usernames, and the last digits of cards, never secrets. Use vault_use to use a secret.",
+            "description": "Search the user's vault of logins, API keys, cards, and passkeys. Returns names, sites, usernames, and the last digits of cards, never secrets. Use vault_use to use a secret, browser_passkey to sign in with a passkey, and vault_request when what you need isn't here.",
             "inputSchema": {
                 "type": "object",
                 "properties": { "query": { "type": "string", "description": "Part of a name, site, or username. Leave out to list everything." } }
@@ -176,6 +177,21 @@ pub fn definitions() -> Value {
                     "field": { "type": "string", "description": "password for a login, key for an API key, or number, expiry, or cvc for a card. Defaults to the first." }
                 },
                 "required": ["item"]
+            }
+        },
+        {
+            "name": "vault_request",
+            "description": "Ask the person for a password or an API key that isn't in the vault. Grimoire shows them a private card to type it into, and they choose whether to save it in the vault; you never see the value. Waits up to 10 minutes, then gives you a path to use it once, like vault_use. Check vault_search first. Never ask for a password or key in chat.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "kind": { "type": "string", "enum": ["login", "api_key"], "description": "login for a password, api_key for a key or token." },
+                    "name": { "type": "string", "description": "What to call it in the vault, like GitHub." },
+                    "site": { "type": "string", "description": "The website or service it's for, like github.com." },
+                    "username": { "type": "string", "description": "For a login, the username or email, if you know it. The person can change it." },
+                    "reason": { "type": "string", "description": "One sentence on what you need it for. The person reads this." }
+                },
+                "required": ["kind", "name", "reason"]
             }
         },
         {
@@ -610,34 +626,24 @@ pub struct Context {
     pub runtime: Arc<crate::runtime::Runtime>,
 }
 
-/// Hands a vault secret to `caller` through a one-time pipe. `ask` puts the question to the user,
-/// unless the familiar is always allowed to use that item.
-async fn vault_use<Ask, Answer>(db: &Db, secrets: &dyn SecretStore, caller: &str, arguments: Value, ask: Ask) -> Result<String, String>
+/// Asks the user whether `caller` may use an item, unless it's always allowed to, and logs the answer.
+pub(crate) async fn allow_vault_use<Ask, Answer>(db: &Db, caller: &str, item: &vault::VaultItem, field: &str, detail: &str, ask: Ask) -> Result<(), String>
 where
     Ask: FnOnce(approvals::Request) -> Answer,
     Answer: std::future::Future<Output = Decision>,
 {
-    let wanted = arguments.get("item").and_then(Value::as_str).ok_or("Name the vault item to use.")?;
-    let item = vault::resolve(db, wanted)?;
-    let fields = item.kind.fields();
-    let field = match arguments.get("field").and_then(Value::as_str) {
-        Some(field) => field.trim().to_lowercase(),
-        None => fields[0].to_string(),
-    };
-    if !fields.contains(&field.as_str()) {
-        return Err(format!("{} has no {field}. Its fields are {}.", item.name, fields.join(", ")));
-    }
     let agent = db.get_agent(caller)?.ok_or("Only a familiar can use the vault.")?;
     let scope = vault::scope(&item.id);
-    let label = item.site.clone().unwrap_or_else(|| item.name.clone());
+    let label = item.label();
     let allowed = db.has_grant(caller, &scope)? || {
         let request = approvals::Request {
             id: uuid::Uuid::new_v4().to_string(),
             agent_id: caller.to_string(),
             kind: "vault",
             title: format!("{} wants to use the {field} for {label}", agent.name),
-            detail: "Grimoire hands it over through a one-time pipe, so the model never sees it.".into(),
+            detail: detail.into(),
             can_remember: true,
+            secret: None,
         };
         match ask(request).await {
             Decision::Always => {
@@ -648,26 +654,106 @@ where
             Decision::Deny => false,
         }
     };
-    vault::record_use(db, &item.id, Some(caller), &field, if allowed { "allowed" } else { "denied" })?;
+    vault::record_use(db, &item.id, Some(caller), field, if allowed { "allowed" } else { "denied" })?;
     if !allowed {
         return Err(format!("The user didn't allow using the {field} for {label}. Don't ask for it again unless they tell you to."));
     }
+    Ok(())
+}
+
+/// Hands a vault secret to `caller` through a one-time pipe, once the user allows it.
+async fn vault_use<Ask, Answer>(db: &Db, secrets: &dyn SecretStore, caller: &str, arguments: Value, ask: Ask) -> Result<String, String>
+where
+    Ask: FnOnce(approvals::Request) -> Answer,
+    Answer: std::future::Future<Output = Decision>,
+{
+    let wanted = arguments.get("item").and_then(Value::as_str).ok_or("Name the vault item to use.")?;
+    let item = vault::resolve(db, wanted, false)?;
+    let fields = item.kind.fields();
+    let field = match arguments.get("field").and_then(Value::as_str) {
+        Some(field) => field.trim().to_lowercase(),
+        None => fields[0].to_string(),
+    };
+    if !fields.contains(&field.as_str()) {
+        return Err(format!("{} has no {field}. Its fields are {}.", item.name, fields.join(", ")));
+    }
+    allow_vault_use(db, caller, &item, &field, "Grimoire hands it over through a one-time pipe, so the model never sees it.", ask).await?;
+    hand_over(secrets, &item, &field)
+}
+
+/// Asks the user for a password or key that isn't in the vault. They type it into Grimoire, which
+/// saves it under the request's id, or only puts it in a pipe, before the answer gets here.
+async fn vault_request<Ask, Answer>(db: &Db, secrets: &dyn SecretStore, caller: &str, arguments: Value, ask: Ask) -> Result<String, String>
+where
+    Ask: FnOnce(approvals::Request) -> Answer,
+    Answer: std::future::Future<Output = Decision>,
+{
+    let text = |field: &str, max: usize| -> Result<Option<String>, String> {
+        let value = arguments.get(field).and_then(Value::as_str).unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ");
+        if value.chars().count() > max {
+            return Err(format!("Keep the {field} under {max} characters."));
+        }
+        Ok(Some(value).filter(|v| !v.is_empty()))
+    };
+    let (kind, what) = match arguments.get("kind").and_then(Value::as_str) {
+        Some("login") => (Kind::Login, "password"),
+        Some("api_key") => (Kind::ApiKey, "API key"),
+        _ => return Err("The kind is login or api_key.".into()),
+    };
+    let name = text("name", 80)?.ok_or("Name what you need, like GitHub.")?;
+    let reason = text("reason", 200)?.ok_or("Say what you need it for.")?;
+    let (site, username) = (text("site", 200)?, text("username", 200)?.filter(|_| kind == Kind::Login));
+    let agent = db.get_agent(caller)?.ok_or("Only a familiar can use the vault.")?;
+    if vault::list(db)?.iter().any(|i| i.kind == kind && i.name.eq_ignore_ascii_case(&name)) {
+        return Err(format!("The vault already has {name}. Use it with vault_use. If it no longer works, ask the user to change it in Settings, Vault."));
+    }
+    let id = uuid::Uuid::new_v4().to_string();
+    let label = site.clone().unwrap_or_else(|| name.clone());
+    let unsaved = Arc::new(std::sync::OnceLock::new());
+    let request = approvals::Request {
+        id: id.clone(),
+        agent_id: caller.to_string(),
+        kind: "secret",
+        title: format!("{} needs the {what} for {label}", agent.name),
+        detail: reason,
+        can_remember: false,
+        secret: Some(approvals::NewSecret { kind, name, site, username, unsaved: unsaved.clone() }),
+    };
+    if ask(request).await == Decision::Deny {
+        return Err(format!("The user didn't add the {what} for {label}. Don't ask for it again unless they tell you to."));
+    }
+    if let Some(approvals::Unsaved { pipe, username }) = unsaved.get() {
+        let waiting = waiting_at(pipe, kind, kind.fields()[0], &label, username.as_deref());
+        return Ok(format!("The person chose not to save it, so if you need it again, ask again.\n{waiting}"));
+    }
+    let item = vault::get(db, &id)?.ok_or("The new vault item is already gone.")?;
+    let field = item.kind.fields()[0];
+    vault::record_use(db, &item.id, Some(caller), field, "allowed")?;
+    Ok(format!("Saved in the vault as {}. Next time, use vault_use.\n{}", item.name, hand_over(secrets, &item, field)?))
+}
+
+/// Puts one field of an item in a one-time pipe and tells the familiar how to read it.
+fn hand_over(secrets: &dyn SecretStore, item: &vault::VaultItem, field: &str) -> Result<String, String> {
     let value = vault::secret(secrets, &item.id)?
-        .get(&field)
+        .get(field)
         .and_then(Value::as_str)
         .map(String::from)
         .ok_or(format!("{} has no {field} saved.", item.name))?;
-    let path = vault::hand_off(value, vault::HAND_OFF_TTL)?;
-    let path = path.display();
-    let example = match item.kind {
-        Kind::Login => format!("curl -u '{}:'\"$(cat {path})\" https://...", item.username.as_deref().unwrap_or("USER")),
+    let pipe = vault::hand_off(value, vault::HAND_OFF_TTL)?;
+    Ok(waiting_at(&pipe, item.kind, field, item.label(), item.username.as_deref()))
+}
+
+fn waiting_at(pipe: &Path, kind: Kind, field: &str, label: &str, username: Option<&str>) -> String {
+    let path = pipe.display();
+    let example = match kind {
+        Kind::Login => format!("curl -u '{}:'\"$(cat {path})\" https://...", username.unwrap_or("USER")),
         Kind::ApiKey => format!("curl -H \"Authorization: Bearer $(cat {path})\" https://..."),
-        Kind::Card => format!("some-command --{field} \"$(cat {path})\""),
+        Kind::Card | Kind::Passkey => format!("some-command --{field} \"$(cat {path})\""),
     };
-    Ok(format!(
+    format!(
         "The {field} for {label} is waiting at {path}. Read it with $(cat {path}) inside the command that needs it, for example:\n{example}\n\
          It can be read once and expires in 2 minutes. Never print, echo, log, or save it, and don't cat it on its own."
-    ))
+    )
 }
 
 /// Listens on `socket` for relayed tool calls, one JSON object per line in each direction.
@@ -786,15 +872,24 @@ async fn handle_connection(stream: UnixStream, ctx: Arc<Context>) {
                 } else if request.tool == crate::chat_channels::TOOL {
                     crate::chat_channels::run(&ctx.app, &caller, &request.arguments).map(|text| Outcome { text, changed: None })
                 } else if crate::browser::TOOL_NAMES.contains(&request.tool.as_str()) {
-                    crate::browser::call_tool(&ctx.db, &caller, &request.tool, request.arguments).await.map(|text| Outcome { text, changed: None })
+                    let ask = |question| ctx.approvals.ask(&ctx.app, question);
+                    crate::browser::call_tool(&ctx.db, &caller, &request.tool, request.arguments, ask).await.map(|text| Outcome { text, changed: None })
                 } else if crate::mac_apps::TOOL_NAMES.contains(&request.tool.as_str()) {
                     let ask = |question| ctx.approvals.ask(&ctx.app, question);
                     crate::mac_apps::call_tool(&ctx.db, &crate::mac_apps::system(), &caller, lane, &request.tool, request.arguments, ask).await.map(|text| Outcome { text, changed: None })
                 } else if crate::mailbox::TOOL_NAMES.contains(&request.tool.as_str()) {
                     crate::mailbox::call_tool(&ctx.db, ctx.secrets.as_ref(), &caller, lane, &request.tool, request.arguments).await.map(|text| Outcome { text, changed: None })
-                } else if request.tool == "vault_use" {
+                } else if request.tool == "vault_use" || request.tool == "vault_request" {
                     let ask = |question| ctx.approvals.ask(&ctx.app, question);
-                    let used = vault_use(&ctx.db, ctx.secrets.as_ref(), &caller, request.arguments, ask).await;
+                    let used = if request.tool == "vault_use" {
+                        vault_use(&ctx.db, ctx.secrets.as_ref(), &caller, request.arguments, ask).await
+                    } else {
+                        tokio::select! {
+                            given = vault_request(&ctx.db, ctx.secrets.as_ref(), &caller, request.arguments, ask) => given,
+                            // The CLI is gone, so the card comes down with it.
+                            _ = lines.next_line() => return,
+                        }
+                    };
                     // Every attempt lands in the item's log, allowed or not.
                     let _ = ctx.app.emit("vault_changed", ());
                     used.map(|text| Outcome { text, changed: None })
@@ -1132,6 +1227,78 @@ mod tests {
         assert!(outcomes.contains(&"denied".to_string()));
 
         assert!(vault_use(&db, &store, "w1", json!({ "item": "GitHub", "field": "pin" }), |_| async { Decision::Once }).await.unwrap_err().contains("fields are password"));
+    }
+
+    #[tokio::test]
+    async fn vault_request_saves_what_the_person_types_and_never_returns_it() {
+        let (db, _) = setup();
+        let store = vault::MemoryStore::new();
+        let approvals = Approvals::default();
+        let args = || json!({ "kind": "login", "name": "GitHub", "site": "github.com", "username": "ada", "reason": "To open the pull request." });
+
+        let refused = vault_request(&db, &store, "r1", args(), |_| async { Decision::Deny }).await.unwrap_err();
+        assert!(refused.contains("didn't add the password for github.com"), "{refused}");
+        assert!(vault::list(&db).unwrap().is_empty());
+
+        let text = vault_request(&db, &store, "r1", args(), |q: approvals::Request| {
+            assert_eq!((q.kind, q.title.as_str(), q.detail.as_str()), ("secret", "Researcher needs the password for github.com", "To open the pull request."));
+            let id = q.id.clone();
+            let answer = approvals.wait_for(q);
+            assert!(approvals.answer(&id, Decision::Once).unwrap_err().contains("in Grimoire on your Mac"), "a bare yes has no password in it");
+            assert_eq!(approvals.save_secret(&db, &store, &id, None, " ".into()).unwrap_err(), "Add the password.");
+            approvals.save_secret(&db, &store, &id, Some("ada@example.com".into()), "hunter2".into()).unwrap();
+            async { answer.await.unwrap() }
+        })
+        .await
+        .unwrap();
+        assert!(!text.contains("hunter2"));
+        let path = text.split_whitespace().find(|w| w.contains("grimoire-secrets")).unwrap().trim_end_matches('.');
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "hunter2");
+
+        let items = vault::list(&db).unwrap();
+        assert_eq!((items.len(), items[0].name.as_str(), items[0].username.as_deref()), (1, "GitHub", Some("ada@example.com")));
+        assert_eq!(vault::uses(&db, &items[0].id).unwrap()[0].outcome, "allowed");
+        assert!(!db.has_grant("r1", &vault::scope(&items[0].id)).unwrap(), "the next use asks again");
+
+        // Not saved: the familiar gets it once, and the vault stays as it was.
+        let key = json!({ "kind": "api_key", "name": "Weather", "reason": "To get the forecast." });
+        let text = vault_request(&db, &store, "r1", key, |q: approvals::Request| {
+            assert!(!serde_json::to_string(&q).unwrap().contains("unsaved"));
+            let id = q.id.clone();
+            let answer = approvals.wait_for(q);
+            assert_eq!(approvals.use_secret(&id, None, " ").unwrap_err(), "Add the key.");
+            approvals.use_secret(&id, None, "sk-once").unwrap();
+            assert!(approvals.use_secret(&id, None, "sk-twice").is_err(), "one answer per request");
+            async { answer.await.unwrap() }
+        })
+        .await
+        .unwrap();
+        assert!(text.contains("chose not to save it") && !text.contains("sk-once"), "{text}");
+        let path = text.split_whitespace().find(|w| w.contains("grimoire-secrets")).unwrap().trim_end_matches('.');
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "sk-once");
+        assert_eq!((vault::list(&db).unwrap().len(), store.0.lock().unwrap().len()), (1, 1));
+
+        // Stopping the familiar takes its card down. What's typed after that goes nowhere.
+        let key = json!({ "kind": "api_key", "name": "Weather", "reason": "To get the forecast." });
+        let stopped = vault_request(&db, &store, "r1", key, |q: approvals::Request| {
+            let id = q.id.clone();
+            let answer = approvals.wait_for(q.clone());
+            approvals.withdraw_secrets("w1");
+            assert_eq!(approvals.waiting().len(), 1, "another familiar's stop leaves it up");
+            approvals.withdraw_secrets("r1");
+            assert!(approvals.use_secret(&id, None, "sk-late").is_err() && approvals.save_secret(&db, &store, &id, None, "sk-late".into()).is_err());
+            // Timed out, but not yet taken down.
+            drop(approvals.wait_for(q.clone()));
+            assert!(approvals.use_secret(&id, None, "sk-late").is_err());
+            assert!(!q.secret.unwrap().unsaved.get().unwrap().pipe.exists(), "no pipe is left holding the value");
+            async { answer.await.unwrap() }
+        })
+        .await;
+        assert!(stopped.unwrap_err().contains("didn't add"));
+
+        // What's already there isn't asked for twice, and cards aren't asked for at all.
+        assert!(vault_request(&db, &store, "r1", args(), |_| async { panic!("should not ask") }).await.unwrap_err().contains("already has GitHub"));
+        assert!(vault_request(&db, &store, "r1", json!({ "kind": "card", "name": "Amex", "reason": "x" }), |_| async { panic!("should not ask") }).await.is_err());
     }
 
     #[test]

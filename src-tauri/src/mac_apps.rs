@@ -941,7 +941,7 @@ where
     Ask: FnOnce(approvals::Request) -> Answer,
     Answer: std::future::Future<Output = Decision>,
 {
-    let request = approvals::Request { id: uuid::Uuid::new_v4().to_string(), agent_id: caller.to_string(), kind: "mac", title, detail, can_remember: false };
+    let request = approvals::Request { id: uuid::Uuid::new_v4().to_string(), agent_id: caller.to_string(), kind: "mac", title, detail, can_remember: false, secret: None };
     ask(request).await != Decision::Deny
 }
 

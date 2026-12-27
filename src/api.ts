@@ -637,7 +637,7 @@ export interface ThemeList {
   problems: { file: string; error: string }[];
 }
 
-export type VaultKind = "login" | "api_key" | "card";
+export type VaultKind = "login" | "api_key" | "card" | "passkey";
 
 /** One of this Mac's apps a familiar can use, as its settings show it. */
 export interface MacApp {
@@ -680,10 +680,12 @@ export interface VaultActivity {
 export interface ApprovalRequest {
   id: string;
   agentId: string;
-  kind: "vault" | "command" | "file" | "tool" | "familiar" | "schedule" | "computer";
+  kind: "vault" | "secret" | "command" | "file" | "tool" | "familiar" | "schedule" | "computer";
   title: string;
   detail: string;
   canRemember: boolean;
+  /** The vault item to type in, on a "secret" request. */
+  secret: { kind: VaultKind; name: string; site: string | null; username: string | null } | null;
 }
 
 export type ApprovalDecision = "once" | "always" | "deny";
@@ -777,6 +779,8 @@ export interface BrowserStatus {
   title: string | null;
   /** Like "Google Chrome for Testing". */
   browser: string | null;
+  /** What happened to a passkey the person just made. */
+  notice: string | null;
 }
 
 /** Input the person sends while they have control. Points are page CSS pixels; modifiers are Alt=1, Ctrl=2, Meta=4, Shift=8. */
@@ -913,6 +917,8 @@ export const api = {
   vaultActivity: (id: string) => invoke<VaultActivity>("vault_activity", { id }),
   revokeVaultGrant: (id: string, agentId: string) => invoke<void>("revoke_vault_grant", { id, agentId }),
   answerApproval: (id: string, decision: ApprovalDecision) => invoke<void>("answer_approval", { id, decision }),
+  /** Saves the password or key a familiar asked for. The familiar never gets the value. */
+  giveRequestedSecret: (id: string, username: string | null, value: string, save: boolean) => invoke<void>("give_requested_secret", { id, username, value, save }),
   waitingApprovals: () => invoke<ApprovalRequest[]>("waiting_approvals"),
   getPermissions: () => invoke<Permissions>("get_permissions"),
   usageSince: (since: number) => invoke<import("./usage").UsageRow[]>("usage_since", { since }),
