@@ -179,7 +179,7 @@ export default function Dock() {
 
   /** Drags a familiar along the rail. Listens on the window, since the pointer can leave the dock while it's held. */
   const onGrab = (agent: Agent, press: PointerEvent) => {
-    if (press.button !== 0) return;
+    if (press.button !== 0 || press.ctrlKey) return;
     justDragged = false;
     const button = press.currentTarget as HTMLElement;
     const from = agents().findIndex((a) => a.id === agent.id);
@@ -366,13 +366,10 @@ export default function Dock() {
                 style={{ "--agent": agent.avatar.color, "--stagger": `${index() * 35}ms` }}
                 aria-label={`${agent.name}, ${status(agent)}`}
                 aria-pressed={selected() === agent.id && panelVisible() ? "true" : "false"}
-                onClick={() => {
-                  // The click that ends a drag isn't an open.
-                  if (justDragged) {
-                    justDragged = false;
-                    return;
-                  }
-                  void open(agent.id);
+                onClick={(e) => {
+                  // The click that ends a drag isn't an open, and a Control-click is a right-click.
+                  if (!justDragged && !e.ctrlKey) void open(agent.id);
+                  justDragged = false;
                 }}
                 onPointerDown={(e) => onGrab(agent, e)}
               >
