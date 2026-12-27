@@ -65,7 +65,8 @@ export default function BotAvatar(props: {
   const stroke = () => (size() >= 72 ? 3 : size() >= 40 ? 2.4 : 1.8);
   const deep = createMemo(() => luminance(props.avatar.color) < 0.08);
   const color = createMemo(() => (luminance(props.avatar.color) > 0.4 ? shade(props.avatar.color, -0.2) : props.avatar.color));
-  const glyph = createMemo(() => GLYPHS[props.avatar.shape]);
+  // A linked Mac or paired phone can be on another version, with shapes this one has never heard of.
+  const glyph = createMemo(() => GLYPHS[props.avatar.shape] ?? GLYPHS.orbit);
   const body = createMemo(() => glyph().body({ color: color(), stroke: stroke() }));
   const mood = (): Mood => props.mood ?? (props.working ? "working" : "idle");
   const floating = () => mood() === "working" && !reducedMotion();
