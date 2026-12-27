@@ -70,18 +70,20 @@ export default function AvatarStudio(props: { avatar: Avatar; name: string; onCh
   const style = createMemo(() => SHAPE_STYLES.find((s) => s.shapes.some((shape) => shape.value === props.avatar.shape)) ?? SHAPE_STYLES[0]);
   // The shape last worn in each style, so looking at another style and coming back changes nothing.
   const worn: Record<string, Shape> = {};
+  const change = (next: Avatar) => {
+    worn[style().value] = props.avatar.shape;
+    props.onChange(next);
+  };
   const setStyle = (next: string) => {
     if (next === style().value) return;
-    worn[style().value] = props.avatar.shape;
-    const shape = worn[next] ?? SHAPE_STYLES.find((s) => s.value === next)!.shapes[0].value;
-    props.onChange({ ...props.avatar, shape });
+    change({ ...props.avatar, shape: worn[next] ?? SHAPE_STYLES.find((s) => s.value === next)!.shapes[0].value });
   };
 
   return (
     <div class="studio">
       <div class="studio-stage">
         <BotAvatar avatar={props.avatar} size={112} fluid mood={previewMood()} label={`${props.name || "New familiar"} avatar`} />
-        <button type="button" class="ghost small" onClick={() => props.onChange(randomAvatar())}>
+        <button type="button" class="ghost small" onClick={() => change(randomAvatar())}>
           <ShuffleIcon /> Shuffle
         </button>
       </div>
