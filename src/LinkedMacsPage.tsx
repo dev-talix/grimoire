@@ -257,6 +257,12 @@ export default function LinkedMacsPage() {
                     <code>{peer.address}</code>
                     <Show when={peer.version}>{(version) => <> · Grimoire {version()}</>}</Show>
                   </p>
+                  <Show when={peer.refused}>
+                    <p class="settings-detail">
+                      {peer.name} says this Mac isn't linked. Grimoire keeps trying. If a second copy of Grimoire is open on {peer.name}, quit it and
+                      this clears up by itself. If you unlinked this Mac there, unlink {peer.name} here too, or pair them again with a new code.
+                    </p>
+                  </Show>
                 </div>
                 <button type="button" class="ghost small danger" onClick={() => void unlink(peer)}>
                   {confirming() === peer.id ? "Click again to unlink" : "Unlink"}
