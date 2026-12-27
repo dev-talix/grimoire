@@ -463,13 +463,15 @@ final class MacClient {
         Object parsed = parse(in);
         String extractedToken = null;
         String extractedMac = null;
+        boolean removed = false;
         if (parsed instanceof JSONObject obj) {
             Object rawTok = obj.opt("token");
             if (rawTok instanceof String s) extractedToken = s;
             Object rawMac = obj.opt("mac");
             if (rawMac instanceof String s) extractedMac = s;
+            removed = Boolean.TRUE.equals(obj.opt("removed"));
         }
-        return new ConnectionRouter.RawResponse(status, parsed, extractedToken, extractedMac);
+        return new ConnectionRouter.RawResponse(status, parsed, extractedToken, extractedMac, removed);
     }
 
     private Network findLanNetwork(InetAddress target) {

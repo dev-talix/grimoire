@@ -62,8 +62,11 @@ export const saveMic = (id: string) => storage()?.setItem("grimoire.phone.mic", 
 export const savedVoice = (agentId: string) => storage()?.getItem(`grimoire.phone.voice.${agentId}`) ?? "";
 export const saveVoice = (agentId: string, id: string) => storage()?.setItem(`grimoire.phone.voice.${agentId}`, id);
 
-/** Raised for a 401, after the token is cleared, so the app can go back to pairing. */
+/** Raised once the Mac says it removed this phone, after the token is cleared, so the app can go back to pairing. */
 export class Unauthorized extends Error {}
+
+/** Raised for any other 401. The pairing stays, since the answer may come from another copy of Grimoire on that Mac. */
+export class Refused extends Error {}
 
 async function browserRequest(method: "GET" | "POST", path: string, body?: unknown, signal?: AbortSignal) {
   const headers: Record<string, string> = {};
@@ -91,7 +94,8 @@ export function companion(profileId?: string, onUnauthorized = () => {}) {
       ? await device<{ status: number; body: unknown }>("request", { method, path, body, profileId, ...pairing })
       : await browserRequest(method, path, body, signal);
     if (ended || signal?.aborted) throw new Unauthorized("This session ended.");
-    if (res.status === 401 && path !== "/api/pair") {
+    const removed = (res.body as { removed?: unknown } | null)?.removed === true;
+    if (res.status === 401 && (removed || path === "/api/unpair")) {
       endSession();
       onUnauthorized();
       throw new Unauthorized("This phone is no longer paired.");
@@ -99,6 +103,8 @@ export function companion(profileId?: string, onUnauthorized = () => {}) {
     const data = res.body;
     if (res.status < 200 || res.status >= 300) {
       const reason = (data as { error?: unknown })?.error;
+      // Not the Mac's own text, which says to pair again. The phone has to forget this Mac first.
+      if (res.status === 401 && path !== "/api/pair") throw new Refused("Your Mac says this phone isn't paired.");
       throw new Error(typeof reason === "string" ? reason : `Request failed (${res.status}).`);
     }
     return data as T;

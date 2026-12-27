@@ -44,6 +44,10 @@ const MAX_TEXT_CHARS: usize = 20_000;
 const LOCAL: &str = "companion_local";
 /// The setting that lists paired phones. Their tokens are in the Keychain.
 const PHONES: &str = "companion_phones";
+/// The setting that lists hashes of removed phones' tokens, newest last.
+const REMOVED: &str = "companion_removed";
+const REMOVED_KEPT: usize = 50;
+const UNPAIRED: &str = "This phone isn't paired. Pair it again from Grimoire's settings on your Mac.";
 /// How stale a phone's last-seen time may get before it's saved again.
 const SEEN_EVERY_MS: i64 = 60_000;
 const CHANGED: &str = "companion_changed";
@@ -190,6 +194,11 @@ pub struct Companion {
 
 fn token_key(phone: &str) -> String {
     format!("companion:{phone}")
+}
+
+fn token_hash(token: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(token.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn error(text: &str) -> Value {
@@ -423,6 +432,29 @@ impl Companion {
         found
     }
 
+    fn removed_tokens(&self) -> Vec<String> {
+        self.db.setting(REMOVED).ok().flatten().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+    }
+
+    /// Keeps a removed phone's token, hashed, so `refusal` can tell that phone.
+    fn remember_removed(&self, token: &str) -> Result<(), String> {
+        let mut removed = self.removed_tokens();
+        removed.push(token_hash(token));
+        let old = removed.len().saturating_sub(REMOVED_KEPT);
+        self.db.set_setting(REMOVED, &serde_json::to_string(&removed[old..]).map_err(|e| e.to_string())?)
+    }
+
+    /// What a request without a working token hears. A phone drops its pairing only on `removed`, since
+    /// another copy of Grimoire, or one that can't read its Keychain, refuses every phone.
+    fn refusal(&self, authorization: Option<&str>) -> Value {
+        let mut body = error(UNPAIRED);
+        let token = authorization.and_then(|a| a.strip_prefix("Bearer ")).map(|t| token_hash(t.trim()));
+        if token.is_some_and(|token| self.removed_tokens().contains(&token)) {
+            body["removed"] = Value::Bool(true);
+        }
+        body
+    }
+
     fn mark_seen(&self, phone: &str) -> Option<String> {
         let _guard = self.phones_lock.lock().ok()?;
         let mut phones = self.phones().ok()?;
@@ -436,12 +468,17 @@ impl Companion {
         Some(name)
     }
 
-    /// Forgets a phone and its token. Its next request gets 401.
+    /// Forgets a phone and its token. Its next request hears it was removed.
     pub async fn remove(self: &Arc<Self>, phone: &str) -> Result<(), String> {
         {
             let _guard = self.phones_lock.lock().map_err(|_| "companion state poisoned")?;
             // The token goes first, so the phone is locked out even if saving the list fails.
-            self.tokens.lock().map_err(|_| "companion state poisoned")?.remove(phone);
+            let token = self.tokens.lock().map_err(|_| "companion state poisoned")?.remove(phone);
+            // Not loaded if the Keychain couldn't be read when Grimoire started.
+            let token = token.or_else(|| self.secrets.get(&token_key(phone)).ok().flatten());
+            if let Some(Err(e)) = token.map(|token| self.remember_removed(&token)) {
+                eprintln!("A removed phone won't be told it was removed: {e}");
+            }
             let saved = self.phones().and_then(|phones| self.save_phones(&phones.into_iter().filter(|p| p.id != phone).collect::<Vec<_>>()));
             // Deleted either way: a row left by a failed save can't load a token that's gone.
             let deleted = self.secrets.delete(&token_key(phone));
@@ -727,6 +764,7 @@ impl Companion {
         let deadline = Mutex::new(Instant::now() + READ_TIMEOUT);
         // The page and pairing are open to the tailnet; the rest of the API needs a token before its
         // body is read. Only a paired phone's message may be large, and it gets longer to arrive.
+        let refusal = Mutex::new(None);
         let gate = |head: &http::Head| {
             if let Some(host) = local_host {
                 if head.host.as_deref() != Some(host) || !head.path.starts_with("/api/") || !self.local_enabled().unwrap_or(false) {
@@ -737,7 +775,10 @@ impl Companion {
             }
             let open = !head.path.starts_with("/api/") || head.path == "/api/pair" || health(head);
             if !open && self.phone_for(head.authorization.as_deref()).is_none() {
-                return Err(("401 Unauthorized", "This phone isn't paired. Pair it again from Grimoire's settings on your Mac."));
+                if let Ok(mut refusal) = refusal.lock() {
+                    *refusal = Some(self.refusal(head.authorization.as_deref()));
+                }
+                return Err(("401 Unauthorized", UNPAIRED));
             }
             if head.length.unwrap_or(0) > BODY_LIMIT {
                 if open || !upload_route(head) {
@@ -764,7 +805,8 @@ impl Companion {
         let request = match read {
             Some(Ok(request)) => request,
             Some(Err(Some((status, text)))) => {
-                let body = error(text).to_string();
+                let refusal = refusal.lock().ok().and_then(|mut r| r.take());
+                let body = refusal.unwrap_or_else(|| error(text)).to_string();
                 let _ = tokio::time::timeout(WRITE_TIMEOUT, http::reply_with(&mut stream, status, "application/json", &json_headers(), body.as_bytes())).await;
                 return;
             }
@@ -825,7 +867,7 @@ impl Companion {
             return Reply::Json(status, value);
         }
         let Some(phone) = self.phone_for(head.authorization.as_deref()) else {
-            return Reply::Json(401, error("This phone isn't paired. Pair it again from Grimoire's settings on your Mac."));
+            return Reply::Json(401, self.refusal(head.authorization.as_deref()));
         };
         let name = self.mark_seen(&phone).unwrap_or_else(|| "your phone".into());
         let parts: Vec<&str> = head.path["/api/".len()..].split('/').collect();
@@ -859,7 +901,7 @@ impl Companion {
                 let batch = self.events(&phone, &head.query).await;
                 // The phone may have been removed while it waited.
                 if !self.tokens.lock().is_ok_and(|t| t.contains_key(&phone)) {
-                    return Reply::Json(401, error("This phone isn't paired. Pair it again from Grimoire's settings on your Mac."));
+                    return Reply::Json(401, self.refusal(head.authorization.as_deref()));
                 }
                 Ok(batch)
             }
@@ -1848,7 +1890,12 @@ mod tests {
         let phone = s.companion.phones().unwrap()[0].id.clone();
         s.companion.start_pairing().await.unwrap(); // keeps the port open after the phone goes
         s.companion.remove(&phone).await.unwrap();
-        assert_eq!(call(&address, "GET", "/api/hello", Some(&token), None).await.0, 401);
+        let (status, body) = call(&address, "GET", "/api/hello", Some(&token), None).await;
+        assert_eq!((status, serde_json::from_str::<Value>(&body).unwrap()["removed"].as_bool()), (401, Some(true)));
+        assert!(!s.db.setting(REMOVED).unwrap().unwrap().contains(&token), "only the hash is kept");
+        // A phone this Mac never removed hears a plain refusal, so it keeps its pairing.
+        let (status, body) = call(&address, "GET", "/api/hello", Some(&"x".repeat(64)), None).await;
+        assert_eq!((status, serde_json::from_str::<Value>(&body).unwrap()), (401, error(UNPAIRED)));
         assert!(s.secrets.get(&token_key(&phone)).unwrap().is_none());
         assert!(s.companion.phones().unwrap().is_empty());
     }
@@ -1860,6 +1907,18 @@ mod tests {
         s.companion.start_pairing().await.unwrap();
         assert_eq!(call(&address, "POST", "/api/unpair", Some(&token), None).await.0, 200);
         assert_eq!(call(&address, "GET", "/api/hello", Some(&token), None).await.0, 401);
+    }
+
+    #[tokio::test]
+    async fn a_phone_is_told_it_was_removed_even_if_its_token_never_loaded() {
+        let s = setup();
+        let (address, token) = paired(&s).await;
+        s.companion.start_pairing().await.unwrap();
+        s.companion.tokens.lock().unwrap().clear(); // as after a start that couldn't read the Keychain
+        let hello = || call(&address, "GET", "/api/hello", Some(&token), None);
+        assert!(!hello().await.1.contains("removed"), "it's still paired");
+        s.companion.remove(&s.companion.phones().unwrap()[0].id).await.unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&hello().await.1).unwrap()["removed"], true);
     }
 
     #[tokio::test]
@@ -1993,7 +2052,8 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(50)).await;
         let phone = s.companion.phones().unwrap()[0].id.clone();
         s.companion.remove(&phone).await.unwrap();
-        assert_eq!(poll.await.unwrap().0, 401);
+        let (status, body) = poll.await.unwrap();
+        assert_eq!((status, serde_json::from_str::<Value>(&body).unwrap()["removed"].as_bool()), (401, Some(true)));
     }
 
     #[tokio::test]

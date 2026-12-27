@@ -192,6 +192,9 @@ decisions and drafts on this Mac. Linked chat is optional. Side chats remain pri
 Settings to revoke access and alerts. You can also unpair while connected. **Forget this Mac**
 when offline only clears the app’s local pairing. Remove the phone on the Mac as well.
 
+A phone you remove forgets this Mac the next time it connects. Removing the last phone also closes the
+port, so a phone that's away then can't be told. Use **Forget this Mac** on it.
+
 The Mac keeps a separate bearer token for each phone in Keychain. The iOS app uses Keychain.
 Android encrypts its copy with a Keystore key. Native code attaches the token to requests so
 the bundled page never sees it. In a browser, the token lives in local storage for that origin.
@@ -199,6 +202,8 @@ the bundled page never sees it. In a browser, the token lives in local storage f
 ## API
 
 All paths are on port 47621. Responses are JSON. Errors are `{ "error": "..." }` with a 4xx status.
+A 401 for a phone you removed also has `removed: true`, and the phone then forgets this Mac. After any
+other 401 the phone keeps its pairing and tries again.
 
 | Method and path | Body | Answer |
 |---|---|---|

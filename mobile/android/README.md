@@ -110,9 +110,10 @@ with an origin allowlist. There is no `addJavascriptInterface`.
 - Requests skip any proxy, don't follow redirects, and send or keep no cookies.
 - `body` in the result is the parsed JSON answer, or `null` when the answer is empty or not JSON. A
   top-level `token` field is always removed.
-- The app forgets the pairing when the Mac answers 401, or when `POST /api/unpair` succeeds. A reply
-  to a request that started before the pairing changed fails instead of returning, so an old Mac's
-  answer or 401 can't touch a newer pairing.
+- The app forgets the pairing when the Mac answers 401 with `removed: true`, or answers
+  `POST /api/unpair`. Any other 401 keeps it, since another copy of Grimoire on that Mac may have sent
+  it. A reply to a request that started before the pairing changed fails instead of returning, so an
+  old Mac's answer can't touch a newer pairing.
 
 Each Mac has a separate encrypted record. The app seals its name, routes, pin, mode and token
 with AES-256-GCM under a Keystore key. The profile id binds the encrypted record to that Mac.

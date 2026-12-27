@@ -21,7 +21,7 @@ function routeName(routes?: Routes) {
   return routes?.route === "lan" ? "Local network" : routes?.route === "tailscale" ? "Tailscale" : "";
 }
 
-export function TopBar(props: { mac: string; routes?: Routes; connection: Connection; onSettings: () => void; onHeight?: (h: number) => void }) {
+export function TopBar(props: { mac: string; routes?: Routes; connection: Connection; refused?: boolean; onSettings: () => void; onHeight?: (h: number) => void }) {
   let headerEl!: HTMLElement;
   onSettled(() => {
     if (!headerEl || !props.onHeight) return;
@@ -48,8 +48,12 @@ export function TopBar(props: { mac: string; routes?: Routes; connection: Connec
       </button>
       <Show when={props.connection === "offline"}>
         <p class="offline-line" role="status">
-          {CONNECTION_LABEL.offline} {props.routes?.mode === "lan" ? "Check Wi-Fi and local network access."
-            : props.routes?.mode === "tailscale" || !native ? "Check Tailscale on both devices." : "Check Wi-Fi or turn on Tailscale."}
+          <Show when={!props.refused} fallback={
+            <>Your Mac says this phone isn't paired. Trying again. If this stays, open Settings, {native ? "forget this Mac" : "unpair this phone"}, then pair again.</>
+          }>
+            {CONNECTION_LABEL.offline} {props.routes?.mode === "lan" ? "Check Wi-Fi and local network access."
+              : props.routes?.mode === "tailscale" || !native ? "Check Tailscale on both devices." : "Check Wi-Fi or turn on Tailscale."}
+          </Show>
         </p>
       </Show>
     </header>

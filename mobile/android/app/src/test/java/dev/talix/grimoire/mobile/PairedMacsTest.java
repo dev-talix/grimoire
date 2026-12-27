@@ -129,9 +129,10 @@ public class PairedMacsTest {
                 }
             }
             if ("/api/pair".equals(path)) {
-                return new ConnectionRouter.RawResponse(200, "{}", mac.token, mac.name);
+                return new ConnectionRouter.RawResponse(200, "{}", mac.token, mac.name, false);
             }
-            return new ConnectionRouter.RawResponse(mac.token.equals(token) ? 200 : 401, "{}", null);
+            boolean known = mac.token.equals(token);
+            return new ConnectionRouter.RawResponse(known ? 200 : 401, "{}", null, null, !known);
         }
     }
 
@@ -275,7 +276,7 @@ public class PairedMacsTest {
     }
 
     @Test
-    public void unauthorizedUnpairAndForgetRemoveOnlyThatMac() throws Exception {
+    public void removalUnpairAndForgetRemoveOnlyThatMac() throws Exception {
         FakeStore store = new FakeStore();
         FakeTransport transport = new FakeTransport();
         transport.macs.put(TS_A, new Mac(null, TOKEN_A, "Studio"));
@@ -286,7 +287,7 @@ public class PairedMacsTest {
         String b = pairTailscale(macs, TS_B);
         String c = pairTailscale(macs, TS_C);
 
-        // Mac B revoked this phone.
+        // Mac B removed this phone.
         transport.macs.put(TS_B, new Mac(null, "tok_revokedrevokedrevokedrevokedrev", "Laptop"));
         assertEquals(401, macs.request(b, "GET", "/api/today", null, null, null, null).response().status());
         assertEquals(List.of(a, c), store.ids());
