@@ -746,7 +746,8 @@ fn hand_over(secrets: &dyn SecretStore, item: &vault::VaultItem, field: &str) ->
 fn waiting_at(pipe: &Path, kind: Kind, field: &str, label: &str, username: Option<&str>) -> String {
     let path = pipe.display();
     let example = match kind {
-        Kind::Login => format!("curl -u '{}:'\"$(cat {path})\" https://...", username.unwrap_or("USER")),
+        // A familiar can suggest the username, so it's quoted to stay one word of the command.
+        Kind::Login => format!("curl -u {}\"$(cat {path})\" https://...", crate::remote::quote(&format!("{}:", username.unwrap_or("USER")))),
         Kind::ApiKey => format!("curl -H \"Authorization: Bearer $(cat {path})\" https://..."),
         Kind::Card | Kind::Passkey => format!("some-command --{field} \"$(cat {path})\""),
     };
@@ -1227,6 +1228,19 @@ mod tests {
         assert!(outcomes.contains(&"denied".to_string()));
 
         assert!(vault_use(&db, &store, "w1", json!({ "item": "GitHub", "field": "pin" }), |_| async { Decision::Once }).await.unwrap_err().contains("fields are password"));
+    }
+
+    #[test]
+    fn a_username_stays_one_word_of_the_example_command() {
+        let pipe = std::env::temp_dir().join(format!("grimoire-example-{}", uuid::Uuid::new_v4()));
+        std::fs::write(&pipe, "hunter2").unwrap();
+        for username in ["ada@example.com", "o'brien", "a' ; echo stolen $(id) `id` \"b"] {
+            let text = waiting_at(&pipe, Kind::Login, "password", "github.com", Some(username));
+            let example = text.lines().find(|l| l.starts_with("curl ")).unwrap().replacen("curl", "printf '%s\\n'", 1);
+            let out = std::process::Command::new("/bin/sh").args(["-c", &example]).output().unwrap();
+            assert_eq!(String::from_utf8(out.stdout).unwrap(), format!("-u\n{username}:hunter2\nhttps://...\n"));
+        }
+        std::fs::remove_file(&pipe).unwrap();
     }
 
     #[tokio::test]
