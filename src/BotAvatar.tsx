@@ -1,6 +1,6 @@
 import { createMemo, createSignal, Match, onCleanup, onSettled, Show, Switch } from "solid-js";
 import { onCue } from "./animator";
-import { luminance, shade, type Avatar, type Eyes } from "./avatar";
+import { inkFor, luminance, shade, type Avatar, type Eyes } from "./avatar";
 import { INK } from "./familiars/solid";
 import { GLYPHS } from "./glyphs";
 
@@ -88,16 +88,25 @@ export default function BotAvatar(props: {
   mood?: Mood;
   fluid?: boolean;
   alive?: boolean;
+  /** Fills an outline shape with its color, which reads better at menu size. */
+  solid?: boolean;
   label?: string;
 }) {
   const size = () => props.size ?? 32;
   const stroke = () => (size() >= 72 ? 3 : size() >= 40 ? 2.4 : 1.8);
-  const deep = createMemo(() => luminance(props.avatar.color) < 0.08);
-  const color = createMemo(() => (luminance(props.avatar.color) > 0.4 ? shade(props.avatar.color, -0.2) : props.avatar.color));
+  const deep = createMemo(() => !props.solid && luminance(props.avatar.color) < 0.08);
+  const color = createMemo(() => {
+    const light = luminance(props.avatar.color);
+    // A solid one sits on a light or a dark menu, so a near-black has to stand out on both.
+    if (props.solid && light < 0.12) return shade(props.avatar.color, 0.3);
+    return light > 0.4 ? shade(props.avatar.color, -0.2) : props.avatar.color;
+  });
   // A linked Mac or paired phone can be on another version, with shapes this one has never heard of.
   const glyph = createMemo(() => GLYPHS[props.avatar.shape] ?? GLYPHS.orbit);
-  const body = createMemo(() => glyph().body({ color: color(), stroke: stroke(), detail: size() >= 40 }));
-  const eyeColor = createMemo(() => glyph().eyeColor?.(color()) ?? color());
+  const body = createMemo(() => glyph().body({ color: color(), stroke: stroke(), detail: size() >= 40, solid: props.solid }));
+  const eyeColor = createMemo(() => glyph().eyeColor?.(color()) ?? (props.solid ? inkFor(color()) : color()));
+  // An outline's eyes are small for a filled body. The shapes that are always filled have eyes to match.
+  const eyeScale = () => glyph().eyes.scale * (props.solid && !glyph().eyeColor ? 1.25 : 1);
   const oneEye = () => glyph().eyes.left === glyph().eyes.right;
   const mood = (): Mood => props.mood ?? (props.working ? "working" : "idle");
   const floating = () => mood() === "working" && !reducedMotion();
@@ -169,7 +178,7 @@ export default function BotAvatar(props: {
                       <Eye
                         x={glyph().eyes.left}
                         y={glyph().eyes.y}
-                        k={glyph().eyes.scale}
+                        k={eyeScale()}
                         kind={props.avatar.eyes}
                         mood={mood()}
                         color={eyeColor()}
@@ -182,7 +191,7 @@ export default function BotAvatar(props: {
                     <Eye
                       x={glyph().eyes.right}
                       y={glyph().eyes.y}
-                      k={glyph().eyes.scale}
+                      k={eyeScale()}
                       kind={props.avatar.eyes}
                       mood={mood()}
                       color={eyeColor()}

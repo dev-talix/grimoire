@@ -1574,6 +1574,7 @@ dependencies = [
  "dispatch2",
  "if-addrs",
  "libc",
+ "muda",
  "objc2",
  "objc2-app-kit",
  "objc2-av-foundation",

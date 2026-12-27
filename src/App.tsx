@@ -22,6 +22,7 @@ import { api, errorText, onEvent, onMountAsync, PROVIDER_NAMES, subscribe, withA
 import { inkFor } from "./avatar";
 import { groupByHome, homeOffline, isRemote, reloadsOpenChat } from "./linked";
 import { runningModelName } from "./models";
+import { sendMenuFaces } from "./menuFaces";
 import { createMoods } from "./moods";
 import { ClockIcon, GearIcon, HomeIcon, PlusIcon, RoomIcon, TalkIcon, WrenchIcon } from "./icons";
 import { SidePanel } from "./ui";
@@ -104,6 +105,11 @@ export default function App() {
   const chat = createChatStore(selected);
   createEffect(selected, (id) => {
     api.setOpenAgent(id).catch(() => {});
+  });
+  // As text, so a change to anything but a familiar's look doesn't draw them all again.
+  const looks = createMemo(() => JSON.stringify(localAgents().map((a) => [a.id, a.avatar])));
+  createEffect(looks, (text) => {
+    sendMenuFaces(JSON.parse(text)).catch(() => {});
   });
   // The Dock icon follows the app icon setting, including the appearance when it is set to match.
   createEffect(shownIcon, (icon) => {

@@ -900,8 +900,9 @@ Notifications turns each kind off, and "Only while Grimoire is in the background
 keeps them quiet while the main window is in front.
 
 The menu bar shows Grimoire's seal with the number of familiars working beside it. Its menu lists
-each familiar as Working, New reply, or Idle (click one to open its chat), then Open Grimoire and
-Quit Grimoire. Settings, General hides it.
+each familiar with its face (click one to open its chat), then Open Grimoire and Quit Grimoire. A
+familiar that's working has a green dot and says Working, and one with a reply you haven't seen has a
+blue dot and says New reply. Settings, General hides the menu bar item.
 
 Notifications use `UNUserNotificationCenter`, which works only from a bundled `Grimoire.app`; under
 `bunx tauri dev` they're off. The menu bar icon is drawn in `scripts/icons.mjs` as
