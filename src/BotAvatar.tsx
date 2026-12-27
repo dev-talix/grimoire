@@ -1,6 +1,7 @@
 import { createMemo, createSignal, Match, onCleanup, onSettled, Show, Switch } from "solid-js";
 import { onCue } from "./animator";
 import { inkFor, luminance, shade, type Avatar, type Eyes } from "./avatar";
+import { INK } from "./familiars/solid";
 import { GLYPHS } from "./glyphs";
 
 export type Mood = "idle" | "working" | "happy" | "concerned";
@@ -11,8 +12,18 @@ const GLANCE_MS = 1300;
 const FIDGET_MS = 700;
 const WINK_MS = 420;
 
-function Eye(props: { x: number; y: number; k: number; kind: Eyes; mood: Mood; color: string; side: -1 | 1 }) {
+/** Half-widths and pupil size of a googly eye, for each eye style. */
+const GOOGLY: Record<Eyes, { rx: number; ry: number; pupil: number }> = {
+  pill: { rx: 4.7, ry: 6.3, pupil: 2.9 },
+  dot: { rx: 5.4, ry: 5.4, pupil: 2.9 },
+  slit: { rx: 5.8, ry: 3.6, pupil: 2.5 },
+};
+
+/** `side` tilts a worried eye outward. A lone eye has side 0 and stays level. */
+function Eye(props: { x: number; y: number; k: number; kind: Eyes; mood: Mood; color: string; side: -1 | 0 | 1; googly?: boolean }) {
   const k = () => props.k;
+  // An eye style from a newer version draws as pills, like it does on the other shapes.
+  const googly = () => GOOGLY[props.kind] ?? GOOGLY.pill;
   return (
     <Switch>
       <Match when={props.mood === "happy"}>
@@ -24,6 +35,24 @@ function Eye(props: { x: number; y: number; k: number; kind: Eyes; mood: Mood; c
           stroke-linecap="round"
           fill="none"
         />
+      </Match>
+      <Match when={props.googly && props.mood === "concerned"}>
+        <g transform={`rotate(${props.side * 16} ${props.x} ${props.y})`}>
+          <g class="eye-mood">
+            <path
+              d={`M${props.x - 5.2 * k()} ${props.y - k()}h${10.4 * k()}a${5.2 * k()} ${5.6 * k()} 0 0 1 ${-10.4 * k()} 0z`}
+              fill={props.color}
+            />
+            <circle cx={props.x} cy={props.y + 1.7 * k()} r={2.5 * k()} fill={INK} />
+          </g>
+        </g>
+      </Match>
+      <Match when={props.googly}>
+        <ellipse cx={props.x} cy={props.y} rx={googly().rx * k()} ry={googly().ry * k()} fill={props.color} />
+        <g class="eye-pupil">
+          <circle cx={props.x} cy={props.y + 0.6 * k()} r={googly().pupil * k()} fill={INK} />
+          <circle cx={props.x + k()} cy={props.y - 0.6 * k()} r={0.95 * k()} fill="#ffffff" />
+        </g>
       </Match>
       <Match when={props.mood === "concerned"}>
         {/* Rotate on a plain group: CSS transform-origin on .eye-mood would skew an attribute rotate. */}
@@ -59,7 +88,7 @@ export default function BotAvatar(props: {
   mood?: Mood;
   fluid?: boolean;
   alive?: boolean;
-  /** Filled with its color, which reads better than an outline at menu size. */
+  /** Fills an outline shape with its color, which reads better at menu size. */
   solid?: boolean;
   label?: string;
 }) {
@@ -72,10 +101,13 @@ export default function BotAvatar(props: {
     if (props.solid && light < 0.12) return shade(props.avatar.color, 0.3);
     return light > 0.4 ? shade(props.avatar.color, -0.2) : props.avatar.color;
   });
-  const eyeColor = () => (props.solid ? inkFor(color()) : color());
-  const glyph = createMemo(() => GLYPHS[props.avatar.shape]);
-  const body = createMemo(() => glyph().body({ color: color(), stroke: stroke(), solid: props.solid }));
-  const eyeScale = () => glyph().eyes.scale * (props.solid ? 1.25 : 1);
+  // A linked Mac or paired phone can be on another version, with shapes this one has never heard of.
+  const glyph = createMemo(() => GLYPHS[props.avatar.shape] ?? GLYPHS.orbit);
+  const body = createMemo(() => glyph().body({ color: color(), stroke: stroke(), detail: size() >= 40, solid: props.solid }));
+  const eyeColor = createMemo(() => glyph().eyeColor?.(color()) ?? (props.solid ? inkFor(color()) : color()));
+  // An outline's eyes are small for a filled body. The shapes that are always filled have eyes to match.
+  const eyeScale = () => glyph().eyes.scale * (props.solid && !glyph().eyeColor ? 1.25 : 1);
+  const oneEye = () => glyph().eyes.left === glyph().eyes.right;
   const mood = (): Mood => props.mood ?? (props.working ? "working" : "idle");
   const floating = () => mood() === "working" && !reducedMotion();
 
@@ -111,7 +143,7 @@ export default function BotAvatar(props: {
 
   return (
     <svg
-      class={[`bot-avatar shape-${props.avatar.shape} mood-${mood()}`, { deep: deep(), fidget: fidget(), "glance-l": glance() < 0, "glance-r": glance() > 0 }]}
+      class={[`bot-avatar shape-${props.avatar.shape} mood-${mood()}`, { deep: deep(), solid: !!glyph().eyeColor, fidget: fidget(), "glance-l": glance() < 0, "glance-r": glance() > 0 }]}
       width={size()}
       height={size()}
       viewBox="-4 -4 72 72"
@@ -141,17 +173,20 @@ export default function BotAvatar(props: {
                   class={["bot-eyes", { scanning: mood() === "working" }]}
                   style={{ transform: `translateX(${glance() * 2.4}px)` }}
                 >
-                  <g class={["bot-eye", { blink: blinking() }]}>
-                    <Eye
-                      x={glyph().eyes.left}
-                      y={glyph().eyes.y}
-                      k={eyeScale()}
-                      kind={props.avatar.eyes}
-                      mood={mood()}
-                      color={eyeColor()}
-                      side={-1}
-                    />
-                  </g>
+                  <Show when={!oneEye()}>
+                    <g class={["bot-eye", { blink: blinking() }]}>
+                      <Eye
+                        x={glyph().eyes.left}
+                        y={glyph().eyes.y}
+                        k={eyeScale()}
+                        kind={props.avatar.eyes}
+                        mood={mood()}
+                        color={eyeColor()}
+                        side={-1}
+                        googly={glyph().googly}
+                      />
+                    </g>
+                  </Show>
                   <g class={["bot-eye wink-eye", { blink: blinking(), wink: winking() }]}>
                     <Eye
                       x={glyph().eyes.right}
@@ -160,7 +195,8 @@ export default function BotAvatar(props: {
                       kind={props.avatar.eyes}
                       mood={mood()}
                       color={eyeColor()}
-                      side={1}
+                      side={oneEye() ? 0 : 1}
+                      googly={glyph().googly}
                     />
                   </g>
                 </g>

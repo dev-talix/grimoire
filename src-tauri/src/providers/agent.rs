@@ -56,15 +56,6 @@ impl AgentCli {
         }
     }
 
-    pub fn sign_in(self) -> &'static str {
-        match self {
-            Self::Antigravity => "agy login",
-            Self::Grok => "grok login",
-            Self::OpenCode => "opencode auth login",
-            Self::Muse => "muse login",
-        }
-    }
-
     /// Where its maker says how to install it.
     pub fn site(self) -> &'static str {
         match self {

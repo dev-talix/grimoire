@@ -1,11 +1,10 @@
-//! The first-run wizard's backend: whether to show it, installing the Codex and Claude CLIs, and
-//! opening Terminal to sign in, including providers through OpenCode. Every command it runs is
-//! fixed here; the window only names a provider.
+//! First-run setup and provider sign-in. The window can only choose a provider in the compiled catalog.
 
-use crate::providers::{cli_path, command};
+use crate::db::{AgentCli, Cloud};
+use crate::providers::command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, State};
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -14,9 +13,9 @@ pub(crate) enum Cli {
     Claude,
     Copilot,
     #[serde(untagged)]
-    Cloud(crate::db::Cloud),
+    Cloud(Cloud),
     #[serde(untagged)]
-    Agent(crate::db::AgentCli),
+    Agent(AgentCli),
 }
 
 const DONE: &str = "onboarding_done";
@@ -40,27 +39,6 @@ pub fn install_script(provider: &Cli) -> &'static str {
         Cli::Copilot | Cli::Cloud(_) => "echo 'Install OpenCode from https://opencode.ai, then try again.' >&2; exit 127",
         Cli::Agent(_) => "echo 'Install it from its maker, then try again.' >&2; exit 127",
     }
-}
-
-/// Only provider ids from the compiled catalog reach the Terminal script.
-pub fn sign_in_command(provider: &Cli) -> String {
-    match provider {
-        Cli::Claude => "claude auth login".into(),
-        Cli::Codex => "codex login".into(),
-        Cli::Copilot => "echo 'Choose GitHub Copilot, then follow the steps.'; echo\nexport PATH=\"$PATH:$HOME/.opencode/bin\"\nopencode auth login".into(),
-        Cli::Cloud(service) => format!("export PATH=\"$PATH:$HOME/.opencode/bin\"\nopencode auth login --pure --provider {}", service.id()),
-        Cli::Agent(cli) => cli.sign_in().into(),
-    }
-}
-
-/// A Terminal script that runs the sign-in with `path`, the PATH Grimoire found the CLI on, and says
-/// whether it worked.
-pub fn sign_in_script(provider: &Cli, path: &str) -> String {
-    let quoted = format!("'{}'", path.replace('\'', "'\\''"));
-    format!(
-        "#!/bin/bash\nexport PATH={quoted}\n{}\nstatus=$?\necho\nif [ $status -eq 0 ]; then echo 'Signed in. Close this window and go back to Grimoire.'; else echo \"Sign-in failed (exit $status). Close this window and try again from Grimoire.\"; fi\nexit $status\n",
-        sign_in_command(provider)
-    )
 }
 
 /// The last few lines of an installer's output, for the error message.
@@ -121,34 +99,175 @@ async fn install(provider: &Cli) -> Result<(), String> {
     Err(format!("The install failed:\n{}", tail(&text, 6)))
 }
 
+#[derive(serde::Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum SignInStep {
+    Ready,
+    Link(String),
+    Code(String),
+}
+
+fn login(provider: &Cli, key: Option<&str>) -> Result<(&'static str, Vec<&'static str>), String> {
+    if let Some(key) = key {
+        if !matches!(provider, Cli::Cloud(_)) || key.trim().is_empty() || key.len() > 4096 || key.chars().any(char::is_control) {
+            return Err("Enter a valid API key.".into());
+        }
+    }
+    Ok(match provider {
+        Cli::Claude => ("claude", vec!["auth", "login"]),
+        Cli::Codex => ("codex", vec!["login"]),
+        Cli::Copilot => ("opencode", vec!["auth", "login", "--pure", "--provider", "github-copilot"]),
+        Cli::Cloud(service) => {
+            let mut args = vec!["auth", "login", "--pure", "--provider", service.id()];
+            if *service == Cloud::Xai {
+                args.extend(["--method", if key.is_some() { "Manually enter API Key" } else { "SuperGrok Subscription" }]);
+            } else if key.is_none() {
+                return Err("Enter an API key.".into());
+            }
+            ("opencode", args)
+        }
+        Cli::Agent(AgentCli::OpenCode) => return Err("Choose a provider for OpenCode.".into()),
+        Cli::Agent(cli) => (cli.program(), vec!["login"]),
+    })
+}
+
+fn device_code(text: &str) -> Option<SignInStep> {
+    let code = text.trim().split(|c: char| c.is_control() || c.is_whitespace()).next()?;
+    ((6..=16).contains(&code.len()) && code.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+        .then(|| SignInStep::Code(code.into()))
+}
+
+// Never forward raw CLI output. Only the requesting window gets the browser link or device code.
+fn sign_in_step(provider: &Cli, line: &str) -> Option<SignInStep> {
+    if let Some((_, text)) = line.split_once("Enter code: ").or_else(|| line.split_once("enter code: ")) {
+        return device_code(text);
+    }
+    let start = line.find("https://")?;
+    let link = line[start..].split(|c: char| c.is_whitespace() || c.is_control()).next()?;
+    let url = tauri::Url::parse(link).ok()?;
+    if !url.username().is_empty() || url.password().is_some() || url.port().is_some() {
+        return None;
+    }
+    let host = url.host_str()?;
+    let allowed = match provider {
+        Cli::Codex => host == "auth.openai.com",
+        Cli::Claude => matches!(host, "claude.ai" | "claude.com" | "platform.claude.com" | "console.anthropic.com"),
+        Cli::Agent(AgentCli::Antigravity) => matches!(host, "accounts.google.com" | "antigravity.google"),
+        Cli::Agent(AgentCli::Grok) | Cli::Cloud(Cloud::Xai) => matches!(host, "auth.x.ai" | "accounts.x.ai" | "grok.com"),
+        Cli::Agent(AgentCli::Muse) => matches!(host, "auth.meta.com" | "dev.meta.ai" | "www.meta.ai" | "www.meta.com" | "meta.com"),
+        Cli::Copilot => host == "github.com" && url.path() == "/login/device",
+        _ => false,
+    };
+    allowed.then(|| SignInStep::Link(url.into()))
+}
+
+const FAILED: &str = "Sign-in didn't finish. Try again or check that your provider is up to date.";
+
+async fn run_login(
+    mut cmd: tokio::process::Command, provider: &Cli, key: Option<String>,
+    progress: impl Fn(SignInStep), mut active: tokio::sync::watch::Receiver<bool>,
+) -> Result<bool, String> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    // The sheet may have closed before the listener was registered. Wait for its confirmation.
+    tokio::time::timeout(Duration::from_secs(10), active.changed()).await.map_err(|_| FAILED)?.map_err(|_| FAILED)?;
+    if !*active.borrow_and_update() {
+        return Ok(false);
+    }
+    let mut child = cmd.process_group(0).spawn().map_err(|_| "Couldn't start sign-in. Check that the provider is installed.")?;
+    let mut stdout = BufReader::new(child.stdout.take().ok_or(FAILED)?).lines();
+    let mut stderr = BufReader::new(child.stderr.take().ok_or(FAILED)?).lines();
+    let mut input = child.stdin.take().ok_or(FAILED)?;
+    let with_key = key.is_some();
+    let mut key = key;
+    let mut sent = false;
+    let mut device_ok = false;
+    let mut muse_code = false;
+    let timeout = tokio::time::sleep(Duration::from_secs(if with_key { 30 } else { 300 }));
+    tokio::pin!(timeout);
+    let mut out = true;
+    let mut err = true;
+    let result = loop {
+        let line = tokio::select! {
+            biased;
+            _ = active.changed() => break Ok(false),
+            _ = &mut timeout => break Err("Sign-in timed out. Try again.".into()),
+            line = stdout.next_line(), if out => { out = matches!(line, Ok(Some(_))); line }
+            line = stderr.next_line(), if err => { err = matches!(line, Ok(Some(_))); line }
+            status = child.wait(), if !out && !err => {
+                let complete = if with_key { sent } else if matches!(provider, Cli::Copilot | Cli::Cloud(_)) { device_ok } else { true };
+                return if complete && status.is_ok_and(|s| s.success()) { Ok(true) } else { Err(FAILED.into()) };
+            }
+        };
+        let line = match line {
+            Ok(Some(line)) => line,
+            Ok(None) => continue,
+            Err(_) => break Err(FAILED.into()),
+        };
+        if with_key {
+            if !sent && line.contains("Enter your API key") {
+                let mut bytes = key.take().ok_or(FAILED)?.into_bytes();
+                bytes.push(b'\r');
+                if input.write_all(&bytes).await.is_err() { break Err(FAILED.into()); }
+                sent = true;
+            }
+            continue;
+        }
+        if matches!(provider, Cli::Copilot) && !sent && line.contains("● GitHub.com") {
+            if input.write_all(b"\r").await.is_err() { break Err(FAILED.into()); }
+            sent = true;
+        }
+        device_ok |= line.contains("Login successful");
+        if matches!(provider, Cli::Agent(AgentCli::Muse)) {
+            let prompt = line.trim().to_ascii_lowercase();
+            if muse_code {
+                muse_code = false;
+                if let Some(code) = device_code(&line) {
+                    progress(code);
+                    continue;
+                }
+            }
+            muse_code = prompt.ends_with("confirm this code matches:") || prompt.ends_with("enter this code:");
+        }
+        if let Some(step) = sign_in_step(provider, &line) {
+            progress(step);
+        }
+    };
+    if let Some(pid) = child.id() {
+        // SAFETY: this unreaped child leads the private process group created above.
+        unsafe { libc::killpg(pid as libc::pid_t, libc::SIGKILL) };
+    }
+    let _ = child.wait().await;
+    result
+}
+
 #[tauri::command]
-pub(crate) async fn open_sign_in(app: AppHandle, provider: Cli) -> Result<(), String> {
-    let dir = app.path().app_cache_dir().map_err(|e| e.to_string())?;
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let path = dir.join(match provider {
-        Cli::Claude => "sign-in-claude.command".into(),
-        Cli::Codex => "sign-in-codex.command".into(),
-        Cli::Copilot => "sign-in-copilot.command".into(),
-        Cli::Cloud(service) => format!("sign-in-{}.command", service.id()),
-        Cli::Agent(cli) => format!("sign-in-{}.command", cli.id()),
+pub(crate) async fn open_sign_in(app: AppHandle, provider: Cli, key: Option<String>, progress: tauri::ipc::Channel<SignInStep>) -> Result<bool, String> {
+    use tauri::Listener;
+    use tauri_plugin_opener::OpenerExt;
+    let (program, args) = login(&provider, key.as_deref())?;
+    let home = crate::home()?;
+    let mut cmd = command(program, &home.to_string_lossy());
+    cmd.args(args).env("NO_COLOR", "1");
+    let report = |step: SignInStep| {
+        if let SignInStep::Link(link) = &step {
+            // Device flows print a URL when running without a terminal.
+            if matches!(provider, Cli::Copilot | Cli::Cloud(_) | Cli::Agent(AgentCli::Muse)) {
+                let _ = app.opener().open_url(link, None::<&str>);
+            }
+        }
+        let _ = progress.send(step);
+    };
+    let (control, active) = tokio::sync::watch::channel(false);
+    let listener = app.listen(format!("sign_in_{}", progress.id()), move |event| {
+        let _ = control.send(event.payload() == "true");
     });
-    std::fs::write(&path, sign_in_script(&provider, &cli_path())).map_err(|e| format!("Could not write the sign-in script: {e}"))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
-    }
-    let status = tokio::process::Command::new("/usr/bin/open")
-        .args(["-a", "Terminal"])
-        .arg(&path)
-        .status()
-        .await
-        .map_err(|e| format!("Could not open Terminal: {e}"))?;
-    if status.success() {
-        Ok(())
+    let result = if progress.send(SignInStep::Ready).is_ok() {
+        run_login(cmd, &provider, key, report, active).await
     } else {
-        Err("Could not open Terminal.".into())
-    }
+        Ok(false)
+    };
+    app.unlisten(listener);
+    result
 }
 
 #[cfg(test)]
@@ -164,17 +283,91 @@ mod tests {
     }
 
     #[test]
-    fn signs_in_on_the_path_grimoire_found_the_cli_on() {
-        let google: Cli = serde_json::from_str(r#""google""#).unwrap();
-        assert!(sign_in_script(&google, "/bin").contains("opencode auth login --pure --provider google\n"));
+    fn sign_in_accepts_only_known_providers_and_single_line_keys() {
         assert!(serde_json::from_str::<Cli>(r#""google;echo""#).is_err());
-        let grok: Cli = serde_json::from_str(r#""grok""#).unwrap();
-        assert!(sign_in_script(&grok, "/bin").contains("export PATH='/bin'\ngrok login\nstatus=$?"));
-        let script = sign_in_script(&Cli::Claude, "/Users/me/.local/bin:/usr/bin");
-        assert!(script.starts_with("#!/bin/bash\nexport PATH='/Users/me/.local/bin:/usr/bin'\nclaude auth login\n"));
-        assert!(script.ends_with("exit $status\n"));
-        assert!(sign_in_script(&Cli::Codex, "/a'b").contains("export PATH='/a'\\''b'\ncodex login\n"));
-        assert!(sign_in_script(&Cli::Copilot, "/usr/bin").contains("Choose GitHub Copilot, then follow the steps.'; echo\nexport PATH=\"$PATH:$HOME/.opencode/bin\"\nopencode auth login\nstatus=$?"));
+        let google: Cli = serde_json::from_str(r#""google""#).unwrap();
+        assert_eq!(login(&google, Some("dummy")).unwrap(), ("opencode", vec!["auth", "login", "--pure", "--provider", "google"]));
+        assert!(login(&google, Some("line\nline")).is_err());
+        assert!(login(&Cli::Codex, Some("dummy")).is_err());
+        assert_eq!(login(&Cli::Claude, None).unwrap(), ("claude", vec!["auth", "login"]));
+        assert_eq!(login(&Cli::Agent(AgentCli::Antigravity), None).unwrap(), ("agy", vec!["login"]));
+    }
+
+    #[test]
+    fn sends_only_provider_links_and_device_codes() {
+        let url = "https://auth.openai.com/oauth/authorize?state=example";
+        assert_eq!(sign_in_step(&Cli::Codex, &format!("  {url}\x1b[0m")), Some(SignInStep::Link(url.into())));
+        assert_eq!(sign_in_step(&Cli::Codex, "https://auth.openai.com.evil.test/login"), None);
+        assert_eq!(sign_in_step(&Cli::Codex, "https://example.test@auth.openai.com/"), None);
+        assert_eq!(sign_in_step(&Cli::Copilot, "Enter code: ABCD-1234"), Some(SignInStep::Code("ABCD-1234".into())));
+        assert_eq!(sign_in_step(&Cli::Claude, "Error: private sign-in details"), None);
+    }
+
+    fn fake_login(script: &str) -> tokio::process::Command {
+        let mut cmd = command("/bin/bash", "/");
+        cmd.args(["-c", script]);
+        cmd
+    }
+
+    fn confirmed() -> (tokio::sync::watch::Sender<bool>, tokio::sync::watch::Receiver<bool>) {
+        let (control, active) = tokio::sync::watch::channel(false);
+        control.send(true).unwrap();
+        (control, active)
+    }
+
+    #[tokio::test]
+    async fn a_sheet_closed_before_confirmation_never_starts_the_cli() {
+        let (control, active) = tokio::sync::watch::channel(false);
+        control.send(false).unwrap();
+        let cmd = command("/no-such-provider", "/");
+        assert_eq!(run_login(cmd, &Cli::Codex, None, |_| panic!(), active).await, Ok(false));
+    }
+
+    #[tokio::test]
+    async fn login_waits_for_the_cli_and_cancels_a_pending_browser() {
+        let (control, active) = confirmed();
+        let cmd = fake_login("echo 'https://auth.openai.com/oauth/authorize?state=example' >&2; exec sleep 60");
+        let report = |step| {
+            assert!(matches!(step, SignInStep::Link(_)));
+            control.send(false).unwrap();
+        };
+        let result = tokio::time::timeout(Duration::from_secs(3), run_login(cmd, &Cli::Codex, None, report, active)).await;
+        assert_eq!(result.unwrap(), Ok(false));
+
+        let (_control, active) = confirmed();
+        let cmd = fake_login("echo 'private output'; exit 1");
+        assert_eq!(run_login(cmd, &Cli::Claude, None, |_| panic!(), active).await, Err(FAILED.into()));
+    }
+
+    #[tokio::test]
+    async fn passes_keys_only_to_the_opencode_prompt() {
+        let (_control, active) = confirmed();
+        let cmd = fake_login(r#"echo '◆  Enter your API key'; read -r -d $'\r' key; test "$key" = dummy"#);
+        let result = run_login(cmd, &Cli::Cloud(Cloud::Google), Some("dummy".into()), |_| panic!(), active).await;
+        assert_eq!(result, Ok(true));
+        let cmd = fake_login("echo 'Different prompt'");
+        let (_control, active) = confirmed();
+        assert!(run_login(cmd, &Cli::Cloud(Cloud::Google), Some("dummy".into()), |_| panic!(), active).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn muse_prints_its_code_on_the_line_after_the_prompt() {
+        let cmd = fake_login("echo 'https://auth.meta.com/device'; echo 'Confirm this code matches:'; echo '  ABCD-1234'; echo 'private'");
+        let (_control, active) = confirmed();
+        let steps = std::cell::RefCell::new(Vec::new());
+        let result = run_login(cmd, &Cli::Agent(AgentCli::Muse), None, |step| steps.borrow_mut().push(step), active).await;
+        assert_eq!(result, Ok(true));
+        assert_eq!(steps.into_inner(), [SignInStep::Link("https://auth.meta.com/device".into()), SignInStep::Code("ABCD-1234".into())]);
+    }
+
+    #[tokio::test]
+    async fn only_reports_a_successful_device_login_after_approval() {
+        for (message, success) in [("Login successful", true), ("Failed to authorize", false)] {
+            let cmd = fake_login(&format!("echo '│  ● GitHub.com (Public)'; read -r -d $'\\r'; echo 'Enter code: ABCD-1234'; echo '{message}'"));
+            let (_control, active) = confirmed();
+            let report = |step| assert_eq!(step, SignInStep::Code("ABCD-1234".into()));
+            assert_eq!(run_login(cmd, &Cli::Copilot, None, report, active).await.is_ok(), success);
+        }
     }
 
     #[test]

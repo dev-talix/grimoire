@@ -3,7 +3,9 @@
 export interface GlyphStyle {
   color: string;
   stroke: number;
-  /** Fills the body with its color instead of tinting it. */
+  /** Drawn large enough for fine detail like fur to show. */
+  detail: boolean;
+  /** Fills an outline shape's body with its color instead of tinting it. */
   solid?: boolean;
 }
 

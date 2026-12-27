@@ -1,7 +1,7 @@
-import { createSignal, For, onSettled, Show } from "solid-js";
+import { createSignal, For, Loading, onSettled, Show } from "solid-js";
 import { api, errorText, PROVIDER_NAMES, type CliProvider as Provider, type ProviderStatus } from "./api";
 import BotAvatar from "./BotAvatar";
-import { accountState, accountSummary, WithCode } from "./ModelsPage";
+import { accountState, accountSummary, ProviderSignIn, WithCode } from "./ModelsPage";
 import { defaultProvider, ready, starterDraft, STARTERS, type Starter } from "./starters";
 import { rovingRadioKey, Segmented } from "./ui";
 import "./settings.css";
@@ -23,6 +23,7 @@ export default function Onboarding(props: { onCreated: (agentId: string) => void
   const [statuses, setStatuses] = createSignal<ProviderStatus[]>([]);
   const [checking, setChecking] = createSignal(true);
   const [installing, setInstalling] = createSignal<Provider | null>(null);
+  const [signIn, setSignIn] = createSignal<Provider>();
   const [error, setError] = createSignal("");
 
   const check = async () => {
@@ -51,11 +52,6 @@ export default function Onboarding(props: { onCreated: (agentId: string) => void
       setInstalling(null);
     }
     await check();
-  };
-
-  const signIn = (provider: Provider) => {
-    setError("");
-    api.openSignIn(provider).catch((e) => setError(errorText(e)));
   };
 
   const skip = async () => {
@@ -96,9 +92,6 @@ export default function Onboarding(props: { onCreated: (agentId: string) => void
                           <Show when={status() && !status()!.installed}>
                             <p class="settings-detail">{INSTALL_NOTE[provider]}</p>
                           </Show>
-                          <Show when={status()?.installed && status()?.signedIn === false}>
-                            <p class="settings-detail">Sign in opens Terminal, which opens your browser. Come back here when it says you're signed in.</p>
-                          </Show>
                           <Show when={status()?.installed && status()?.signedIn === null && status()?.detail}>
                             {(detail) => (
                               <p class="settings-detail">
@@ -113,7 +106,8 @@ export default function Onboarding(props: { onCreated: (agentId: string) => void
                           </button>
                         </Show>
                         <Show when={status()?.installed && !ready(status())}>
-                          <button type="button" class="ghost small" onClick={() => signIn(provider)}>
+                          <button type="button" class="ghost small" disabled={checking() || !!installing()}
+                            aria-label={`Sign in to ${PROVIDER_NAMES[provider]}`} onClick={() => { setError(""); setSignIn(provider); }}>
                             Sign in
                           </button>
                         </Show>
@@ -122,6 +116,11 @@ export default function Onboarding(props: { onCreated: (agentId: string) => void
                   }}
                 </For>
               </div>
+              <Show when={signIn()} keyed>{(provider) => (
+                <Loading fallback={<p role="status">Opening sign-in…</p>}>
+                  <ProviderSignIn provider={provider} onClose={() => setSignIn(undefined)} onSuccess={check} />
+                </Loading>
+              )}</Show>
               <Show when={error()}>
                 <p class="error-box onboarding-error" role="alert">
                   {error()}

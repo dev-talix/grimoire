@@ -173,6 +173,8 @@ pub struct Agent {
 
 pub const SHAPES: &[&str] = &[
     "orbit", "spark", "cloud", "drop", "ears", "classic", "owl", "candle", "tome", "cauldron", "crystal", "bat",
+    "sprout", "ghost", "bloom", "star", "toadstool", "frog", "cactus", "fox", "pompom", "yeti", "bunny", "bear",
+    "cyclops", "gremlin", "brick", "lamb", "telly", "astro", "toaster", "walkie", "handheld", "alarm", "rover", "kettle",
 ];
 /// Seeded avatars keep to the first six shapes so a familiar saved without an avatar keeps its look.
 const SEED_SHAPES: &[&str] = &["orbit", "spark", "cloud", "drop", "ears", "classic"];
