@@ -77,9 +77,10 @@ final class ConnectionRouter {
         }
     }
 
-    record RawResponse(int status, Object body, String extractedToken, String extractedMac) {
+    /** {@code removed} means the Mac says it removed this phone. Any other 401 may come from another copy of Grimoire on it. */
+    record RawResponse(int status, Object body, String extractedToken, String extractedMac, boolean removed) {
         RawResponse(int status, Object body, String extractedToken) {
-            this(status, body, extractedToken, null);
+            this(status, body, extractedToken, null, false);
         }
     }
 
@@ -153,7 +154,7 @@ final class ConnectionRouter {
 
     private boolean loaded;
     private PairingRecord pairing;
-    // Bumped whenever the pairing changes (pair/forget/unpair/401), so replies from older pairings drop.
+    // Bumped whenever the pairing changes (pair/forget/unpair/removed), so replies from older pairings drop.
     private long generation;
 
     private Route activeRoute;
@@ -542,9 +543,9 @@ final class ConnectionRouter {
             if (generation != started) {
                 throw new Refused("This phone was paired again or forgotten while that request ran.");
             }
-            if (result.status() == 401
-                    || ("/api/unpair".equals(route) && "POST".equals(method)
-                            && result.status() >= 200 && result.status() < 300)) {
+            boolean unpairing = "/api/unpair".equals(route) && "POST".equals(method);
+            if ((result.status() == 401 && (result.removed() || unpairing))
+                    || (unpairing && result.status() >= 200 && result.status() < 300)) {
                 dropLocked();
             }
         }

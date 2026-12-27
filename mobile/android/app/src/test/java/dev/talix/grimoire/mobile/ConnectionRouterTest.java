@@ -92,6 +92,7 @@ public class ConnectionRouterTest {
         final Map<String, Boolean> lanSendFailDispatched = new HashMap<>();
         boolean tailscaleUnreachable;
         int nextStatus = 200;
+        boolean nextRemoved;
         String nextToken = TOKEN;
 
         final List<Call> calls = Collections.synchronizedList(new ArrayList<>());
@@ -157,7 +158,7 @@ public class ConnectionRouterTest {
                 throw new ConnectionRouter.TransportException(
                         ConnectionRouter.TransportException.Kind.UNREACHABLE, true, "dropped after dispatch");
             }
-            return new ConnectionRouter.RawResponse(nextStatus, "{}", "/api/pair".equals(path) ? nextToken : null);
+            return new ConnectionRouter.RawResponse(nextStatus, "{}", "/api/pair".equals(path) ? nextToken : null, null, nextRemoved);
         }
 
         @Override
@@ -178,7 +179,7 @@ public class ConnectionRouterTest {
                 throw new ConnectionRouter.TransportException(
                         ConnectionRouter.TransportException.Kind.UNREACHABLE, true, "tailscale unreachable");
             }
-            return new ConnectionRouter.RawResponse(nextStatus, "{}", "/api/pair".equals(path) ? nextToken : null);
+            return new ConnectionRouter.RawResponse(nextStatus, "{}", "/api/pair".equals(path) ? nextToken : null, null, nextRemoved);
         }
 
         private void sleepDelay(String origin) {
@@ -525,7 +526,7 @@ public class ConnectionRouterTest {
     }
 
     @Test
-    public void rejectsInvalidInputsAndDropsPairingOn401OrUnpair() throws Exception {
+    public void rejectsInvalidInputsAndDropsPairingOnlyWhenRemoved() throws Exception {
         FakeStore store = new FakeStore();
         store.saved = new PairingRecord(TS, Collections.singletonList(LAN1), PIN, "auto", TOKEN);
         FakeTransport transport = new FakeTransport();
@@ -548,8 +549,20 @@ public class ConnectionRouterTest {
             fail("Expected refusal for mode on non-pair request");
         } catch (ConnectionRouter.Refused ignored) {}
 
-        // 401 drops pairing and stops discovery.
+        // A plain 401 may come from another copy of Grimoire on that Mac, so the pairing stays.
         transport.nextStatus = 401;
+        assertEquals(401, router.request("GET", "/api/today", null, null, null, null).status());
+        assertTrue(router.paired());
+
+        // Unpairing drops it here even when the Mac refuses the phone.
+        FakeStore other = new FakeStore();
+        other.saved = new PairingRecord(TS, Collections.singletonList(LAN1), PIN, "auto", TOKEN);
+        ConnectionRouter unpairing = new ConnectionRouter(other, transport, new FakeClock(), new FakeDiscovery(), null, false);
+        unpairing.request("POST", "/api/unpair", null, null, null, null);
+        assertFalse(unpairing.paired());
+
+        // A removal drops the pairing and stops discovery.
+        transport.nextRemoved = true;
         ConnectionRouter.RawResponse unauthorized = router.request("GET", "/api/today", null, null, null, null);
         assertEquals(401, unauthorized.status());
         assertFalse(router.paired());

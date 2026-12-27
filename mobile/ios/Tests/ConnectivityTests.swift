@@ -1164,14 +1164,18 @@ struct ConnectivityTestMain {
             try expectEqual(try macs.connection(["profileId": ids[0]])["hasTailscale"] as? Bool, true)
         }
 
-        await runTest("A 401 or forget removes only that Mac, while a slow request to another Mac still finishes") {
+        await runTest("A removal or forget removes only that Mac, while a slow request to another Mac still finishes") {
             let transport = MockTransport()
             transport.tailscaleSendHandler = { _, address, path, _, _ in
                 if address.origin == tsMac.origin {
                     try await Task.sleep(nanoseconds: 100_000_000)
                     return HTTPResponse(status: 200, data: Data(#"{"mac":"studio"}"#.utf8))
                 }
-                return HTTPResponse(status: path == "/api/unpair" ? 200 : 401, data: Data())
+                switch path {
+                case "/api/unpair": return HTTPResponse(status: 200, data: Data())
+                case "/api/hello": return HTTPResponse(status: 401, data: Data(#"{"error":"Not paired."}"#.utf8))
+                default: return HTTPResponse(status: 401, data: Data(#"{"error":"Not paired.","removed":true}"#.utf8))
+                }
             }
             let storage = InMemoryPairingStorage()
             let store = PairingStore(storage: storage, checkFreshInstall: false)
@@ -1181,6 +1185,10 @@ struct ConnectivityTestMain {
 
             let slow = Task { try await macs.request(["method": "GET", "path": "/api/events", "profileId": studio]) }
             try await Task.sleep(nanoseconds: 20_000_000)
+            // A plain 401 may come from another copy of Grimoire on that Mac, so the pairing stays.
+            let refused = try await macs.request(["method": "GET", "path": "/api/hello", "profileId": laptop]) as? [String: Any]
+            try expectEqual(refused?["status"] as? Int, 401)
+            try expectEqual(macs.profiles.map { $0["id"] }, [studio, laptop])
             let unauthorized = try await macs.request(["method": "GET", "path": "/api/inbox", "profileId": laptop]) as? [String: Any]
             try expectEqual(unauthorized?["status"] as? Int, 401)
             try expectEqual(macs.profiles.map { $0["id"] }, [studio])
@@ -1195,6 +1203,17 @@ struct ConnectivityTestMain {
                 threw = true
             }
             try expect(threw, "A removed Mac's id must fail closed")
+
+            // Unpairing forgets the Mac here even when it refuses the phone.
+            let refusing = MockTransport()
+            refusing.tailscaleResponse = .success(HTTPResponse(status: 401, data: Data("{}".utf8)))
+            let refusedStore = PairingStore(storage: InMemoryPairingStorage(), checkFreshInstall: false)
+            _ = try refusedStore.save(tailscalePairing(tsMac, token: "tok_studio_1234567890", name: "Studio"))
+            let refusedMacs = PairedMacs(store: refusedStore, makeRouter: multiMacRouter(refusing))
+            _ = try await refusedMacs.request(["method": "GET", "path": "/api/hello"])
+            try expectEqual(refusedMacs.profiles.count, 1)
+            _ = try await refusedMacs.request(["method": "POST", "path": "/api/unpair"])
+            try expect(refusedMacs.profiles.isEmpty, "Unpairing must clear the phone after a 401")
 
             // A successful unpair removes only that Mac too.
             let laptopAgain = try store.save(tailscalePairing(tsMacB, token: "tok_laptop_1234567890", name: "Laptop"))

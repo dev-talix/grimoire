@@ -271,7 +271,7 @@ final class PairingStore {
         }
         var next = macs
         guard !next.contains(where: { $0.pairing.isSameMac(as: pairing) }) else {
-            throw BridgeError("This Mac is already paired. Unpair it before pairing again.")
+            throw BridgeError("This Mac is already paired. Forget or unpair it in Settings, then pair again.")
         }
         let id = UUID().uuidString.lowercased()
         next.append(SavedMac(id: id, pairing: pairing))

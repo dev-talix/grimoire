@@ -126,7 +126,7 @@ final class PairedMacs {
         try {
             return new Answer(picked.router().request(method, path, bodyJson, origin, lan, mode), null);
         } finally {
-            // A 401 or a successful unpair forgets only this Mac.
+            // A removal or an unpair forgets only this Mac.
             dropIfUnpaired(picked.id(), picked.router());
         }
     }
@@ -172,7 +172,7 @@ final class PairedMacs {
         String host = Rules.macOrigin(origin);
         for (ConnectionRouter saved : snapshot().values()) {
             if (saved.matches(host, lan == null ? null : lan.pin())) {
-                throw new ConnectionRouter.Refused("This Mac is already paired. Unpair it before pairing again.");
+                throw new ConnectionRouter.Refused("This Mac is already paired. Forget or unpair it in Settings, then pair again.");
             }
         }
         String id = newProfileId();
