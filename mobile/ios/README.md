@@ -101,7 +101,8 @@ If several Macs are paired and the alert has no ID, the page asks which Mac to o
   the pairing reply before the page sees it. A pairing saved by an earlier version stays paired. A
   fresh install starts unpaired.
 - No cookies, cache, proxies, or redirects. A 3xx comes back to the page as its status.
-- A 401, or a successful `POST /api/unpair`, forgets only the Mac that sent it. Each Mac has its own
+- A 401 with `removed: true`, or `POST /api/unpair`, forgets only the Mac that sent it. Any other 401
+  keeps the pairing, since another copy of Grimoire on that Mac may have sent it. Each Mac has its own
   connection routing, so requests to different Macs run side by side. A reply that arrives after its
   Mac's pairing changed fails instead of acting, and replies meant for an earlier page load are dropped.
 - Dictation runs only on the device. It fails with a clear message when on-device recognition isn't

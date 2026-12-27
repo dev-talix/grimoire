@@ -1,7 +1,7 @@
 import Foundation
 
 /// The bridge's Mac actions. Each paired Mac has its own router, so requests to different Macs run
-/// side by side and a 401, unpair, or forget only touches the Mac it came from. Calls without a
+/// side by side and a removal, unpair, or forget only touches the Mac it came from. Calls without a
 /// `profileId` work only with a single pairing. An unknown `profileId` fails.
 @MainActor
 final class PairedMacs {
@@ -129,7 +129,7 @@ final class PairedMacs {
             if store.macs.contains(where: {
                 (lan != nil && $0.pairing.lan?.pin == lan?.pin) || (tailscale != nil && $0.pairing.host == tailscale?.origin)
             }) {
-                throw BridgeError("This Mac is already paired. Unpair it before pairing again.")
+                throw BridgeError("This Mac is already paired. Forget or unpair it in Settings, then pair again.")
             }
             return try await pair(tailscale: tailscale, lan: lan, mode: mode, path: path, body: body)
         }
@@ -153,7 +153,8 @@ final class PairedMacs {
         guard store.generation(of: id) == generation else {
             throw BridgeError("This Mac's pairing changed while the request was in flight.")
         }
-        if reply.status == 401 || (route == "/api/unpair" && (200..<300).contains(reply.status)) {
+        let unpaired = route == "/api/unpair" && ((200..<300).contains(reply.status) || reply.status == 401)
+        if reply.saysRemoved || unpaired {
             try remove(id)
         }
         return ["status": reply.status, "body": reply.parsedJSON()]

@@ -38,6 +38,11 @@ struct HTTPResponse: Sendable {
         guard !data.isEmpty else { return NSNull() }
         return (try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])) ?? NSNull()
     }
+
+    /// The Mac says it removed this phone. Any other 401 may come from another copy of Grimoire on it.
+    var saysRemoved: Bool {
+        status == 401 && (parsedJSON() as? [String: Any])?["removed"] as? Bool == true
+    }
 }
 
 enum LanHealthResult: Equatable, Sendable {

@@ -1,6 +1,6 @@
 import { alertMac, type Mac } from "./directory";
 import { createEffect, createSignal, createStore, For, onCleanup, onSettled, Show } from "solid-js";
-import { companion, MacApi, errorText, token, Unauthorized, type Profile, type Target, type Draft, type Familiar, type InboxItem, type Message, type Today } from "./api";
+import { companion, MacApi, errorText, Refused, token, Unauthorized, type Profile, type Target, type Draft, type Familiar, type InboxItem, type Message, type Today } from "./api";
 import { ChatList, Conversation, type ChatDraft, type FailedSend, type QueuedFailedDraft } from "./Chat";
 import { DraftList, type DraftEdit } from "./Drafts";
 import { InboxList } from "./Inbox";
@@ -155,6 +155,12 @@ function Home(props: {
   const [topbarHeight, setTopbarHeight] = createSignal<number | null>(null);
   const [tabbarHeight, setTabbarHeight] = createSignal<number | null>(null);
   const [chatListOffset, setChatListOffset] = createSignal(0);
+  // Why the connection is offline: the Mac answers, but says this phone isn't paired.
+  const [refused, setRefused] = createSignal(false);
+  const goOffline = (e: unknown) => {
+    setConnection("offline");
+    setRefused(e instanceof Refused);
+  };
   const [retryingOffline, setRetryingOffline] = createSignal(false);
   const [retryError, setRetryError] = createSignal("");
   const [pendingReplace, setPendingReplace] = createSignal<Record<string, boolean>>({});
@@ -500,7 +506,7 @@ function Home(props: {
       wakePoller();
     } catch (e) {
       if (!(e instanceof Unauthorized)) {
-        if (attempt === recoverySeq) setConnection("offline");
+        if (attempt === recoverySeq) goOffline(e);
         if (attempt === recoverySeq || connection() !== "online") setRetryError(errorText(e));
       }
     } finally {
@@ -612,7 +618,7 @@ function Home(props: {
           epoch = batch.epoch;
         } catch (e) {
           if (stop.signal.aborted || e instanceof Unauthorized) return;
-          if (attempt === recoverySeq) setConnection("offline");
+          if (attempt === recoverySeq) goOffline(e);
           await sleep(backoff(failures++));
         }
       }
@@ -651,7 +657,7 @@ function Home(props: {
       await refreshRoute();
       setConnection("online");
     } catch (e) {
-      setConnection("offline");
+      goOffline(e);
       throw e;
     }
   };
@@ -891,6 +897,7 @@ function Home(props: {
           mac={mac()}
           routes={routes()}
           connection={connection()}
+          refused={refused()}
           onSettings={() => {
             void refreshRoute().catch(() => {});
             setSettings(true);
