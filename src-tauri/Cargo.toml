@@ -50,8 +50,10 @@ strip = true
 # Already in the build through Tauri; used directly to swap the Dock icon at runtime and follow the pointer over Grimoire's own dock.
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", features = ["NSArray", "NSBundle", "NSCalendar", "NSData", "NSDate", "NSError", "NSGeometry", "NSPredicate", "NSSet", "NSString"] }
-objc2-app-kit = { version = "0.3", features = ["block2", "NSApplication", "NSColor", "NSControl", "NSEvent", "NSGraphics", "NSImage", "NSImageView", "NSResponder", "NSRunningApplication", "NSScreen", "NSTrackingArea", "NSView", "NSWindow"] }
+objc2-app-kit = { version = "0.3", features = ["block2", "NSApplication", "NSColor", "NSControl", "NSEvent", "NSGraphics", "NSImage", "NSImageView", "NSMenu", "NSMenuItem", "NSResponder", "NSRunningApplication", "NSScreen", "NSTrackingArea", "NSView", "NSWindow"] }
 security-framework = "3"
+# The menu bar's menu. Already in the build through Tauri, whose own menus can't show pictures on macOS 27. Keep it on Tauri's version.
+muda = { version = "0.20", default-features = false }
 # Notifications with Allow and Deny buttons, which tauri-plugin-notification only offers on mobile.
 objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "UNNotification", "UNNotificationAction", "UNNotificationCategory", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationSound", "UNNotificationTrigger", "UNUserNotificationCenter"] }
 block2 = "0.6"

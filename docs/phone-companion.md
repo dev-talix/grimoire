@@ -162,7 +162,8 @@ a send can leave the outcome uncertain. Check the chat before sending again.
   its reply. Tap **Open Phone** to review the number in the system dialer. You decide whether
   to place the call.
 - **Inbox** puts time-sensitive approvals first. Allow once, deny, answer a question or dismiss it.
-  Lasting permissions can only be granted on the Mac.
+  Lasting permissions can only be granted on the Mac. So can a password or key a familiar asks for:
+  the phone shows the request, and you type it in on the Mac.
 - **Drafts** lets you edit a message and open it in Mail or copy it to another app. You press
   Send in that app. **Mark sent** records your decision in Grimoire.
 - **Alerts** appear in the app while it’s open. To receive alerts while it’s closed, set up the

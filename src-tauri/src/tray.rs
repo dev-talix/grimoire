@@ -1,11 +1,14 @@
 //! The menu bar item: Grimoire's seal, the number of familiars working beside it, and a menu of
-//! familiars with their state. Settings, General can hide it.
+//! familiars with their faces and what's new with them. Settings, General can hide it.
 
 use crate::db::{Agent, Db};
-use std::collections::HashSet;
+use base64::{engine::general_purpose::STANDARD, Engine};
+use objc2::msg_send;
+use objc2_app_kit::NSMenu;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use tauri::image::Image;
-use tauri::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+use tauri::menu::{Menu, MenuEvent};
 use tauri::tray::{TrayIcon, TrayIconBuilder};
 use tauri::{AppHandle, Listener, Manager, State};
 
@@ -23,13 +26,39 @@ enum Status {
     Idle,
 }
 
+/// Only a familiar with something going on says so, which makes it stand out from the idle ones.
 fn label(name: &str, status: Status) -> String {
-    let state = match status {
-        Status::Working => "Working",
-        Status::NewReply => "New reply",
-        Status::Idle => "Idle",
+    match status {
+        Status::Working => format!("{name} · Working"),
+        Status::NewReply => format!("{name} · New reply"),
+        Status::Idle => name.into(),
+    }
+}
+
+/// The face with a dot in its lower right corner, green while working and blue for a new reply.
+fn with_status(face: &Image, status: Status) -> Image<'static> {
+    let mut rgba = face.rgba().to_vec();
+    let color = match status {
+        Status::Working => [48, 209, 88],
+        Status::NewReply => [10, 132, 255],
+        Status::Idle => return Image::new_owned(rgba, face.width(), face.height()),
     };
-    format!("{name} · {state}")
+    // In points: macOS draws the face 18 tall.
+    let point = f64::from(face.height()) / 18.0;
+    let (center, radius, gap) = (14.0 * point, 3.5 * point, 1.25 * point);
+    for (i, pixel) in rgba.chunks_exact_mut(4).enumerate() {
+        let (x, y) = (i as u32 % face.width(), i as u32 / face.width());
+        let away = (f64::from(x) + 0.5 - center).hypot(f64::from(y) + 0.5 - center);
+        let dot = (radius - away + 0.5).clamp(0.0, 1.0);
+        if dot > 0.0 {
+            pixel[..3].copy_from_slice(&color);
+            pixel[3] = (dot * 255.0) as u8;
+        } else {
+            // A clear ring keeps the dot apart from a face of the same color.
+            pixel[3] = (f64::from(pixel[3]) * (away - radius - gap + 0.5).clamp(0.0, 1.0)) as u8;
+        }
+    }
+    Image::new_owned(rgba, face.width(), face.height())
 }
 
 /// Shown beside the icon: how many familiars are working, or nothing.
@@ -76,6 +105,8 @@ impl Seen {
 pub struct Tray {
     db: Arc<Db>,
     seen: Mutex<Seen>,
+    /// Each familiar's face, drawn by the main window's page.
+    faces: Mutex<HashMap<String, Image<'static>>>,
     icon: Mutex<Option<TrayIcon>>,
 }
 
@@ -85,7 +116,7 @@ pub fn visible(db: &Db) -> bool {
 
 pub fn install(app: &AppHandle, db: Arc<Db>) {
     let show = visible(&db);
-    app.manage(Tray { db, seen: Mutex::default(), icon: Mutex::default() });
+    app.manage(Tray { db, seen: Mutex::default(), faces: Mutex::default(), icon: Mutex::default() });
     if show {
         if let Err(e) = set_visible(app, true) {
             eprintln!("The menu bar item is off: {e}");
@@ -154,30 +185,60 @@ fn refresh(app: &AppHandle) {
     let Some(tray) = app.try_state::<Tray>() else { return };
     let Some(icon) = tray.icon.lock().ok().and_then(|i| i.clone()) else { return };
     let agents = tray.db.list_agents().unwrap_or_default();
-    let rows: Vec<(String, String)> = {
-        let Ok(seen) = tray.seen.lock() else { return };
-        agents.iter().map(|a: &Agent| (a.id.clone(), label(&a.name, seen.status(&a.id)))).collect()
+    let rows: Vec<Row> = {
+        let (Ok(seen), Ok(faces)) = (tray.seen.lock(), tray.faces.lock()) else { return };
+        let row = |a: &Agent| {
+            let status = seen.status(&a.id);
+            Row { id: a.id.clone(), text: label(&a.name, status), face: faces.get(&a.id).map(|f| with_status(f, status)) }
+        };
+        agents.iter().map(row).collect()
     };
     let working = tray.seen.lock().map(|s| agents.iter().filter(|a| s.busy.contains(&a.id)).count()).unwrap_or(0);
     let _ = icon.set_title(title(working));
     let _ = icon.set_tooltip(Some(tooltip(working)));
-    if let Ok(menu) = build_menu(app, &rows) {
-        let _ = icon.set_menu(Some(menu));
-    }
+    let _ = icon.with_inner_tray_icon(move |icon| match build_menu(rows) {
+        Ok(menu) => icon.set_menu(Some(Box::new(menu))),
+        Err(e) => eprintln!("Couldn't update the menu bar's menu: {e}"),
+    });
 }
 
-fn build_menu(app: &AppHandle, rows: &[(String, String)]) -> tauri::Result<Menu<tauri::Wry>> {
-    let menu = Menu::new(app)?;
-    for (id, text) in rows {
-        menu.append(&MenuItem::with_id(app, format!("{AGENT}{id}"), text, true, None::<&str>)?)?;
-    }
+struct Row {
+    id: String,
+    text: String,
+    face: Option<Image<'static>>,
+}
+
+/// Only on the main thread. Its clicks reach `on_menu` like those of Tauri's own menus.
+fn build_menu(rows: Vec<Row>) -> Result<muda::Menu, Box<dyn std::error::Error>> {
+    let menu = muda::Menu::new();
     if rows.is_empty() {
-        menu.append(&MenuItem::new(app, "No familiars yet", false, None::<&str>)?)?;
+        menu.append(&muda::MenuItem::new("No familiars yet", false, None))?;
     }
-    menu.append(&PredefinedMenuItem::separator(app)?)?;
-    menu.append(&MenuItem::with_id(app, OPEN, "Open Grimoire", true, None::<&str>)?)?;
-    menu.append(&MenuItem::with_id(app, QUIT, "Quit Grimoire", true, Some("CmdOrCtrl+Q"))?)?;
+    for Row { id, text, face } in rows {
+        let face = face.map(|f| muda::Icon::from_rgba(f.rgba().to_vec(), f.width(), f.height())).transpose()?;
+        menu.append(&muda::IconMenuItem::with_id(format!("{AGENT}{id}"), text, true, face, None))?;
+    }
+    menu.append(&muda::PredefinedMenuItem::separator())?;
+    menu.append(&muda::MenuItem::with_id(OPEN, "Open Grimoire", true, None))?;
+    menu.append(&muda::MenuItem::with_id(QUIT, "Quit Grimoire", true, Some("CmdOrCtrl+Q".parse()?)))?;
+    show_pictures(&menu);
     Ok(menu)
+}
+
+/// macOS 27 hides the pictures in menus unless an item asks to keep its own.
+fn show_pictures(menu: &muda::Menu) {
+    use muda::ContextMenu;
+    if !objc2::available!(macos = 27.0) {
+        return;
+    }
+    /// NSMenuItemImageVisibilityVisible, which objc2-app-kit doesn't have yet.
+    const VISIBLE: isize = 1;
+    // SAFETY: `menu` keeps its NSMenu alive, and macOS 27 has this property on every NSMenuItem.
+    unsafe {
+        for item in (*menu.ns_menu().cast::<NSMenu>()).itemArray() {
+            let _: () = msg_send![&*item, setPreferredImageVisibility: VISIBLE];
+        }
+    }
 }
 
 /// Called whenever a familiar starts or stops working.
@@ -217,6 +278,19 @@ pub fn set_open_agent(app: AppHandle, tray: State<Tray>, agent_id: Option<String
     }
 }
 
+/// Takes the familiars' faces for the menu, as base64 PNGs by familiar id.
+#[tauri::command]
+pub fn set_menu_faces(app: AppHandle, tray: State<Tray>, faces: HashMap<String, String>) -> Result<(), String> {
+    let decode = |(id, png): (String, String)| {
+        let png = STANDARD.decode(png).map_err(|e| e.to_string())?;
+        Ok((id, Image::from_bytes(&png).map_err(|e| e.to_string())?))
+    };
+    let faces = faces.into_iter().map(decode).collect::<Result<_, String>>()?;
+    *tray.faces.lock().map_err(|_| "menu bar state poisoned")? = faces;
+    refresh(&app);
+    Ok(())
+}
+
 #[tauri::command]
 pub fn menu_bar_visible(tray: State<Tray>) -> bool {
     visible(&tray.db)
@@ -237,10 +311,23 @@ mod tests {
     fn labels_and_count() {
         assert_eq!(label("Scribe", Status::Working), "Scribe · Working");
         assert_eq!(label("Scribe", Status::NewReply), "Scribe · New reply");
+        assert_eq!(label("Scribe", Status::Idle), "Scribe");
         assert_eq!(title(0), None);
         assert_eq!(title(2).as_deref(), Some("2"));
         assert_eq!(tooltip(1), "Grimoire, 1 familiar working");
         assert_eq!(tooltip(3), "Grimoire, 3 familiars working");
+    }
+
+    #[test]
+    fn a_dot_shows_only_when_something_is_going_on() {
+        let face = Image::new_owned([200, 0, 0, 255].repeat(36 * 36), 36, 36);
+        let pixel = |image: &Image, x: usize, y: usize| image.rgba()[(y * 36 + x) * 4..][..4].to_vec();
+        assert_eq!(with_status(&face, Status::Idle).rgba(), face.rgba());
+        let working = with_status(&face, Status::Working);
+        assert_eq!(pixel(&working, 28, 28), [48, 209, 88, 255], "the dot");
+        assert_eq!(pixel(&working, 28, 19)[3], 0, "the clear ring around it");
+        assert_eq!(pixel(&working, 5, 5), [200, 0, 0, 255], "the rest of the face");
+        assert_eq!(pixel(&with_status(&face, Status::NewReply), 28, 28), [10, 132, 255, 255]);
     }
 
     #[test]

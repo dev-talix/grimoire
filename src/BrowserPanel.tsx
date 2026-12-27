@@ -204,6 +204,7 @@ export default function BrowserPanel(props: { agent: Agent }) {
                 </button>
               </form>
             </Show>
+            <Show when={status()?.notice}>{(notice) => <p class="browser-note" role="status">{notice()}</p>}</Show>
             <div class={["browser-view", { live: person() }]}>
               <Show when={frame()} fallback={<div class="browser-placeholder">Waiting for the page…</div>}>
                 {(f) => (

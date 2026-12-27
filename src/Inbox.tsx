@@ -418,7 +418,7 @@ function InboxRow(props: { item: InboxItem; resolving?: boolean; leaving?: boole
             </Show>
             <p class="inbox-meta">
               <Show when={approval()} fallback={<>Question · asked {relativeTime(props.item.createdAt ?? Date.now())}</>}>
-                <span class="inbox-kind">Needs your OK</span> · counts as Deny after 2 minutes
+                <span class="inbox-kind">Needs your OK</span> · {props.item.kind === "secret" ? "type it into the card in the corner within 10 minutes" : "counts as Deny after 2 minutes"}
               </Show>
             </p>
           </div>

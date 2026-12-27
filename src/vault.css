@@ -153,7 +153,8 @@
   color: var(--text);
 }
 
-.vault-tile-card {
+.vault-tile-card,
+.vault-tile-passkey {
   color: var(--accent);
 }
 
