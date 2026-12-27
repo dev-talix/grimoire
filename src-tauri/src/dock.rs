@@ -1,20 +1,27 @@
 use crate::db::Db;
 use crate::AppState;
+use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
-use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 pub const LABEL: &str = "dock";
 const MARGIN: f64 = 6.0;
+/// The least width of a tucked-away dock beside the Mac's own. The pointer can't stop against it there, only cross it.
+const BESIDE_MAC_DOCK: f64 = 12.0;
 /// The familiars left out of the dock, as a JSON list of ids. New familiars show until you hide them.
 const HIDDEN: &str = "dock_hidden";
+/// The familiars in the dock, in the order they were dragged into. Ones not listed keep their creation order, after these.
+const ORDER: &str = "dock_order";
+/// Whether the rail tucks away at the screen edge until the pointer comes back.
+const AUTOHIDE: &str = "dock_autohide";
 
-pub fn hidden(db: &Db) -> Vec<String> {
-    db.setting(HIDDEN).ok().flatten().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+fn list(db: &Db, key: &str) -> Vec<String> {
+    db.setting(key).ok().flatten().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
 }
 
-/// Saves which familiars the dock leaves out, once each and only ones that still exist.
-pub fn save_hidden(db: &Db, ids: &[String]) -> Result<Vec<String>, String> {
+/// Saves a list of familiar ids for the dock, once each and only ones that still exist.
+fn save_list(db: &Db, key: &str, ids: &[String]) -> Result<Vec<String>, String> {
     let agents = db.list_agents()?;
     let mut kept: Vec<String> = Vec::new();
     for id in ids {
@@ -22,8 +29,17 @@ pub fn save_hidden(db: &Db, ids: &[String]) -> Result<Vec<String>, String> {
             kept.push(id.clone());
         }
     }
-    db.set_setting(HIDDEN, &serde_json::to_string(&kept).map_err(|e| e.to_string())?)?;
+    db.set_setting(key, &serde_json::to_string(&kept).map_err(|e| e.to_string())?)?;
     Ok(kept)
+}
+
+pub fn hidden(db: &Db) -> Vec<String> {
+    list(db, HIDDEN)
+}
+
+/// Saves which familiars the dock leaves out.
+pub fn save_hidden(db: &Db, ids: &[String]) -> Result<Vec<String>, String> {
+    save_list(db, HIDDEN, ids)
 }
 
 #[tauri::command]
@@ -36,6 +52,34 @@ pub fn set_dock_hidden(app: AppHandle, state: State<AppState>, ids: Vec<String>)
     let saved = save_hidden(&state.db, &ids)?;
     let _ = app.emit("dock_hidden", &saved);
     Ok(saved)
+}
+
+#[tauri::command]
+pub fn dock_order(state: State<AppState>) -> Vec<String> {
+    list(&state.db, ORDER)
+}
+
+#[tauri::command]
+pub fn set_dock_order(state: State<AppState>, ids: Vec<String>) -> Result<Vec<String>, String> {
+    save_list(&state.db, ORDER, &ids)
+}
+
+#[tauri::command]
+pub fn dock_autohide(state: State<AppState>) -> bool {
+    state.db.setting(AUTOHIDE).ok().flatten().as_deref() == Some("true")
+}
+
+#[tauri::command]
+pub fn set_dock_autohide(state: State<AppState>, on: bool) -> Result<(), String> {
+    state.db.set_setting(AUTOHIDE, if on { "true" } else { "false" })
+}
+
+/// Shows a dragged familiar under the pointer until the mouse button comes up. `picture` is a base64 PNG,
+/// and `x` and `y` are where in it the familiar was grabbed.
+#[tauri::command]
+pub fn dock_carry(app: AppHandle, picture: String, size: f64, x: f64, y: f64) -> Result<(), String> {
+    let png = STANDARD.decode(picture).map_err(|e| e.to_string())?;
+    app.run_on_main_thread(move || carry::lift(&png, size, x, y)).map_err(|e| e.to_string())
 }
 
 /// Takes the dock off the screen while it has no familiars to show. Its next resize brings it back.
@@ -72,12 +116,20 @@ pub struct Area {
     pub height: f64,
 }
 
-pub fn place(edge: Edge, area: Area, width: f64, height: f64) -> (f64, f64, f64, f64) {
-    let width = width.min(area.width - MARGIN * 2.0).max(1.0);
-    let height = height.min(area.height - MARGIN * 2.0).max(1.0);
+/// Whether the Mac's Dock takes up part of `screen` between the area left for windows and `edge`.
+fn beside_mac_dock(edge: Edge, area: Area, screen: Area) -> bool {
+    match edge {
+        Edge::Left => area.x - screen.x > 1.0,
+        Edge::Right => (screen.x + screen.width) - (area.x + area.width) > 1.0,
+    }
+}
+
+pub fn place(edge: Edge, area: Area, width: f64, height: f64, margin: f64) -> (f64, f64, f64, f64) {
+    let width = width.min(area.width - margin * 2.0).max(1.0);
+    let height = height.min(area.height - margin * 2.0).max(1.0);
     let x = match edge {
-        Edge::Left => area.x + MARGIN,
-        Edge::Right => area.x + area.width - width - MARGIN,
+        Edge::Left => area.x + margin,
+        Edge::Right => area.x + area.width - width - margin,
     };
     let y = area.y + (area.height - height) / 2.0;
     (x, y, width, height)
@@ -124,11 +176,14 @@ impl Dock {
         }
     }
 
-    pub fn resize(&self, app: &AppHandle, width: f64, height: f64, focus: bool) -> Result<(), String> {
+    /// `at_edge` sets the window flush with the screen edge, which a tucked-away dock needs to be found there.
+    pub fn resize(&self, app: &AppHandle, width: f64, height: f64, focus: bool, at_edge: bool) -> Result<(), String> {
         let edge = self.edge().ok_or("The dock is off.")?;
         let window = app.get_webview_window(LABEL).ok_or("The dock window is not open.")?;
-        let area = work_area(app, &window)?;
-        frame::set(&window, edge, place(edge, area, width, height)).map_err(|e| e.to_string())?;
+        let (screen, area) = screen_and_work_area(app, &window)?;
+        let margin = if at_edge { 0.0 } else { MARGIN };
+        let width = if at_edge && beside_mac_dock(edge, area, screen) { width.max(BESIDE_MAC_DOCK) } else { width };
+        frame::set(&window, edge, place(edge, area, width, height, margin)).map_err(|e| e.to_string())?;
         if !window.is_visible().unwrap_or(false) {
             window.show().map_err(|e| e.to_string())?;
         }
@@ -242,20 +297,113 @@ mod pointer {
     }
 }
 
-fn work_area(app: &AppHandle, dock: &WebviewWindow) -> Result<Area, String> {
+/// Carries a dragged familiar in a window of its own, since the dock's is only as big as the rail.
+mod carry {
+    use block2::RcBlock;
+    use objc2::rc::Retained;
+    use objc2::{AnyThread, MainThreadMarker, MainThreadOnly};
+    use objc2_app_kit::{
+        NSBackingStoreType, NSColor, NSEvent, NSEventMask, NSEventType, NSImage, NSImageView, NSPopUpMenuWindowLevel, NSWindow,
+        NSWindowCollectionBehavior, NSWindowStyleMask,
+    };
+    use objc2_foundation::{NSData, NSPoint, NSRect, NSSize};
+    use std::cell::RefCell;
+    use std::ptr::NonNull;
+    use std::sync::Once;
+
+    thread_local! {
+        /// The window in hand, and where in it the pointer holds it. Only on the main thread.
+        static HELD: RefCell<Option<(Retained<NSWindow>, NSPoint)>> = const { RefCell::new(None) };
+    }
+
+    fn under_pointer(grab: NSPoint) -> NSPoint {
+        let pointer = NSEvent::mouseLocation();
+        NSPoint::new(pointer.x - grab.x, pointer.y - grab.y)
+    }
+
+    pub fn lift(png: &[u8], size: f64, x: f64, y: f64) {
+        let Some(main) = MainThreadMarker::new() else { return };
+        follow_pointer();
+        put_down();
+        // Let go before the picture was ready.
+        if NSEvent::pressedMouseButtons() & 1 == 0 {
+            return;
+        }
+        let Some(image) = NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(png)) else { return };
+        image.setSize(NSSize::new(size, size));
+        // The page measures down from the picture's top, and AppKit up from its bottom.
+        let grab = NSPoint::new(x, size - y);
+        let frame = NSRect::new(under_pointer(grab), NSSize::new(size, size));
+        // SAFETY: this runs on the main thread, and Rust owns the window, so closing it mustn't free it too.
+        let window = unsafe {
+            let window = NSWindow::initWithContentRect_styleMask_backing_defer(
+                NSWindow::alloc(main),
+                frame,
+                NSWindowStyleMask::Borderless,
+                NSBackingStoreType::Buffered,
+                false,
+            );
+            window.setReleasedWhenClosed(false);
+            window
+        };
+        window.setOpaque(false);
+        window.setBackgroundColor(Some(&NSColor::clearColor()));
+        window.setHasShadow(false);
+        window.setIgnoresMouseEvents(true);
+        window.setLevel(NSPopUpMenuWindowLevel);
+        window.setCollectionBehavior(NSWindowCollectionBehavior::CanJoinAllSpaces | NSWindowCollectionBehavior::FullScreenAuxiliary);
+        window.setContentView(Some(&NSImageView::imageViewWithImage(&image, main)));
+        window.orderFrontRegardless();
+        HELD.set(Some((window, grab)));
+    }
+
+    fn put_down() {
+        if let Some((window, _)) = HELD.take() {
+            window.close();
+        }
+    }
+
+    /// Watches the mouse for as long as Grimoire runs, since a monitor can't safely remove itself.
+    fn follow_pointer() {
+        static FOLLOWING: Once = Once::new();
+        FOLLOWING.call_once(|| {
+            let follow = RcBlock::new(|event: NonNull<NSEvent>| {
+                // SAFETY: AppKit hands the monitor a live event.
+                if unsafe { event.as_ref() }.r#type() == NSEventType::LeftMouseUp {
+                    put_down();
+                } else {
+                    HELD.with_borrow(|held| {
+                        if let Some((window, grab)) = held {
+                            window.setFrameOrigin(under_pointer(*grab));
+                        }
+                    });
+                }
+                event.as_ptr()
+            });
+            // SAFETY: the block returns the event it was given.
+            let monitor = unsafe {
+                NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::LeftMouseDragged | NSEventMask::LeftMouseUp, &follow)
+            };
+            std::mem::forget(monitor);
+        });
+    }
+}
+
+fn screen_and_work_area(app: &AppHandle, dock: &WebviewWindow) -> Result<(Area, Area), String> {
     let main = app.get_webview_window("main").filter(|w| w.is_visible().unwrap_or(false));
     let monitor = main
         .and_then(|w| w.current_monitor().ok().flatten())
         .or_else(|| dock.primary_monitor().ok().flatten())
         .ok_or("No display found for the dock.")?;
     let scale = monitor.scale_factor();
+    let area = |position: &PhysicalPosition<i32>, size: &PhysicalSize<u32>| Area {
+        x: f64::from(position.x) / scale,
+        y: f64::from(position.y) / scale,
+        width: f64::from(size.width) / scale,
+        height: f64::from(size.height) / scale,
+    };
     let work = monitor.work_area();
-    Ok(Area {
-        x: f64::from(work.position.x) / scale,
-        y: f64::from(work.position.y) / scale,
-        width: f64::from(work.size.width) / scale,
-        height: f64::from(work.size.height) / scale,
-    })
+    Ok((area(monitor.position(), monitor.size()), area(&work.position, &work.size)))
 }
 
 /// Whether the main window's page is listening for `open_agent`, and the familiar to open once it is.
@@ -326,14 +474,26 @@ mod tests {
 
     #[test]
     fn hugs_the_chosen_edge_and_centers_vertically() {
-        assert_eq!(place(Edge::Left, SCREEN, 76.0, 200.0), (6.0, 385.0, 76.0, 200.0));
-        assert_eq!(place(Edge::Right, SCREEN, 76.0, 200.0), (1430.0, 385.0, 76.0, 200.0));
+        assert_eq!(place(Edge::Left, SCREEN, 76.0, 200.0, MARGIN), (6.0, 385.0, 76.0, 200.0));
+        assert_eq!(place(Edge::Right, SCREEN, 76.0, 200.0, MARGIN), (1430.0, 385.0, 76.0, 200.0));
+        // A tucked-away strip sits against the screen edge itself, so the pointer can reach it.
+        assert_eq!(place(Edge::Right, SCREEN, 3.0, 200.0, 0.0), (1509.0, 385.0, 3.0, 200.0));
+    }
+
+    #[test]
+    fn knows_when_the_macs_dock_is_on_its_side() {
+        let screen = Area { x: 0.0, y: 0.0, width: 1512.0, height: 945.0 };
+        assert!(!beside_mac_dock(Edge::Left, SCREEN, screen) && !beside_mac_dock(Edge::Right, SCREEN, screen));
+        let dock_on_right = Area { width: 1438.0, ..SCREEN };
+        assert!(beside_mac_dock(Edge::Right, dock_on_right, screen) && !beside_mac_dock(Edge::Left, dock_on_right, screen));
+        let dock_on_left = Area { x: 74.0, width: 1438.0, ..SCREEN };
+        assert!(beside_mac_dock(Edge::Left, dock_on_left, screen) && !beside_mac_dock(Edge::Right, dock_on_left, screen));
     }
 
     #[test]
     fn keeps_the_rail_in_place_when_the_panel_opens() {
-        let (closed_x, closed_y, closed_w, closed_h) = place(Edge::Right, SCREEN, 76.0, 200.0);
-        let (open_x, open_y, open_w, open_h) = place(Edge::Right, SCREEN, 480.0, 600.0);
+        let (closed_x, closed_y, closed_w, closed_h) = place(Edge::Right, SCREEN, 76.0, 200.0, MARGIN);
+        let (open_x, open_y, open_w, open_h) = place(Edge::Right, SCREEN, 480.0, 600.0, MARGIN);
         assert_eq!(closed_x + closed_w, open_x + open_w);
         assert_eq!(closed_y + closed_h / 2.0, open_y + open_h / 2.0);
     }
@@ -369,7 +529,7 @@ mod tests {
     #[test]
     fn never_grows_past_the_screen() {
         let small = Area { x: 1512.0, y: 0.0, width: 400.0, height: 300.0 };
-        let (x, y, w, h) = place(Edge::Left, small, 480.0, 600.0);
+        let (x, y, w, h) = place(Edge::Left, small, 480.0, 600.0, MARGIN);
         assert_eq!((w, h), (388.0, 288.0));
         assert_eq!((x, y), (1518.0, 6.0));
     }

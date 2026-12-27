@@ -832,11 +832,20 @@ export const api = {
   lastMessages: () => invoke<Message[]>("last_messages"),
   listModels: (provider: Provider) => invoke<ModelOption[]>("list_models", { provider }),
   dockEdge: () => invoke<"left" | "right" | null>("dock_edge"),
-  dockResize: (width: number, height: number, focus: boolean) => invoke<void>("dock_resize", { width, height, focus }),
+  /** `atEdge` sits the window flush with the screen edge, which an auto-hidden dock needs to keep the pointer on it. */
+  dockResize: (width: number, height: number, focus: boolean, atEdge: boolean) => invoke<void>("dock_resize", { width, height, focus, atEdge }),
   dockHide: () => invoke<void>("dock_hide"),
+  /** Shows a dragged familiar under the pointer until the mouse button comes up. `picture` is a base64 PNG, grabbed at `x`, `y`. */
+  dockCarry: (picture: string, size: number, x: number, y: number) => invoke<void>("dock_carry", { picture, size, x, y }),
   /** The familiars left out of the dock. */
   dockHidden: () => invoke<string[]>("dock_hidden"),
   setDockHidden: (ids: string[]) => invoke<string[]>("set_dock_hidden", { ids }),
+  /** The familiars in the dock, in the order they were dragged into. */
+  dockOrder: () => invoke<string[]>("dock_order"),
+  setDockOrder: (ids: string[]) => invoke<string[]>("set_dock_order", { ids }),
+  /** Whether the dock tucks away at the screen edge until the pointer comes back. */
+  dockAutoHide: () => invoke<boolean>("dock_autohide"),
+  setDockAutoHide: (on: boolean) => invoke<void>("set_dock_autohide", { on }),
   showMain: (agentId?: string) => invoke<void>("show_main", { agentId: agentId ?? null }),
   quickHide: () => invoke<void>("quick_hide"),
   quickAgent: () => invoke<string | null>("quick_agent"),
