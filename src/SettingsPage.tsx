@@ -1,7 +1,7 @@
 import { getVersion } from "@tauri-apps/api/app";
 import { createEffect, createSignal, For, lazy, Loading, Match, onSettled, Show, Switch } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { api, createFetch, errorText, type Agent, type DockEdge, type Settings } from "./api";
+import { api, createFetch, errorText, onEvent, onMountAsync, type Agent, type DockEdge, type Settings } from "./api";
 import BotAvatar from "./BotAvatar";
 import { Page, rovingRadioKey, Segmented, Toggle, useFocusTrap } from "./ui";
 import { ThemePicker } from "./ThemeEditor";
@@ -44,6 +44,8 @@ function GeneralSettings(props: { agents: Agent[] }) {
   // Familiars left out of the dock; every other one shows, including new ones.
   const [dockHidden, setDockHidden] = createSignal<string[]>([]);
   api.dockHidden().then(setDockHidden, (e) => setDockError(errorText(e)));
+  // Dragging a familiar off the dock hides it too.
+  onMountAsync(async (keep) => keep(await onEvent<string[]>("dock_hidden", setDockHidden)));
   const showInDock = (id: string, show: boolean) => {
     const before = dockHidden();
     const next = show ? before.filter((other) => other !== id) : [...before, id];

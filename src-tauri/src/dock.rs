@@ -3,10 +3,12 @@ use crate::AppState;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
-use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 pub const LABEL: &str = "dock";
 const MARGIN: f64 = 6.0;
+/// The least width of a tucked-away dock beside the Mac's own. The pointer can't stop against it there, only cross it.
+const BESIDE_MAC_DOCK: f64 = 12.0;
 /// The familiars left out of the dock, as a JSON list of ids. New familiars show until you hide them.
 const HIDDEN: &str = "dock_hidden";
 /// The familiars in the dock, in the order they were dragged into. Ones not listed keep their creation order, after these.
@@ -114,6 +116,14 @@ pub struct Area {
     pub height: f64,
 }
 
+/// Whether the Mac's Dock takes up part of `screen` between the area left for windows and `edge`.
+fn beside_mac_dock(edge: Edge, area: Area, screen: Area) -> bool {
+    match edge {
+        Edge::Left => area.x - screen.x > 1.0,
+        Edge::Right => (screen.x + screen.width) - (area.x + area.width) > 1.0,
+    }
+}
+
 pub fn place(edge: Edge, area: Area, width: f64, height: f64, margin: f64) -> (f64, f64, f64, f64) {
     let width = width.min(area.width - margin * 2.0).max(1.0);
     let height = height.min(area.height - margin * 2.0).max(1.0);
@@ -170,8 +180,9 @@ impl Dock {
     pub fn resize(&self, app: &AppHandle, width: f64, height: f64, focus: bool, at_edge: bool) -> Result<(), String> {
         let edge = self.edge().ok_or("The dock is off.")?;
         let window = app.get_webview_window(LABEL).ok_or("The dock window is not open.")?;
-        let area = work_area(app, &window)?;
+        let (screen, area) = screen_and_work_area(app, &window)?;
         let margin = if at_edge { 0.0 } else { MARGIN };
+        let width = if at_edge && beside_mac_dock(edge, area, screen) { width.max(BESIDE_MAC_DOCK) } else { width };
         frame::set(&window, edge, place(edge, area, width, height, margin)).map_err(|e| e.to_string())?;
         if !window.is_visible().unwrap_or(false) {
             window.show().map_err(|e| e.to_string())?;
@@ -370,20 +381,21 @@ mod carry {
     }
 }
 
-fn work_area(app: &AppHandle, dock: &WebviewWindow) -> Result<Area, String> {
+fn screen_and_work_area(app: &AppHandle, dock: &WebviewWindow) -> Result<(Area, Area), String> {
     let main = app.get_webview_window("main").filter(|w| w.is_visible().unwrap_or(false));
     let monitor = main
         .and_then(|w| w.current_monitor().ok().flatten())
         .or_else(|| dock.primary_monitor().ok().flatten())
         .ok_or("No display found for the dock.")?;
     let scale = monitor.scale_factor();
+    let area = |position: &PhysicalPosition<i32>, size: &PhysicalSize<u32>| Area {
+        x: f64::from(position.x) / scale,
+        y: f64::from(position.y) / scale,
+        width: f64::from(size.width) / scale,
+        height: f64::from(size.height) / scale,
+    };
     let work = monitor.work_area();
-    Ok(Area {
-        x: f64::from(work.position.x) / scale,
-        y: f64::from(work.position.y) / scale,
-        width: f64::from(work.size.width) / scale,
-        height: f64::from(work.size.height) / scale,
-    })
+    Ok((area(monitor.position(), monitor.size()), area(&work.position, &work.size)))
 }
 
 /// Whether the main window's page is listening for `open_agent`, and the familiar to open once it is.
@@ -458,6 +470,16 @@ mod tests {
         assert_eq!(place(Edge::Right, SCREEN, 76.0, 200.0, MARGIN), (1430.0, 385.0, 76.0, 200.0));
         // A tucked-away strip sits against the screen edge itself, so the pointer can reach it.
         assert_eq!(place(Edge::Right, SCREEN, 3.0, 200.0, 0.0), (1509.0, 385.0, 3.0, 200.0));
+    }
+
+    #[test]
+    fn knows_when_the_macs_dock_is_on_its_side() {
+        let screen = Area { x: 0.0, y: 0.0, width: 1512.0, height: 945.0 };
+        assert!(!beside_mac_dock(Edge::Left, SCREEN, screen) && !beside_mac_dock(Edge::Right, SCREEN, screen));
+        let dock_on_right = Area { width: 1438.0, ..SCREEN };
+        assert!(beside_mac_dock(Edge::Right, dock_on_right, screen) && !beside_mac_dock(Edge::Left, dock_on_right, screen));
+        let dock_on_left = Area { x: 74.0, width: 1438.0, ..SCREEN };
+        assert!(beside_mac_dock(Edge::Left, dock_on_left, screen) && !beside_mac_dock(Edge::Right, dock_on_left, screen));
     }
 
     #[test]

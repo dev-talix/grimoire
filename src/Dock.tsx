@@ -1,5 +1,5 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { CheckMenuItem, Menu, MenuItem, PredefinedMenuItem } from "@tauri-apps/api/menu";
+import { Menu } from "@tauri-apps/api/menu";
 import { createMemo, createSignal, createStore, flush, For, onCleanup, onSettled, Show } from "solid-js";
 import BotAvatar from "./BotAvatar";
 import Chat from "./Chat";
@@ -14,7 +14,6 @@ import { arrange, move } from "./dockOrder";
 import "./dock.css";
 
 type Phase = "closed" | "opening" | "open" | "closing";
-type MenuEntry = MenuItem | CheckMenuItem | PredefinedMenuItem;
 /** A familiar being dragged, and whether the pointer is off the rail, where letting go removes it. */
 type Drag = { id: string; away: boolean };
 
@@ -170,11 +169,12 @@ export default function Dock() {
   };
 
   /** Puts a familiar's picture under the pointer. It's a window of its own, so it can leave the dock's. */
-  const carry = async (button: HTMLElement, press: PointerEvent) => {
+  const carry = async (button: HTMLElement, press: PointerEvent, held: () => boolean) => {
     const avatar = button.querySelector("svg");
     if (!avatar) return;
     const { left, top } = avatar.getBoundingClientRect();
-    await api.dockCarry(await avatarPicture(avatar), avatar.width.baseVal.value, press.clientX - left, press.clientY - top);
+    const picture = await avatarPicture(avatar);
+    if (held()) await api.dockCarry(picture, avatar.width.baseVal.value, press.clientX - left, press.clientY - top);
   };
 
   /** Drags a familiar along the rail. Listens on the window, since the pointer can leave the dock while it's held. */
@@ -184,19 +184,22 @@ export default function Dock() {
     const button = press.currentTarget as HTMLElement;
     const from = agents().findIndex((a) => a.id === agent.id);
     let moved = false;
+    let held = true;
     const onMove = (e: PointerEvent) => {
       const dy = e.clientY - press.clientY;
       if (!moved) {
         if (Math.abs(dy) + Math.abs(e.clientX - press.clientX) < DRAG_START) return;
         moved = true;
-        void carry(button, press).catch(() => undefined);
+        void carry(button, press, () => held).catch(() => undefined);
       }
       const here = agents().findIndex((a) => a.id === agent.id);
+      if (here < 0) return; // Deleted or hidden while it was held.
       const to = Math.min(agents().length - 1, Math.max(0, from + Math.round(dy / SLOT)));
       if (to !== here) setOrder(move(agents().map((a) => a.id), here, to));
       setDrag({ id: agent.id, away: awayFromRail(e.clientX, e.clientY) });
     };
     const finish = (removing: boolean) => {
+      held = false;
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
       window.removeEventListener("pointercancel", onCancel);
@@ -227,24 +230,20 @@ export default function Dock() {
   };
 
   /** Pops up a native menu, since the dock's window is too small to hold one. The dock stays up while it's open. */
-  const popUp = async (items: MenuEntry[]) => {
+  const showMenu = async (id: string | undefined) => {
     setMenuOpen(true);
     try {
-      const menu = await Menu.new({ items });
-      await menu.popup();
+      const menu = await Menu.new({
+        items: [
+          ...(id ? [{ text: "Edit", action: () => void openInGrimoire(id) }, { item: "Separator" as const }] : []),
+          { text: "Hide Automatically", checked: autoHide(), action: toggleAutoHide },
+        ],
+      });
+      await menu.popup().finally(() => menu.close());
     } finally {
       setMenuOpen(false);
       fit();
     }
-  };
-
-  const showMenu = (id: string | undefined) => {
-    void (async () => {
-      const items: MenuEntry[] = [];
-      if (id) items.push(await MenuItem.new({ text: "Edit", action: () => void openInGrimoire(id) }), await PredefinedMenuItem.new({ item: "Separator" }));
-      items.push(await CheckMenuItem.new({ text: "Hide Automatically", checked: autoHide(), action: toggleAutoHide }));
-      await popUp(items);
-    })().catch(() => undefined);
   };
 
   const onContextMenu = (e: MouseEvent) => {
@@ -252,7 +251,7 @@ export default function Dock() {
     const button = e.target instanceof Element ? e.target.closest(".dock-agent") : null;
     const id = button?.getAttribute("data-id") ?? undefined;
     // WebKit fires this on press. A menu opened then swallows the release and stalls the page's drags.
-    window.addEventListener("mouseup", () => setTimeout(() => showMenu(id), 0), { once: true });
+    window.addEventListener("mouseup", () => setTimeout(() => void showMenu(id).catch(() => undefined), 0), { once: true });
   };
 
   onMountAsync(async (keep) => {
