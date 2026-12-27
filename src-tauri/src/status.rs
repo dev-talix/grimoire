@@ -32,6 +32,42 @@ fn first_version(text: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GeminiLimit {
+    label: &'static str,
+    percent: f64,
+    resets_at: Option<i64>,
+}
+
+fn gemini_windows(data: &Value) -> Vec<GeminiLimit> {
+    let buckets: Vec<_> = data["command"]["data"]["groups"].as_array().into_iter().flatten()
+        .flat_map(|group| group["buckets"].as_array().into_iter().flatten()).collect();
+    // Other models on the same account have separate buckets with the same window lengths.
+    [("gemini-5h", "5-hour limit"), ("gemini-weekly", "Weekly limit")].into_iter().filter_map(|(id, label)| {
+        let bucket = buckets.iter().find(|b| b["id"] == id)?;
+        let remaining = bucket["remaining_fraction"].as_f64().filter(|r| (0.0..=1.0).contains(r))?;
+        let resets_at = bucket["reset_time"].as_str().and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok()).map(|t| t.timestamp_millis());
+        Some(GeminiLimit { label, percent: (1.0 - remaining) * 100.0, resets_at })
+    }).collect()
+}
+
+#[tauri::command]
+pub async fn gemini_limits() -> Option<Vec<GeminiLimit>> {
+    let program = AgentCli::Antigravity.program();
+    let mut cmd = command(program, &crate::home().ok()?.to_string_lossy());
+    cmd.args(["usage", "--json"]).stdin(std::process::Stdio::null());
+    let output = match tokio::time::timeout(Duration::from_secs(15), cmd.output()).await {
+        Ok(Ok(out)) if out.status.success() => out,
+        // A signed-out account has no limits to show. Keep the retry message for other failures.
+        Ok(Ok(_)) if matches!(run(program, &["login", "--status"]).await, Some((false, _))) => return None,
+        Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        _ => return Some(vec![]),
+    };
+    let data: Value = serde_json::from_slice(&output.stdout).unwrap_or_default();
+    Some(if data["status"] == "SUCCESS" { gemini_windows(&data) } else { vec![] })
+}
+
 pub fn parse_claude_auth(text: &str) -> (Option<bool>, Option<String>, Option<String>) {
     let start = text.find('{');
     let parsed = start.and_then(|s| serde_json::from_str::<Value>(&text[s..]).ok());
@@ -87,11 +123,7 @@ pub async fn check(provider: &'static str) -> ProviderStatus {
         let (signed_in, method) = parse_codex_login(&output);
         (signed_in, method, None)
     };
-    let detail = match signed_in {
-        Some(false) => Some(format!("Run `{provider} {}` in a terminal to sign in.", if provider == "claude" { "auth login" } else { "login" })),
-        None => Some("Could not read the sign-in state. Refresh to try again.".into()),
-        Some(true) => None,
-    };
+    let detail = signed_in.is_none().then(|| "Could not read the sign-in state. Refresh to try again.".into());
     ProviderStatus { provider, installed: true, version: first_version(&version_text), signed_in, method, plan, detail }
 }
 
@@ -128,7 +160,7 @@ pub async fn check_copilot() -> ProviderStatus {
     }
     match opencode::signed_in().await.ok().flatten() {
         Some(true) => status(true, version, Some(true), ""),
-        Some(false) => status(true, version, Some(false), "Click Sign in and choose GitHub Copilot, or run `opencode auth login` in a terminal."),
+        Some(false) => status(true, version, Some(false), ""),
         None => status(true, version, None, "Could not read the sign-in state. Refresh to try again."),
     }
 }
@@ -157,8 +189,7 @@ pub async fn check_agent(cli: AgentCli) -> ProviderStatus {
     };
     let detail = match (&version, signed_in, cli) {
         (None, ..) => Some(format!("Install {name} from {}, then check again.", cli.site())),
-        (_, Some(true), _) => None,
-        (_, Some(false), _) => Some(format!("Click Sign in, or run `{}` in a terminal.", cli.sign_in())),
+        (_, Some(_), _) => None,
         (_, None, AgentCli::Muse) => Some("Muse Code doesn't say whether you're signed in. If a reply says you aren't, click Sign in.".into()),
         (_, None, _) => Some("Could not read the sign-in state. Refresh to try again.".into()),
     };
@@ -168,6 +199,23 @@ pub async fn check_agent(cli: AgentCli) -> ProviderStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_only_gemini_quota_as_percent_used() {
+        let data = serde_json::json!({"command":{"data":{"groups":[
+            {"buckets":[{"id":"3p-5h","remaining_fraction":0.8}]},
+            {"buckets":[{"id":"gemini-weekly","remaining_fraction":1},
+                {"id":"gemini-5h","remaining_fraction":0.75,"reset_time":"2026-12-27T19:00:08Z"}]}
+        ]}}});
+        let limits = gemini_windows(&data);
+        assert_eq!(limits.len(), 2);
+        assert_eq!((limits[0].label, limits[0].percent), ("5-hour limit", 25.0));
+        assert_eq!(limits[0].resets_at, Some(1798398008000));
+        assert_eq!((limits[1].percent, limits[1].resets_at), (0.0, None));
+        assert!(gemini_windows(&serde_json::json!({"command":{"data":{"groups":[{"buckets":[
+            {"id":"gemini-weekly","remaining_fraction":-1},{"id":"gemini-5h"}
+        ]}]}}})).is_empty());
+    }
 
     #[test]
     fn counts_opencode_sign_ins() {
