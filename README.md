@@ -17,7 +17,7 @@
 
 ## What it does
 
-- **Familiars** keep their conversation across restarts. Each has an animated outline avatar that
+- **Familiars** keep their conversation across restarts. Each has an animated avatar that
   blinks, glances, and fidgets when idle, works while busy, smiles when it finishes, and frowns after
   an error.
 - **Spells** chain familiars: research, then write, then review. Each step gets the last reply.
@@ -311,11 +311,17 @@ a familiar.
 
 ## Familiars
 
-Build a familiar's avatar in the avatar studio: one of twelve shapes (orbit, spark, cloud, drop,
-ears, classic, owl, candle, tome, cauldron, crystal ball, bat), three eye styles, and any color. Each
-shape has its own moves, like the orbit's moon, the candle's flame, or the cauldron's bubbles, and
-all motion stops when macOS Reduce Motion is on. The avatar's color tints
-that familiar's chat.
+Build a familiar's avatar in the avatar studio: pick a style, a shape, one of three eye styles, and
+any color. There are 36 shapes in four styles:
+
+- **Outline**: orbit, spark, cloud, drop, ears, classic, owl, candle, tome, cauldron, crystal ball, bat
+- **Flat**: sprout, ghost, bloom, star, toadstool, frog, cactus, fox
+- **Felt**: pompom, yeti, bunny, bear, cyclops, gremlin, brick, lamb
+- **Machines**: telly, astro, toaster, walkie-talkie, handheld, alarm clock, rover, kettle
+
+Every shape blinks, looks around, and shows when it's working, happy, or worried. Many have their own
+moves, like the candle's flame, the toaster's toast, or the kettle's steam. All motion stops when macOS
+Reduce Motion is on. The avatar's color tints that familiar's chat.
 
 <p align="center">
   <img src="docs/screenshots/familiars.png" width="820" alt="Six familiars on the home circle: an owl, a candle, a tome, a cauldron, a crystal ball, and a bat">
