@@ -62,7 +62,8 @@ export default function Dock() {
   let rail: HTMLElement | undefined;
   let blurTimer: number | undefined;
   let stowTimer: number | undefined;
-  let justDragged = false;
+  // Set when the next click only ends a drag or a Control-click.
+  let skipClick = false;
   const current = () => agents().find((a) => a.id === selected());
   const panelVisible = () => phase() !== "closed";
   const shown = () => !autoHide() || inside() || menuOpen() || drag() !== null || panelVisible();
@@ -180,7 +181,7 @@ export default function Dock() {
   /** Drags a familiar along the rail. Listens on the window, since the pointer can leave the dock while it's held. */
   const onGrab = (agent: Agent, press: PointerEvent) => {
     if (press.button !== 0 || press.ctrlKey) return;
-    justDragged = false;
+    skipClick = false;
     const button = press.currentTarget as HTMLElement;
     const from = agents().findIndex((a) => a.id === agent.id);
     let moved = false;
@@ -205,11 +206,19 @@ export default function Dock() {
       window.removeEventListener("pointercancel", onCancel);
       setDrag(null);
       if (!moved) return;
-      justDragged = true;
+      skipClick = true;
+      setNamed(null); // The pointer isn't followed during a drag, so this is from before it.
       const ids = agents().map((a) => a.id);
       if (removing) {
+        const before = hidden();
+        setInside(false);
+        setPointing(false);
+        setHidden([...before, agent.id]);
         saveOrder(ids.filter((id) => id !== agent.id));
-        void api.setDockHidden([...hidden(), agent.id]).catch(() => undefined);
+        void api.setDockHidden([...before, agent.id]).catch(() => {
+          setHidden(before);
+          settle();
+        });
       } else {
         saveOrder(ids);
       }
@@ -250,8 +259,12 @@ export default function Dock() {
     e.preventDefault();
     const button = e.target instanceof Element ? e.target.closest(".dock-agent") : null;
     const id = button?.getAttribute("data-id") ?? undefined;
+    const show = () => void setTimeout(() => void showMenu(id).catch(() => undefined), 0);
+    if (e.ctrlKey) skipClick = true;
+    // VoiceOver asks for the menu without a press.
+    if (!e.buttons) return show();
     // WebKit fires this on press. A menu opened then swallows the release and stalls the page's drags.
-    window.addEventListener("mouseup", () => setTimeout(() => void showMenu(id).catch(() => undefined), 0), { once: true });
+    window.addEventListener("mouseup", show, { once: true });
   };
 
   onMountAsync(async (keep) => {
@@ -365,10 +378,9 @@ export default function Dock() {
                 style={{ "--agent": agent.avatar.color, "--stagger": `${index() * 35}ms` }}
                 aria-label={`${agent.name}, ${status(agent)}`}
                 aria-pressed={selected() === agent.id && panelVisible() ? "true" : "false"}
-                onClick={(e) => {
-                  // The click that ends a drag isn't an open, and a Control-click is a right-click.
-                  if (!justDragged && !e.ctrlKey) void open(agent.id);
-                  justDragged = false;
+                onClick={() => {
+                  if (!skipClick) void open(agent.id);
+                  skipClick = false;
                 }}
                 onPointerDown={(e) => onGrab(agent, e)}
               >

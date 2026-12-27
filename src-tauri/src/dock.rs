@@ -301,7 +301,6 @@ mod pointer {
 mod carry {
     use block2::RcBlock;
     use objc2::rc::Retained;
-    use objc2::runtime::AnyObject;
     use objc2::{AnyThread, MainThreadMarker, MainThreadOnly};
     use objc2_app_kit::{
         NSBackingStoreType, NSColor, NSEvent, NSEventMask, NSEventType, NSImage, NSImageView, NSPopUpMenuWindowLevel, NSWindow,
@@ -310,14 +309,21 @@ mod carry {
     use objc2_foundation::{NSData, NSPoint, NSRect, NSSize};
     use std::cell::RefCell;
     use std::ptr::NonNull;
+    use std::sync::Once;
 
     thread_local! {
-        /// The window in hand, and the monitor that moves it. Only on the main thread.
-        static HELD: RefCell<Option<(Retained<NSWindow>, Retained<AnyObject>)>> = const { RefCell::new(None) };
+        /// The window in hand, and where in it the pointer holds it. Only on the main thread.
+        static HELD: RefCell<Option<(Retained<NSWindow>, NSPoint)>> = const { RefCell::new(None) };
+    }
+
+    fn under_pointer(grab: NSPoint) -> NSPoint {
+        let pointer = NSEvent::mouseLocation();
+        NSPoint::new(pointer.x - grab.x, pointer.y - grab.y)
     }
 
     pub fn lift(png: &[u8], size: f64, x: f64, y: f64) {
         let Some(main) = MainThreadMarker::new() else { return };
+        follow_pointer();
         put_down();
         // Let go before the picture was ready.
         if NSEvent::pressedMouseButtons() & 1 == 0 {
@@ -326,11 +332,8 @@ mod carry {
         let Some(image) = NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(png)) else { return };
         image.setSize(NSSize::new(size, size));
         // The page measures down from the picture's top, and AppKit up from its bottom.
-        let under_pointer = move || {
-            let pointer = NSEvent::mouseLocation();
-            NSPoint::new(pointer.x - x, pointer.y - (size - y))
-        };
-        let frame = NSRect::new(under_pointer(), NSSize::new(size, size));
+        let grab = NSPoint::new(x, size - y);
+        let frame = NSRect::new(under_pointer(grab), NSSize::new(size, size));
         // SAFETY: this runs on the main thread, and Rust owns the window, so closing it mustn't free it too.
         let window = unsafe {
             let window = NSWindow::initWithContentRect_styleMask_backing_defer(
@@ -351,33 +354,38 @@ mod carry {
         window.setCollectionBehavior(NSWindowCollectionBehavior::CanJoinAllSpaces | NSWindowCollectionBehavior::FullScreenAuxiliary);
         window.setContentView(Some(&NSImageView::imageViewWithImage(&image, main)));
         window.orderFrontRegardless();
-
-        let moving = window.clone();
-        let follow = RcBlock::new(move |event: NonNull<NSEvent>| {
-            // SAFETY: AppKit hands the monitor a live event.
-            if unsafe { event.as_ref() }.r#type() == NSEventType::LeftMouseUp {
-                put_down();
-            } else {
-                moving.setFrameOrigin(under_pointer());
-            }
-            event.as_ptr()
-        });
-        // SAFETY: the block returns the event it was given.
-        let monitor = unsafe {
-            NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::LeftMouseDragged | NSEventMask::LeftMouseUp, &follow)
-        };
-        match monitor {
-            Some(monitor) => HELD.set(Some((window, monitor))),
-            None => window.close(),
-        }
+        HELD.set(Some((window, grab)));
     }
 
     fn put_down() {
-        if let Some((window, monitor)) = HELD.take() {
+        if let Some((window, _)) = HELD.take() {
             window.close();
-            // SAFETY: this is the monitor AppKit returned, removed once.
-            unsafe { NSEvent::removeMonitor(&monitor) };
         }
+    }
+
+    /// Watches the mouse for as long as Grimoire runs, since a monitor can't safely remove itself.
+    fn follow_pointer() {
+        static FOLLOWING: Once = Once::new();
+        FOLLOWING.call_once(|| {
+            let follow = RcBlock::new(|event: NonNull<NSEvent>| {
+                // SAFETY: AppKit hands the monitor a live event.
+                if unsafe { event.as_ref() }.r#type() == NSEventType::LeftMouseUp {
+                    put_down();
+                } else {
+                    HELD.with_borrow(|held| {
+                        if let Some((window, grab)) = held {
+                            window.setFrameOrigin(under_pointer(*grab));
+                        }
+                    });
+                }
+                event.as_ptr()
+            });
+            // SAFETY: the block returns the event it was given.
+            let monitor = unsafe {
+                NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::LeftMouseDragged | NSEventMask::LeftMouseUp, &follow)
+            };
+            std::mem::forget(monitor);
+        });
     }
 }
 
