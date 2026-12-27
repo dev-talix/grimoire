@@ -1,8 +1,8 @@
 //! The person's own MCP server: `grimoire mcp`, started by an agent outside Grimoire such as Claude Code,
 //! on this Mac or over SSH. It pairs and removes phones without the window, so a locked screen is no
-//! obstacle. It stays off until the person turns it on in Settings > Phone. It turns familiars away, since
-//! a paired phone approves what they ask for. That can't stop one that runs commands outside a sandbox,
-//! which could also change Grimoire's own files.
+//! obstacle. It stays off until the person turns it on, in Settings > Phone or with `grimoire mcp on`, which
+//! takes the Mac's login password. It turns familiars away, since a paired phone approves what they ask for.
+//! That can't stop one that runs commands outside a sandbox, which could also change Grimoire's own files.
 
 use super::{running, Companion, PairingCode, Phone};
 use serde_json::{json, Value};
@@ -39,10 +39,13 @@ pub async fn answer(line: &str, pid: Option<i32>) -> Option<Value> {
     let request = serde_json::from_str::<Value>(line).ok().filter(|r| r["person"] == true)?;
     let result = match pid {
         Some(pid) if !sandboxed(pid) && !from_grimoire(pid) => match running() {
-            Ok(companion) => call(companion, request["tool"].as_str().unwrap_or_default(), &request["arguments"]).await,
+            Ok(companion) => match request["access"].as_bool() {
+                Some(on) => set_access(companion, on, request["password"].as_str().unwrap_or_default(), is_login_password).await,
+                None => call(companion, request["tool"].as_str().unwrap_or_default(), &request["arguments"]).await,
+            },
             Err(e) => Err(e),
         },
-        _ => Err("Familiars and sandboxed commands can't pair or remove phones. The person can do it in Grimoire under Settings > Phone.".into()),
+        _ => Err("Familiars and sandboxed commands can't manage phones. The person can do it in Grimoire under Settings > Phone.".into()),
     };
     Some(match result {
         Ok(value) => json!({ "ok": true, "text": format!("{value:#}") }),
@@ -91,9 +94,75 @@ fn parent(_pid: i32) -> Option<i32> {
     None
 }
 
+/// Turns this server on or off for `grimoire mcp on` and `off`. Turning it on takes the Mac's login
+/// password, so a familiar that gets this far still can't do it.
+async fn set_access(companion: &Companion, on: bool, password: &str, check: fn(&str) -> bool) -> Result<Value, String> {
+    let password = password.to_string();
+    if on && !tokio::task::spawn_blocking(move || check(&password)).await.unwrap_or(false) {
+        return Err("That isn't the login password for this Mac, so Agent access didn't change.".into());
+    }
+    companion.set_mcp(on)?;
+    companion.actions.changed();
+    Ok(json!({ "agentAccess": on }))
+}
+
+/// Whether `password` is the login password of the person running Grimoire. macOS takes 2 seconds to
+/// refuse a wrong one.
+#[cfg(target_os = "macos")]
+fn is_login_password(password: &str) -> bool {
+    use std::ffi::{c_char, c_int, c_void, CStr, CString};
+    #[repr(C)]
+    struct Conversation {
+        ask: extern "C" fn(c_int, *const c_void, *mut c_void, *mut c_void) -> c_int,
+        data: *mut c_void,
+    }
+    #[link(name = "pam")]
+    extern "C" {
+        fn pam_start(service: *const c_char, user: *const c_char, conversation: *const Conversation, handle: *mut *mut c_void) -> c_int;
+        fn pam_set_item(handle: *mut c_void, item: c_int, value: *const c_void) -> c_int;
+        fn pam_authenticate(handle: *mut c_void, flags: c_int) -> c_int;
+        fn pam_end(handle: *mut c_void, status: c_int) -> c_int;
+    }
+    const SUCCESS: c_int = 0;
+    const PASSWORD: c_int = 6;
+    // The password is set up front, so there's nothing to ask.
+    extern "C" fn refuse(_: c_int, _: *const c_void, _: *mut c_void, _: *mut c_void) -> c_int {
+        const FAILED: c_int = 6;
+        FAILED
+    }
+
+    // An account without a password would accept an empty one.
+    let Some(password) = CString::new(password).ok().filter(|p| !p.is_empty()) else { return false };
+    let mut entry: libc::passwd = unsafe { std::mem::zeroed() };
+    let (mut names, mut found) = ([0 as c_char; 4096], std::ptr::null_mut());
+    unsafe { libc::getpwuid_r(libc::getuid(), &mut entry, names.as_mut_ptr(), names.len(), &mut found) };
+    if found.is_null() {
+        return false;
+    }
+    let user: &CStr = unsafe { CStr::from_ptr(entry.pw_name) };
+    let conversation = Conversation { ask: refuse, data: std::ptr::null_mut() };
+    let mut handle = std::ptr::null_mut();
+    unsafe {
+        if pam_start(c"checkpw".as_ptr(), user.as_ptr(), &conversation, &mut handle) != SUCCESS {
+            return false;
+        }
+        let mut status = pam_set_item(handle, PASSWORD, password.as_ptr().cast());
+        if status == SUCCESS {
+            status = pam_authenticate(handle, 0);
+        }
+        pam_end(handle, status);
+        status == SUCCESS
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn is_login_password(_password: &str) -> bool {
+    false
+}
+
 async fn call(companion: &Arc<Companion>, tool: &str, arguments: &Value) -> Result<Value, String> {
     if !companion.mcp_enabled()? {
-        return Err(format!("Grimoire's MCP server is off on {}. The person can turn it on there, in Grimoire under Settings > Phone.", companion.mac));
+        return Err(format!("Grimoire's MCP server is off on {}. The person can turn it on there, in Grimoire under Settings > Phone or with {} on in a terminal, which asks for that Mac's login password.", companion.mac, super::mcp_command()));
     }
     match tool {
         "phone_status" => {
@@ -173,6 +242,27 @@ mod tests {
             assert!(call(&s.companion, tool, &json!({ "phone": "Pocket" })).await.unwrap_err().contains("off on Studio"));
         }
         assert!(s.companion.status().unwrap().pairing_expires_at.is_none());
+    }
+
+    #[tokio::test]
+    async fn turning_it_on_takes_the_login_password_and_off_takes_none() {
+        let s = setup();
+        let check = |password: &str| password == "right";
+        for wrong in ["", "wrong"] {
+            assert!(set_access(&s.companion, true, wrong, check).await.unwrap_err().contains("login password"));
+            assert!(!s.companion.mcp_enabled().unwrap());
+        }
+        set_access(&s.companion, true, "right", check).await.unwrap();
+        assert!(s.companion.mcp_enabled().unwrap());
+        set_access(&s.companion, false, "", check).await.unwrap();
+        assert!(!s.companion.mcp_enabled().unwrap());
+    }
+
+    #[test]
+    fn a_wrong_login_password_is_refused() {
+        assert!(!is_login_password(""));
+        assert!(!is_login_password("nul\0inside"));
+        assert!(!is_login_password(&uuid::Uuid::new_v4().to_string()));
     }
 
     #[tokio::test]
@@ -260,6 +350,8 @@ mod tests {
     async fn only_answers_the_persons_server() {
         assert!(answer(r#"{"agent":"a","token":"t","tool":"make_pairing_link"}"#, None).await.is_none());
         assert!(answer("not json", None).await.is_none());
-        assert_eq!(answer(r#"{"person":true,"tool":"make_pairing_link"}"#, Some(std::process::id() as i32)).await.unwrap()["error"].as_str().unwrap().split(' ').next(), Some("Familiars"));
+        for line in [r#"{"person":true,"tool":"make_pairing_link"}"#, r#"{"person":true,"access":true,"password":"right"}"#] {
+            assert_eq!(answer(line, Some(std::process::id() as i32)).await.unwrap()["error"].as_str().unwrap().split(' ').next(), Some("Familiars"));
+        }
     }
 }
