@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { claudeWindows, codexWindows, compact, since, summarize, windowLabel, type UsageRow } from "./usage";
+import { claudeWindows, codexWindows, compact, currentWindows, since, summarize, usedPercent, windowLabel, type UsageRow } from "./usage";
 
 const now = new Date(2026, 10, 23, 15, 0).getTime();
 const at = (daysAgo: number, hour = 12) => new Date(2026, 10, 23 - daysAgo, hour).getTime();
@@ -33,4 +33,17 @@ test("reads Codex and Claude limit replies", () => {
   expect(claude.map((w) => [w.label, Math.round(w.percent)])).toEqual([["Weekly limit", 42], ["Weekly Opus limit", 7]]);
   expect(claudeWindows({ rateLimitType: "five_hour", utilization: 0.1, resetsAt: 1 })[0].label).toBe("5-hour limit");
   expect(claudeWindows(null)).toEqual([]);
+});
+
+test("only labels empty and exhausted limits as 0% and 100%", () => {
+  expect([0, 0.01, 0.401, 9, 99.99, 100].map(usedPercent)).toEqual(["0%", "<0.1%", "0.4%", "9%", ">99.9%", "100%"]);
+});
+
+test("drops expired limits but keeps live windows and those without a reset", () => {
+  const windows = claudeWindows({ unifiedWindows: {
+    five_hour: { utilization: 1, resetsAt: now - 1 },
+    seven_day: { utilization: 0.1, resetsAt: now + 1000 },
+    seven_day_opus: { utilization: 0, resetsAt: null },
+  } });
+  expect(currentWindows(windows, now).map((w) => w.label)).toEqual(["Weekly limit", "Weekly Opus limit"]);
 });

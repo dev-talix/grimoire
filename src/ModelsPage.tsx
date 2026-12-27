@@ -1,12 +1,13 @@
-import { createSignal, For, lazy, Loading, onSettled, Show } from "solid-js";
-import { api, createFetch, errorText, isCli, PROVIDER_NAMES, relativeTime, type AgentProvider, type CliProvider, type CloudProvider, type PlanLimits, type ProviderStatus, type Settings } from "./api";
+import { createSignal, For, lazy, Loading, Match, onSettled, Show, Switch } from "solid-js";
+import { api, createFetch, errorText, isCli, PROVIDER_NAMES, relativeTime, type AgentProvider, type CliProvider, type CloudProvider, type PlanLimits, type ProviderStatus, type Settings, type SignInProvider } from "./api";
 import ProviderLogo from "./ProviderLogo";
-import { RefreshIcon } from "./icons";
+import { ChevronIcon, RefreshIcon } from "./icons";
 import { AGENT_PROVIDERS, CLOUD_PROVIDERS, DEFAULT_PROVIDER_KEY, forgetModels, preferredProvider, PROVIDERS } from "./models";
 import { Page, Segmented } from "./ui";
-import { claudeWindows, codexWindows } from "./usage";
+import { claudeWindows, codexWindows, currentWindows, type LimitWindow } from "./usage";
 import { Meter, planName } from "./UsagePage";
 
+export const ProviderSignIn = lazy(() => import("./ProviderSignIn"));
 const AcpRegistry = lazy(() => import("./AcpRegistry"));
 
 export function accountState(status: ProviderStatus | undefined): "loading" | "ok" | "unknown" | "idle" | "off" {
@@ -56,67 +57,115 @@ function LocalModels(props: { provider: "ollama" | "lmstudio"; refresh: number }
   );
 }
 
-function AgentAccount(props: { provider: AgentProvider; account: ProviderStatus | undefined; onSignIn: () => void }) {
+type AccountId = CliProvider | AgentProvider | "copilot";
+const ACCOUNTS: AccountId[] = ["codex", "claude", ...AGENT_PROVIDERS, "copilot"];
+
+function CopilotDetails(props: { refresh: number }) {
+  const catalog = createFetch(() => props.refresh, () => api.listModels("copilot"));
   return (
-    <div class="list-row settings-row">
-      <span class="status-dot" data-state={accountState(props.account)} aria-hidden="true" />
-      <ProviderLogo provider={props.provider} />
-      <div class="list-main">
-        <div class="model-heading">
-          <span class="list-title">{PROVIDER_NAMES[props.provider]}</span>
-          <Show when={props.account?.version}>{(v) => <span class="settings-value">{v()}</span>}</Show>
-        </div>
-        <p class="settings-detail" role="status">{accountSummary(props.account)}</p>
-        <Show when={props.account?.detail}>
-          {(detail) => <p class="settings-detail"><WithCode text={detail()} /></p>}
+    <p class="settings-detail">
+      {catalog() === undefined ? "Checking models…"
+        : catalog() === null ? "Couldn't list Copilot models. Refresh to try again."
+        : catalog()?.length ? catalog()?.map((m) => m.name).join(", ")
+        : "OpenCode lists no GitHub Copilot models."}
+    </p>
+  );
+}
+
+function Account(props: {
+  id: AccountId;
+  account?: ProviderStatus;
+  limits?: PlanLimits;
+  gemini?: LimitWindow[] | null;
+  refresh: number;
+  billing?: Settings["claudeBilling"];
+  busy: boolean;
+  changeBilling: (value: Settings["claudeBilling"]) => void;
+  signIn: () => void;
+}) {
+  const id = props.id;
+  const name = PROVIDER_NAMES[id];
+  const [open, setOpen] = createSignal(false);
+  const openCode2 = () => (id === "copilot" || id === "opencode-agent") && props.account?.version?.startsWith("2.");
+  const canSignIn = () => props.account?.installed && !props.account?.signedIn && !openCode2();
+  const showStatus = () => !canSignIn() || props.account?.signedIn === null;
+  const hasDetails = () => !!(props.account?.version || props.account?.detail || id === "claude" && props.billing || id === "copilot");
+  const label = () => {
+    if (!props.account?.signedIn) return "";
+    if (id === "antigravity") return "Gemini";
+    if (props.account.method === "API key") return "API key";
+    if (id === "codex") {
+      const plan = planName((props.limits?.codex?.rateLimits as { planType?: string })?.planType);
+      return plan ? `ChatGPT ${plan}` : props.account.method;
+    }
+    return planName(props.account.plan) ?? props.account.method;
+  };
+  const metered = () => props.account?.signedIn && (id === "antigravity" || (isCli(id) && props.account.method !== "API key"));
+  const windows = () => currentWindows(id === "antigravity" ? props.gemini ?? []
+    : id === "codex" ? codexWindows(props.limits?.codex) : claudeWindows(props.limits?.claude?.info));
+  const empty = () => {
+    if (id === "antigravity") return props.gemini === undefined ? "Checking Gemini limits…" : "Gemini limits unavailable. Refresh to try again.";
+    if (!props.limits && props.busy) return "Checking limits…";
+    return id === "claude" ? "Limits update after your next Claude reply." : "Plan limits unavailable.";
+  };
+  return (
+    <div class="list-row model-account">
+      <div class="account-heading">
+        <button type="button" class="account-details" aria-label={id === "claude" ? "Claude details and billing" : `${name} details`}
+          aria-describedby={showStatus() ? `account-${id}-status` : undefined} disabled={!hasDetails()} aria-expanded={open() ? "true" : "false"} onClick={() => setOpen(!open())}>
+          <ProviderLogo provider={id} />
+          <span class="list-title">{name}</span>
+          <Show when={label()}>{(text) => <span class="list-sub">{text()}</span>}</Show>
+          <Show when={showStatus()} fallback={<span class="spacer" />}>
+            <span class="account-status" role="status" id={`account-${id}-status`}>
+              <span class="status-dot" data-state={accountState(props.account)} aria-hidden="true" />
+              {props.account?.signedIn ? "Signed in" : accountSummary(props.account)}
+            </span>
+          </Show>
+          <Show when={hasDetails()}><ChevronIcon /></Show>
+        </button>
+        <Show when={canSignIn()}>
+          <button type="button" class="ghost small" aria-label={`Sign in to ${name}`} disabled={props.busy} onClick={props.signIn}>Sign in</button>
         </Show>
       </div>
-      <Show when={props.account?.installed && !props.account?.signedIn}>
-        <button type="button" class="ghost small" onClick={() => props.onSignIn()}>Sign in</button>
+      <Show when={openCode2() && id === "opencode-agent" && !props.account?.signedIn}>
+        <p class="hint">Use <code>/connect</code> in OpenCode 2, then refresh.</p>
+      </Show>
+      <Show when={metered()}>
+        <div class="account-limits">
+          <For each={windows()} fallback={<p class="hint">{empty()}</p>}>{(window) => <Meter window={window} />}</For>
+        </div>
+      </Show>
+      <Show when={open() && hasDetails()}>
+        <div class="account-extra">
+          <Show when={props.account?.version}>{(version) => <p class="hint">{id === "copilot" ? "OpenCode" : name} {version()}</p>}</Show>
+          <Show when={props.account?.detail}>{(detail) => <p class="settings-detail"><WithCode text={detail()} /></p>}</Show>
+          <Show when={id === "claude" && props.billing}>
+            <Show when={metered() && props.limits?.claude}>{(last) => <p class="settings-detail">Last reported {relativeTime(last().at)}</p>}</Show>
+            <div class="model-billing">
+              <span>Claude billing</span>
+              <Segmented label="Pay for Claude with" value={props.billing!} options={[
+                { value: "subscription", label: "Subscription", disabled: props.busy },
+                { value: "api", label: "API key", disabled: props.busy },
+              ]} onChange={props.changeBilling} />
+            </div>
+            <p class="settings-detail">
+              {props.billing === "api" ? "Claude can use your environment's API key. API usage is billed separately." : "Grimoire hides Anthropic API keys from Claude Code."}
+              {" "}Changes restart idle Claude sessions.
+            </p>
+          </Show>
+          <Show when={id === "copilot"}>
+            <Show when={props.account?.signedIn}><CopilotDetails refresh={props.refresh} /></Show>
+            <p class="settings-detail">Text chat through OpenCode, with tools off. GitHub may charge for usage beyond your plan. Grimoire can't check your remaining allowance.</p>
+          </Show>
+        </div>
       </Show>
     </div>
   );
 }
 
-// GitHub Copilot through OpenCode: text chat on the person's Copilot plan, never an API key.
-function CopilotAccount(props: { account: ProviderStatus | undefined; refresh: number; onSignIn: () => void }) {
-  const ready = () => props.account?.signedIn === true;
-  const catalog = createFetch(() => [props.refresh, ready()] as const, ([, signedIn]) => (signedIn ? api.listModels("copilot") : Promise.resolve([])));
-  const summary = () => (ready() ? "Signed in with GitHub through OpenCode" : accountSummary(props.account));
-  return (
-    <div class="list-row settings-row">
-      <span class="status-dot" data-state={accountState(props.account)} aria-hidden="true" />
-      <ProviderLogo provider="copilot" />
-      <div class="list-main">
-        <div class="model-heading">
-          <span class="list-title">{PROVIDER_NAMES.copilot}</span>
-          <Show when={props.account?.version}>{(v) => <span class="settings-value">OpenCode {v()}</span>}</Show>
-        </div>
-        <p class="settings-detail" role="status">{summary()}</p>
-        <Show when={props.account?.detail}>
-          {(detail) => <p class="settings-detail"><WithCode text={detail()} /></p>}
-        </Show>
-        <Show when={ready()}>
-          <p class="settings-detail">
-            {catalog() === undefined ? "Checking models…"
-              : catalog() === null ? "Couldn't list Copilot models. Refresh to try again."
-              : catalog()?.length ? catalog()?.map((m) => m.name).join(", ")
-              : "OpenCode lists no GitHub Copilot models."}
-          </p>
-        </Show>
-        <p class="settings-detail">
-          Text chat through OpenCode, with tools off. Usage counts against your GitHub Copilot plan.
-          If your account allows paid usage beyond the plan, GitHub may charge for it. Grimoire can’t check your remaining allowance.
-        </p>
-      </div>
-      <Show when={props.account?.installed && !props.account?.signedIn}>
-        <button type="button" class="ghost small" onClick={() => props.onSignIn()}>Sign in</button>
-      </Show>
-    </div>
-  );
-}
-
-function CloudAccounts(props: { installed?: boolean; refresh: number; onConnect: (id: CloudProvider) => void }) {
+function CloudAccounts(props: { account?: ProviderStatus; busy: boolean; refresh: number; onConnect: (id: CloudProvider) => void }) {
+  const unsupported = () => props.account?.version?.startsWith("2.");
   const counts = createFetch(() => props.refresh, api.opencodeModelCounts);
   const [query, setQuery] = createSignal("");
   const shown = () => CLOUD_PROVIDERS.filter((id) => `${id} ${PROVIDER_NAMES[id]}`.toLowerCase().includes(query().toLowerCase().trim()));
@@ -124,12 +173,13 @@ function CloudAccounts(props: { installed?: boolean; refresh: number; onConnect:
     <>
       <h2 class="section-title">Chat providers via OpenCode</h2>
       <p class="hint">
-        {props.installed === undefined || counts() === undefined ? "Checking OpenCode…"
-          : props.installed === false ? "Install OpenCode from opencode.ai, then refresh."
-          : "Connect in Terminal, then refresh. Zen offers some free models without sign-in."}
+        {!props.account || counts() === undefined ? "Checking OpenCode…"
+          : !props.account.installed ? "Install OpenCode from opencode.ai, then refresh."
+          : unsupported() ? "Connecting chat providers here requires OpenCode 1."
+          : "Zen offers some free models without sign-in."}
         {" "}Providers receive chat history and memory. Usage may cost money. No files or tools.
       </p>
-      <Show when={counts() === null && props.installed}>
+      <Show when={counts() === null && props.account?.installed && !unsupported()}>
         <p class="settings-detail" role="alert">Couldn't list models. Check OpenCode and refresh.</p>
       </Show>
       <input class="connector-search" type="search" placeholder="Search providers" aria-label="Search providers" value={query()} onInput={(e) => setQuery(e.currentTarget.value)} />
@@ -144,7 +194,7 @@ function CloudAccounts(props: { installed?: boolean; refresh: number; onConnect:
                   <span class="list-title">{PROVIDER_NAMES[id]}</span>
                   <Show when={count()}><span class="list-sub">{count()} {count() === 1 ? "model" : "models"}</span></Show>
                 </div>
-                <button type="button" class="ghost small" disabled={!props.installed} aria-label={`Connect ${PROVIDER_NAMES[id]}`} onClick={() => props.onConnect(id)}>Connect</button>
+                <button type="button" class="ghost small" disabled={props.busy || !props.account?.installed || unsupported()} aria-label={`Connect ${PROVIDER_NAMES[id]}`} onClick={() => props.onConnect(id)}>Connect</button>
               </div>
             );
           }}
@@ -155,6 +205,9 @@ function CloudAccounts(props: { installed?: boolean; refresh: number; onConnect:
 }
 
 export default function ModelsPage() {
+  const [section, setSection] = createSignal<"accounts" | "cloud" | "local" | "acp">("accounts");
+  const [signIn, setSignIn] = createSignal<SignInProvider>();
+  const [connected, setConnected] = createSignal<SignInProvider>();
   const [refresh, setRefresh] = createSignal(0);
   const [statuses, setStatuses] = createSignal<ProviderStatus[]>();
   const [limits, setLimits] = createSignal<PlanLimits>();
@@ -163,7 +216,11 @@ export default function ModelsPage() {
   const [checking, setChecking] = createSignal(false);
   const [saving, setSaving] = createSignal(false);
   const [error, setError] = createSignal("");
-  const status = (provider: CliProvider | AgentProvider | "copilot") => statuses()?.find((s) => s.provider === provider);
+  const status = (provider: AccountId) => statuses()?.find((s) => s.provider === provider);
+
+  const rank = (id: AccountId) => status(id)?.signedIn ? 0 : status(id)?.installed ? 1 : 2;
+  const accounts = () => !statuses() && error() ? [] : [...ACCOUNTS].sort((a, b) => rank(a) - rank(b));
+  const gemini = createFetch(() => status("antigravity"), (account) => account?.signedIn ? api.geminiLimits() : Promise.resolve(null));
 
   const check = async () => {
     if (checking()) return;
@@ -199,113 +256,83 @@ export default function ModelsPage() {
     }
   };
 
+  const refreshAll = () => {
+    setRefresh((n) => n + 1);
+    void check();
+  };
+  const busy = () => checking() || saving();
   const refreshButton = (
-    <button type="button" class="ghost small" disabled={checking() || saving()} onClick={() => {
-      setRefresh((n) => n + 1);
-      void check();
-    }}>
+    <button type="button" class="ghost small" disabled={busy()} onClick={refreshAll}>
       <RefreshIcon /> {checking() ? "Checking…" : "Refresh"}
     </button>
   );
   return (
-    <Page title="Models & plans" actions={refreshButton}>
-      <div class="settings model-settings">
-        <Show when={error()}><p class="error-box settings-error" role="alert">{error()}</p></Show>
-        <h2 class="section-title">Accounts on this Mac</h2>
-        <div class="list">
-          <For each={["codex", "claude"] as const}>
-            {(provider) => {
-              const account = () => status(provider);
-              const codex = provider === "codex";
-              const windows = () => codex ? codexWindows(limits()?.codex) : claudeWindows(limits()?.claude?.info);
-              const plan = () => codex ? planName((limits()?.codex?.rateLimits as { planType?: string })?.planType) : planName(account()?.plan);
-              const subscription = () => account()?.signedIn && account()?.method !== "API key";
-              return (
-                <div class="list-row settings-row">
-                  <span class="status-dot" data-state={accountState(account())} aria-hidden="true" />
-                  <ProviderLogo provider={provider} />
-                  <div class="list-main">
-                    <div class="model-heading">
-                      <span class="list-title">{PROVIDER_NAMES[provider]}</span>
-                      <Show when={account()?.version}>{(v) => <span class="settings-value">{v()}</span>}</Show>
-                    </div>
-                    <p class="settings-detail" role="status">
-                      <Show when={subscription() && plan()} fallback={accountSummary(account())}>
-                        {(p) => <>Signed in with a {codex ? "ChatGPT" : "Claude"} {p()}</>}
-                      </Show>
-                    </p>
-                    <Show when={account()?.detail}>
-                      {(detail) => <p class="settings-detail"><WithCode text={detail()} /></p>}
-                    </Show>
-                    <Show when={subscription() && limits()}>
-                      <For each={windows()}>{(window) => <Meter window={window} />}</For>
-                      <Show when={!windows().length}>
-                        <p class="settings-detail">{codex ? "Plan limits unavailable." : "Limits appear after a Claude reply."}</p>
-                      </Show>
-                      <Show when={!codex && limits()?.claude}>{(last) => <p class="settings-detail">Last reported {relativeTime(last().at)}</p>}</Show>
-                    </Show>
-                    <Show when={!codex && billing()}>
-                      <div class="model-billing">
-                        <span>Claude billing</span>
-                        <Segmented
-                          label="Pay for Claude with"
-                          value={billing()!}
-                          options={[
-                            { value: "subscription", label: "Subscription", disabled: saving() || checking() },
-                            { value: "api", label: "API key", disabled: saving() || checking() },
-                          ]}
-                          onChange={changeBilling}
-                        />
-                      </div>
-                      <p class="settings-detail">
-                        {billing() === "api" ? "Claude can use your environment's API key. API usage is billed separately." : "Grimoire hides Anthropic API keys from Claude Code."}
-                        {" "}Changes restart idle Claude sessions.
-                      </p>
-                    </Show>
-                  </div>
-                  <Show when={account()?.installed && !account()?.signedIn}>
-                    <button type="button" class="ghost small" onClick={() => api.openSignIn(provider).catch((e) => setError(errorText(e)))}>Sign in</button>
-                  </Show>
-                </div>
-              );
-            }}
-          </For>
-          <For each={AGENT_PROVIDERS}>
-            {(id) => <AgentAccount provider={id} account={status(id)} onSignIn={() => api.openSignIn(id).catch((e) => setError(errorText(e)))} />}
-          </For>
-          <CopilotAccount account={status("copilot")} refresh={refresh()} onSignIn={() => api.openSignIn("copilot").catch((e) => setError(errorText(e)))} />
+    <>
+      <Page title="Models & plans" actions={refreshButton}>
+        <div class="settings model-settings">
+          <div class="model-heading model-toolbar">
+            <Segmented label="Model providers" value={section()} options={[
+              { value: "accounts", label: "Accounts" },
+              { value: "cloud", label: "Cloud chat" },
+              { value: "local", label: "Local" },
+              { value: "acp", label: "ACP" },
+            ]} onChange={setSection} />
+            <label class="model-default">
+              Default for new familiars
+              <select value={preferred()} onChange={(e) => {
+                const next = PROVIDERS.find((id) => id === e.currentTarget.value);
+                if (!next) return;
+                try {
+                  localStorage.setItem(DEFAULT_PROVIDER_KEY, next);
+                  setPreferred(next);
+                } catch {
+                  e.currentTarget.value = preferred();
+                  setError("Couldn't save the default provider on this Mac.");
+                }
+              }}>
+                <For each={PROVIDERS}>{(id) => <option value={id}>{PROVIDER_NAMES[id]}</option>}</For>
+              </select>
+            </label>
+          </div>
+          <Show when={error()}><p class="error-box settings-error" role="alert">{error()}</p></Show>
+          <Show when={connected() && section() === "cloud"}>
+            <p class="settings-detail" role="status">OpenCode saved your {PROVIDER_NAMES[connected()!]} credentials.</p>
+          </Show>
+          <Switch>
+            <Match when={section() === "accounts"}>
+              <div class="list">
+                <For each={accounts()}>{(id) => (
+                  <Account id={id} account={status(id)} limits={limits()} gemini={gemini()} refresh={refresh()}
+                    billing={billing()} busy={busy()} changeBilling={changeBilling} signIn={() => setSignIn(id)} />
+                )}</For>
+              </div>
+            </Match>
+            <Match when={section() === "cloud"}>
+              <CloudAccounts account={status("opencode-agent")} busy={busy()} refresh={refresh()} onConnect={(id) => { setConnected(undefined); setSignIn(id); }} />
+            </Match>
+            <Match when={section() === "local"}>
+              <div class="list">
+                <LocalModels provider="ollama" refresh={refresh()} />
+                <LocalModels provider="lmstudio" refresh={refresh()} />
+              </div>
+              <p class="hint settings-footnote">Local chat uses text and memory. It needs no subscription and has no access to files or tools.</p>
+            </Match>
+            <Match when={section() === "acp"}>
+              <Loading fallback={<p class="hint">Loading ACP settings…</p>}>
+                <AcpRegistry refresh={refresh()} />
+              </Loading>
+            </Match>
+          </Switch>
         </div>
-        <CloudAccounts installed={status("copilot")?.installed} refresh={refresh()} onConnect={(id) => api.openSignIn(id).catch((e) => setError(errorText(e)))} />
-        <Loading fallback={<p class="hint">Loading ACP settings…</p>}>
-          <AcpRegistry refresh={refresh()} />
+      </Page>
+      <Show when={signIn()} keyed>{(provider) => (
+        <Loading fallback={<p role="status">Opening sign-in…</p>}>
+          <ProviderSignIn provider={provider} onClose={() => setSignIn(undefined)} onSuccess={() => {
+            if (section() === "cloud") setConnected(provider);
+            refreshAll();
+          }} />
         </Loading>
-        <h2 class="section-title">Local models</h2>
-        <div class="list">
-          <LocalModels provider="ollama" refresh={refresh()} />
-          <LocalModels provider="lmstudio" refresh={refresh()} />
-        </div>
-        <p class="hint settings-footnote">Local chat uses text and memory. It needs no subscription and has no access to files or tools.</p>
-        <h2 class="section-title">New familiars</h2>
-        <div class="list">
-          <label class="list-row model-default">
-            <span class="list-main">Default provider</span>
-            <select value={preferred()} onChange={(e) => {
-              const next = PROVIDERS.find((id) => id === e.currentTarget.value);
-              if (!next) return;
-              try {
-                localStorage.setItem(DEFAULT_PROVIDER_KEY, next);
-                setPreferred(next);
-              } catch {
-                e.currentTarget.value = preferred();
-                setError("Couldn't save the default provider on this Mac.");
-              }
-            }}>
-              <For each={PROVIDERS}>{(id) => <option value={id}>{PROVIDER_NAMES[id]}</option>}</For>
-            </select>
-          </label>
-        </div>
-        <p class="hint settings-footnote">Existing familiars keep their provider. If a limit is reached or a model is missing, the task pauses until you retry.</p>
-      </div>
-    </Page>
+      )}</Show>
+    </>
   );
 }

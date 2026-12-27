@@ -1089,6 +1089,7 @@ pub fn run() {
             save_delegation,
             usage_since,
             plan_limits,
+            status::gemini_limits,
             check_for_updates,
             updates::install_update,
             updates::restart_app,
