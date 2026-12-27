@@ -393,12 +393,11 @@ struct PeerRow {
     last_seen: Option<i64>,
     version: Option<String>,
     familiars: Vec<Value>,
-    created_at: i64,
 }
 
 fn peer_rows(db: &Db) -> Result<Vec<PeerRow>, String> {
     db.with(|c| {
-        let mut stmt = c.prepare_cached("SELECT id, name, address, last_seen, version, familiars, created_at FROM link_peers ORDER BY created_at")?;
+        let mut stmt = c.prepare_cached("SELECT id, name, address, last_seen, version, familiars FROM link_peers ORDER BY created_at")?;
         let rows = stmt.query_map([], |r| {
             Ok(PeerRow {
                 id: r.get(0)?,
@@ -407,7 +406,6 @@ fn peer_rows(db: &Db) -> Result<Vec<PeerRow>, String> {
                 last_seen: r.get(3)?,
                 version: r.get(4)?,
                 familiars: serde_json::from_str(&r.get::<_, String>(5)?).unwrap_or_default(),
-                created_at: r.get(6)?,
             })
         })?;
         rows.collect()
@@ -550,14 +548,18 @@ struct Expected {
 struct Tokens {
     /// What this Mac sends to the peer.
     send: String,
-    /// When `send` was set, so a pairing that crosses it keeps it.
-    paired: Instant,
+    /// When `send` was set, so a pairing that crosses it keeps it. None once read back from the Keychain.
+    paired: Option<Instant>,
     /// What the peer may send to this Mac. The Keychain keeps them space-separated, each several with
     /// its expiry; one token alone is the format from before crossed pairings.
     expect: Vec<Expected>,
 }
 
 impl Tokens {
+    fn just_paired(&self, now: Instant) -> bool {
+        self.paired.is_some_and(|at| now.duration_since(at) < PAIR_WINDOW)
+    }
+
     fn valid(&self, i: usize, now: Instant) -> bool {
         let e = &self.expect[i];
         e.pinned || self.expect.len() == 1 || now < e.expires
@@ -601,13 +603,14 @@ fn loaded_tokens(send: String, expect: &str) -> Option<Tokens> {
     if let [only] = expect.as_mut_slice() {
         only.pinned = true;
     }
-    // `paired` only matters inside the window, so a restart counts as long after it.
-    (valid_token(&send) && !expect.is_empty()).then_some(Tokens { send, paired: now.checked_sub(PAIR_WINDOW).unwrap_or(now), expect })
+    (valid_token(&send) && !expect.is_empty()).then_some(Tokens { send, paired: None, expect })
 }
 
 #[derive(Default)]
 struct Live {
     online: bool,
+    /// Its last answer was that this Mac isn't linked. Cleared once it lets this Mac in.
+    refused: bool,
     busy: HashSet<String>,
     relay: Option<AbortHandle>,
     /// The peer's event log id and the last event this Mac relayed from it. It outlives a relay so a
@@ -632,6 +635,8 @@ pub struct Peer {
     pub name: String,
     pub address: String,
     pub online: bool,
+    /// The other Mac says this one isn't linked, though it still is here.
+    pub refused: bool,
     pub last_seen: Option<i64>,
     pub version: Option<String>,
 }
@@ -866,7 +871,8 @@ impl Link {
     }
 
     fn peer_view(&self, row: PeerRow) -> Peer {
-        Peer { online: self.online(&row.id), id: row.id, name: row.name, address: row.address, last_seen: row.last_seen, version: row.version }
+        let refused = self.live.lock().is_ok_and(|l| l.get(&row.id).is_some_and(|p| p.refused));
+        Peer { online: self.online(&row.id), refused, id: row.id, name: row.name, address: row.address, last_seen: row.last_seen, version: row.version }
     }
 
     // ----- Pairing -----
@@ -920,9 +926,9 @@ impl Link {
             // Held throughout, so two pairings with the same Mac at once both keep their token.
             let mut all = self.tokens.lock().map_err(|_| "link state poisoned")?;
             let now = Instant::now();
-            let mut tokens = Tokens { send, paired: now, expect: Vec::new() };
+            let mut tokens = Tokens { send, paired: Some(now), expect: Vec::new() };
             if let Some(old) = all.remove(id) {
-                if now.duration_since(old.paired) < PAIR_WINDOW {
+                if old.just_paired(now) {
                     // A crossed pairing: the other Mac may already be using the token sent from here.
                     (tokens.send, tokens.paired) = (old.send, old.paired);
                 }
@@ -996,7 +1002,7 @@ impl Link {
         if !valid_id(peer) {
             return Err("Unknown Mac.".into());
         }
-        // Best effort: an offline Mac drops its side when it next finds the token refused.
+        // Best effort: an offline Mac keeps its side, and says it's refused, until it's unlinked there too.
         let _ = self.peer_call(peer, "POST", "/v1/unlink", None, Duration::from_secs(5)).await;
         self.forget(peer)
     }
@@ -1441,6 +1447,7 @@ impl Link {
                 let state = live.entry(peer.to_string()).or_default();
                 let changed = state.online != online;
                 state.online = online;
+                state.refused &= !online;
                 let stopped: Vec<String> = if online { Vec::new() } else { state.busy.drain().collect() };
                 (changed, stopped)
             }
@@ -1452,6 +1459,13 @@ impl Link {
         if changed {
             self.ui.event("links_changed", Value::Null);
             self.remote_changed(peer);
+        }
+    }
+
+    fn set_refused(&self, peer: &str) {
+        let Ok(was) = self.live.lock().map(|mut l| std::mem::replace(&mut l.entry(peer.to_string()).or_default().refused, true)) else { return };
+        if !was {
+            self.ui.event("links_changed", Value::Null);
         }
     }
 
@@ -1476,7 +1490,9 @@ impl Link {
         let id = peer.to_string();
         let relay = tokio::spawn(async move { link.relay(id).await }).abort_handle();
         if let Ok(mut live) = self.live.lock() {
-            if let Some(old) = live.entry(peer.to_string()).or_default().relay.replace(relay) {
+            let state = live.entry(peer.to_string()).or_default();
+            state.refused = false;
+            if let Some(old) = state.relay.replace(relay) {
                 old.abort();
             }
         }
@@ -1487,12 +1503,11 @@ impl Link {
         let mut backoff = BACKOFF_MIN;
         while self.tokens.lock().is_ok_and(|t| t.contains_key(&peer)) {
             if let CallError::Refused(401, _) = self.follow(&peer, &mut backoff).await {
-                // It unlinked this Mac while this Mac couldn't hear, so drop this side too. Right after
-                // pairing, the other Mac may not have saved its tokens yet, so a new link gets a minute.
-                let settled = peer_row(&self.db, &peer).ok().flatten().is_some_and(|p| crate::db::now_ms() - p.created_at > 60_000);
-                if settled {
-                    let _ = self.forget(&peer);
-                    return;
+                // Keep the link: another copy of Grimoire over there, or one that can't read its
+                // Keychain, answers the same as a Mac that unlinked this one, and dropped tokens can't
+                // come back. Right after pairing, the other Mac may not have saved its tokens yet.
+                if self.tokens.lock().is_ok_and(|t| t.get(&peer).is_some_and(|t| !t.just_paired(Instant::now()))) {
+                    self.set_refused(&peer);
                 }
             }
             self.set_online(&peer, false);
@@ -2132,7 +2147,7 @@ mod tests {
     }
 
     fn tokens(send: &str, expect: &[&str]) -> Tokens {
-        Tokens { send: send.into(), paired: Instant::now(), expect: expect.iter().map(|t| expected(t, Instant::now() + PAIR_WINDOW)).collect() }
+        Tokens { send: send.into(), paired: Some(Instant::now()), expect: expect.iter().map(|t| expected(t, Instant::now() + PAIR_WINDOW)).collect() }
     }
 
     /// A stand-in for a linked Mac that answers each path, and how many times it was asked, as
@@ -2602,11 +2617,11 @@ mod tests {
         let a = mac("Studio");
         let (one, two) = (new_token(), new_token());
         let old = Instant::now().checked_sub(PAIR_WINDOW).unwrap();
-        a.link.tokens.lock().unwrap().insert("b".into(), Tokens { send: "s".into(), paired: old, expect: vec![expected(&one, old), expected(&two, old)] });
+        a.link.tokens.lock().unwrap().insert("b".into(), Tokens { send: "s".into(), paired: Some(old), expect: vec![expected(&one, old), expected(&two, old)] });
         assert!(!authorized(&a.link, &one) && !authorized(&a.link, &two));
         // A link with one token keeps it, used or not.
         let only = new_token();
-        a.link.tokens.lock().unwrap().insert("c".into(), Tokens { send: "s".into(), paired: old, expect: vec![expected(&only, old)] });
+        a.link.tokens.lock().unwrap().insert("c".into(), Tokens { send: "s".into(), paired: Some(old), expect: vec![expected(&only, old)] });
         assert!(authorized(&a.link, &only));
     }
 
@@ -2788,6 +2803,37 @@ mod tests {
     fn stop_relay(mac: &Mac, peer: &str) {
         let relay = mac.link.live.lock().unwrap().get_mut(peer).and_then(|l| l.relay.take());
         relay.unwrap().abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_mac_that_says_its_not_linked_never_costs_the_pairing() {
+        let (a, b, peer) = linked().await;
+        let shown = || b.link.status().unwrap().peers.into_iter().map(|p| (p.online, p.refused)).collect::<Vec<_>>();
+        stop_relay(&b, &peer);
+        // A Grimoire that doesn't know B answers at A's address. Right after pairing that's expected.
+        let known = std::mem::take(&mut *a.link.tokens.lock().unwrap());
+        b.link.start_relay(&peer);
+        eventually("B to be offline, not refused", || shown() == [(false, false)]).await;
+        // Later it isn't.
+        b.link.tokens.lock().unwrap().get_mut(&peer).unwrap().paired = None;
+        b.link.start_relay(&peer);
+        eventually("B to say it's refused", || shown() == [(false, true)]).await;
+        assert!(b.secrets.get(&send_key(&peer)).unwrap().is_some() && b.secrets.get(&expect_key(&peer)).unwrap().is_some());
+        assert_eq!(b.link.remote_familiars().len(), 1);
+
+        // A itself answers again, and B is back on its own.
+        *a.link.tokens.lock().unwrap() = known;
+        let back = tokio::time::timeout(BACKOFF_MIN * 2, async {
+            while shown() != [(true, false)] {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        });
+        back.await.expect("B should reconnect without pairing again");
+
+        // Unlinking still removes it from both.
+        b.link.unlink(&peer).await.unwrap();
+        assert!(shown().is_empty() && a.link.status().unwrap().peers.is_empty());
+        assert!(b.secrets.get(&send_key(&peer)).unwrap().is_none());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

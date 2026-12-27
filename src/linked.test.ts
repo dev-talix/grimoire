@@ -50,9 +50,10 @@ test("groups this Mac first, then linked Macs by name", () => {
 
 test("says a peer's state in words", () => {
   const now = 1_000_000_000;
-  expect(peerState({ online: true, lastSeen: now }, now)).toBe("Online");
-  expect(peerState({ online: false, lastSeen: null }, now)).toBe("Offline");
-  expect(peerState({ online: false, lastSeen: now - 2 * 3_600_000 }, now)).toBe("Offline, last seen 2 hours ago");
+  expect(peerState({ online: true, refused: false, lastSeen: now }, now)).toBe("Online");
+  expect(peerState({ online: false, refused: false, lastSeen: null }, now)).toBe("Offline");
+  expect(peerState({ online: false, refused: false, lastSeen: now - 2 * 3_600_000 }, now)).toBe("Offline, last seen 2 hours ago");
+  expect(peerState({ online: false, refused: true, lastSeen: now }, now)).toBe("Not linked on that Mac");
 });
 
 test("counts down a pairing code", () => {

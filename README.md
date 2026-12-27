@@ -426,8 +426,10 @@ familiar on another Mac, which then becomes its home.
 
 To link, make a pairing code on one Mac, then enter that Mac's Tailscale name or address and the
 code on the other. A code is 8 characters, works once, lasts 10 minutes, and dies after 5 wrong
-tries. Unlinking on either Mac removes the link from both, or from the other one the next time it
-connects.
+tries. Unlinking on either Mac removes the link from both. If the other Mac is offline, it keeps its
+side. Once it's back, its Settings says it isn't linked here until you unlink it there too. Only
+Unlink removes a link: a Mac that's told it isn't linked keeps trying, and reconnects by itself if
+that was temporary, like a second copy of Grimoire answering for the other Mac.
 
 Grimoire asks the Tailscale CLI (`tailscale status --json`) for this Mac's addresses and its peers,
 listens on port 47620 on those addresses only, and drops connections from any address Tailscale

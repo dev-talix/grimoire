@@ -123,6 +123,8 @@ export interface Peer {
   name: string;
   address: string;
   online: boolean;
+  /** That Mac says this one isn't linked, though it still is here. */
+  refused: boolean;
   lastSeen: number | null;
   version: string | null;
 }

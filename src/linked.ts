@@ -81,8 +81,9 @@ export function groupByHome<T extends Pick<Agent, "home">>(agents: T[]): HomeGro
 }
 
 /** A linked Mac's state in words, so it never rests on the dot's color alone. */
-export function peerState(peer: Pick<Peer, "online" | "lastSeen">, now = Date.now()): string {
+export function peerState(peer: Pick<Peer, "online" | "refused" | "lastSeen">, now = Date.now()): string {
   if (peer.online) return "Online";
+  if (peer.refused) return "Not linked on that Mac";
   return peer.lastSeen ? `Offline, last seen ${relativeTime(peer.lastSeen, now)}` : "Offline";
 }
 
