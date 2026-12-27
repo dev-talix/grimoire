@@ -1131,7 +1131,8 @@ bunx tauri icon app-icon.png    # then delete the android and ios folders it add
   a random token for its familiar in `GRIMOIRE_TOOLS_TOKEN`, and the app refuses a call whose token
   doesn't match the familiar it names. Familiars can't cast, edit, or delete spells. `grimoire mcp`
   alone is a separate server for your own agents, with only the
-  [phone tools](docs/phone-companion.md#pair-without-opening-the-mac).
+  [phone tools](docs/phone-companion.md#pair-without-opening-the-mac). `grimoire mcp on` and
+  `grimoire mcp off` are its switch, and turning it on takes the Mac's login password.
 - **Claude billing.** With "Subscription" (the default), Grimoire removes
   `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, and `ANTHROPIC_BASE_URL` from the `claude` process
   so it uses your claude.ai Pro or Max sign-in. "API key" leaves them in place.

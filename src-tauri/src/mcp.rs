@@ -6,6 +6,7 @@
 //! hosted server through the app, which adds the person's sign-in. The token never reaches this process.
 //!
 //! `grimoire mcp` alone is the person's own server, for agents outside Grimoire (see `companion::mcp`).
+//! `grimoire mcp on` and `grimoire mcp off` turn it on and off from a terminal.
 
 use crate::{companion, tools};
 use serde_json::{json, Value};
@@ -16,12 +17,14 @@ use std::os::unix::net::UnixStream;
 const SOCKET: &str = "/Library/Application Support/dev.talix.grimoire/grimoire.sock";
 
 pub fn main(args: &[String]) -> i32 {
+    let own_socket = std::env::var("HOME").unwrap_or_default() + SOCKET;
     let (socket, agent, connector) = match args {
-        [] => (std::env::var("HOME").unwrap_or_default() + SOCKET, None, None),
+        [] => (own_socket, None, None),
+        [switch] if switch == "on" || switch == "off" => return set_access(&Caller { socket: own_socket, who: Who::Person }, switch == "on"),
         [socket, agent] => (socket.clone(), Some(agent), None),
         [socket, agent, connector] => (socket.clone(), Some(agent), Some(connector.clone())),
         _ => {
-            eprintln!("usage: grimoire mcp [<socket> <agent-id> [connector-id]]");
+            eprintln!("usage: grimoire mcp [on | off | <socket> <agent-id> [connector-id]]");
             return 2;
         }
     };
@@ -60,6 +63,40 @@ pub fn main(args: &[String]) -> i32 {
         }
     }
     0
+}
+
+/// Turns the person's own server on or off. Turning it on asks for the Mac's login password.
+fn set_access(caller: &Caller, on: bool) -> i32 {
+    let password = match on.then(|| read_password("Login password for this Mac: ")) {
+        Some(None) => {
+            eprintln!("Turning Agent access on asks for this Mac's login password, so run it in a terminal. Over SSH, use ssh -t.");
+            return 2;
+        }
+        password => password.flatten(),
+    };
+    match exchange(caller, json!({ "access": on, "password": password })).and_then(text) {
+        Ok(_) => {
+            println!("Agent access is {}.", if on { "on" } else { "off" });
+            0
+        }
+        Err(error) => {
+            eprintln!("{error}");
+            1
+        }
+    }
+}
+
+/// Asks for a password on the terminal without showing it. None without a terminal.
+fn read_password(prompt: &str) -> Option<String> {
+    use std::ffi::{c_char, c_int, CStr, CString};
+    extern "C" {
+        fn readpassphrase(prompt: *const c_char, buffer: *mut c_char, size: usize, flags: c_int) -> *mut c_char;
+    }
+    const REQUIRE_TTY: c_int = 2;
+    let prompt = CString::new(prompt).ok()?;
+    let mut buffer = [0 as c_char; 1024];
+    let read = unsafe { readpassphrase(prompt.as_ptr(), buffer.as_mut_ptr(), buffer.len(), REQUIRE_TTY) };
+    (!read.is_null()).then(|| unsafe { CStr::from_ptr(read) }.to_string_lossy().into_owned())
 }
 
 /// Relays each message to a connector through the app and writes back whatever the server sent.
@@ -171,7 +208,10 @@ fn tool_list(caller: &Caller) -> Value {
 }
 
 fn relay(caller: &Caller, tool: &str, arguments: Value) -> Result<String, String> {
-    let reply = exchange(caller, json!({ "tool": tool, "arguments": arguments }))?;
+    exchange(caller, json!({ "tool": tool, "arguments": arguments })).and_then(text)
+}
+
+fn text(reply: Value) -> Result<String, String> {
     match reply["ok"].as_bool() {
         Some(true) => Ok(reply["text"].as_str().unwrap_or_default().to_string()),
         _ => Err(reply["error"].as_str().unwrap_or("Grimoire could not run that tool.").to_string()),

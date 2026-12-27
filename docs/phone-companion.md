@@ -49,8 +49,14 @@ which includes the device provisioning profile.
 An agent outside Grimoire, such as Claude Code, can make a pairing link for you while the Mac's
 screen is locked. Grimoire has to be running there.
 
-1. On the Mac, open **Settings > Phone** and turn on **Agent access**. It's off by default, and only
-   the window can change it.
+1. On the Mac, open **Settings > Phone** and turn on **Agent access**. It's off by default. If you
+   can't get to the window, turn it on from a terminal, which asks for that Mac's login password:
+
+   ```sh
+   ssh -t studio /Applications/Grimoire.app/Contents/MacOS/grimoire mcp on
+   ```
+
+   Leave out `ssh -t studio` on the Mac itself. `grimoire mcp off` turns it off and takes no password.
 2. Add Grimoire's MCP server to your agent. For Claude Code on the same Mac:
 
    ```sh
