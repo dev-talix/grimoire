@@ -835,6 +835,8 @@ export const api = {
   /** `atEdge` sits the window flush with the screen edge, which an auto-hidden dock needs to keep the pointer on it. */
   dockResize: (width: number, height: number, focus: boolean, atEdge: boolean) => invoke<void>("dock_resize", { width, height, focus, atEdge }),
   dockHide: () => invoke<void>("dock_hide"),
+  /** Shows a dragged familiar under the pointer until the mouse button comes up. `picture` is a base64 PNG, grabbed at `x`, `y`. */
+  dockCarry: (picture: string, size: number, x: number, y: number) => invoke<void>("dock_carry", { picture, size, x, y }),
   /** The familiars left out of the dock. */
   dockHidden: () => invoke<string[]>("dock_hidden"),
   setDockHidden: (ids: string[]) => invoke<string[]>("set_dock_hidden", { ids }),

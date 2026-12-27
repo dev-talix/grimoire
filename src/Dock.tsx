@@ -6,6 +6,7 @@ import Chat from "./Chat";
 import { createChatStore } from "./chatStore";
 import { api, onEvent, onMountAsync, subscribe, type Agent } from "./api";
 import { inkFor } from "./avatar";
+import { avatarPicture } from "./avatarPicture";
 import { isRemote } from "./linked";
 import { createMoods } from "./moods";
 import { runningModelName } from "./models";
@@ -14,8 +15,8 @@ import "./dock.css";
 
 type Phase = "closed" | "opening" | "open" | "closing";
 type MenuEntry = MenuItem | CheckMenuItem | PredefinedMenuItem;
-/** A familiar being dragged: how far its button has moved, and whether the pointer is off the rail, where letting go removes it. */
-type Drag = { id: string; y: number; away: boolean };
+/** A familiar being dragged, and whether the pointer is off the rail, where letting go removes it. */
+type Drag = { id: string; away: boolean };
 
 const PAD = 10;
 const RAIL = 56;
@@ -168,10 +169,19 @@ export default function Dock() {
     void api.setDockOrder(ids).catch(() => undefined);
   };
 
+  /** Puts a familiar's picture under the pointer. It's a window of its own, so it can leave the dock's. */
+  const carry = async (button: HTMLElement, press: PointerEvent) => {
+    const avatar = button.querySelector("svg");
+    if (!avatar) return;
+    const { left, top } = avatar.getBoundingClientRect();
+    await api.dockCarry(await avatarPicture(avatar), avatar.width.baseVal.value, press.clientX - left, press.clientY - top);
+  };
+
   /** Drags a familiar along the rail. Listens on the window, since the pointer can leave the dock while it's held. */
   const onGrab = (agent: Agent, press: PointerEvent) => {
     if (press.button !== 0) return;
     justDragged = false;
+    const button = press.currentTarget as HTMLElement;
     const from = agents().findIndex((a) => a.id === agent.id);
     let moved = false;
     const onMove = (e: PointerEvent) => {
@@ -179,12 +189,12 @@ export default function Dock() {
       if (!moved) {
         if (Math.abs(dy) + Math.abs(e.clientX - press.clientX) < DRAG_START) return;
         moved = true;
+        void carry(button, press).catch(() => undefined);
       }
       const here = agents().findIndex((a) => a.id === agent.id);
       const to = Math.min(agents().length - 1, Math.max(0, from + Math.round(dy / SLOT)));
       if (to !== here) setOrder(move(agents().map((a) => a.id), here, to));
-      // The button sits in its new slot, so it's offset by the slots it moved past to stay under the pointer.
-      setDrag({ id: agent.id, y: dy + (from - to) * SLOT, away: awayFromRail(e.clientX, e.clientY) });
+      setDrag({ id: agent.id, away: awayFromRail(e.clientX, e.clientY) });
     };
     const finish = (removing: boolean) => {
       window.removeEventListener("pointermove", onMove);
@@ -353,11 +363,7 @@ export default function Dock() {
               <button
                 class={["dock-agent", { active: selected() === agent.id && panelVisible(), named: named()?.id === agent.id, dragging: dragging(), away: dragging() && !!drag()?.away }]}
                 data-id={agent.id}
-                style={{
-                  "--agent": agent.avatar.color,
-                  "--stagger": `${index() * 35}ms`,
-                  transform: dragging() ? `translateY(${drag()?.y ?? 0}px)` : undefined,
-                }}
+                style={{ "--agent": agent.avatar.color, "--stagger": `${index() * 35}ms` }}
                 aria-label={`${agent.name}, ${status(agent)}`}
                 aria-pressed={selected() === agent.id && panelVisible() ? "true" : "false"}
                 onClick={() => {
@@ -380,7 +386,7 @@ export default function Dock() {
         </For>
       </nav>
 
-      <Show when={agents().find((a) => a.id === named()?.id)}>
+      <Show when={!drag() && agents().find((a) => a.id === named()?.id)}>
         {(agent) => (
           <div class="dock-label" aria-hidden="true" style={{ top: `${named()?.y ?? 0}px` }}>
             <span>{agent().name}</span>

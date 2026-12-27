@@ -1,5 +1,6 @@
 use crate::db::Db;
 use crate::AppState;
+use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
@@ -69,6 +70,14 @@ pub fn dock_autohide(state: State<AppState>) -> bool {
 #[tauri::command]
 pub fn set_dock_autohide(state: State<AppState>, on: bool) -> Result<(), String> {
     state.db.set_setting(AUTOHIDE, if on { "true" } else { "false" })
+}
+
+/// Shows a dragged familiar under the pointer until the mouse button comes up. `picture` is a base64 PNG,
+/// and `x` and `y` are where in it the familiar was grabbed.
+#[tauri::command]
+pub fn dock_carry(app: AppHandle, picture: String, size: f64, x: f64, y: f64) -> Result<(), String> {
+    let png = STANDARD.decode(picture).map_err(|e| e.to_string())?;
+    app.run_on_main_thread(move || carry::lift(&png, size, x, y)).map_err(|e| e.to_string())
 }
 
 /// Takes the dock off the screen while it has no familiars to show. Its next resize brings it back.
@@ -274,6 +283,90 @@ mod pointer {
                 (*webview.inner().cast::<NSView>()).addTrackingArea(&area);
             }
         })
+    }
+}
+
+/// Carries a dragged familiar in a window of its own, since the dock's is only as big as the rail.
+mod carry {
+    use block2::RcBlock;
+    use objc2::rc::Retained;
+    use objc2::runtime::AnyObject;
+    use objc2::{AnyThread, MainThreadMarker, MainThreadOnly};
+    use objc2_app_kit::{
+        NSBackingStoreType, NSColor, NSEvent, NSEventMask, NSEventType, NSImage, NSImageView, NSPopUpMenuWindowLevel, NSWindow,
+        NSWindowCollectionBehavior, NSWindowStyleMask,
+    };
+    use objc2_foundation::{NSData, NSPoint, NSRect, NSSize};
+    use std::cell::RefCell;
+    use std::ptr::NonNull;
+
+    thread_local! {
+        /// The window in hand, and the monitor that moves it. Only on the main thread.
+        static HELD: RefCell<Option<(Retained<NSWindow>, Retained<AnyObject>)>> = const { RefCell::new(None) };
+    }
+
+    pub fn lift(png: &[u8], size: f64, x: f64, y: f64) {
+        let Some(main) = MainThreadMarker::new() else { return };
+        put_down();
+        // Let go before the picture was ready.
+        if NSEvent::pressedMouseButtons() & 1 == 0 {
+            return;
+        }
+        let Some(image) = NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(png)) else { return };
+        image.setSize(NSSize::new(size, size));
+        // The page measures down from the picture's top, and AppKit up from its bottom.
+        let under_pointer = move || {
+            let pointer = NSEvent::mouseLocation();
+            NSPoint::new(pointer.x - x, pointer.y - (size - y))
+        };
+        let frame = NSRect::new(under_pointer(), NSSize::new(size, size));
+        // SAFETY: this runs on the main thread, and Rust owns the window, so closing it mustn't free it too.
+        let window = unsafe {
+            let window = NSWindow::initWithContentRect_styleMask_backing_defer(
+                NSWindow::alloc(main),
+                frame,
+                NSWindowStyleMask::Borderless,
+                NSBackingStoreType::Buffered,
+                false,
+            );
+            window.setReleasedWhenClosed(false);
+            window
+        };
+        window.setOpaque(false);
+        window.setBackgroundColor(Some(&NSColor::clearColor()));
+        window.setHasShadow(false);
+        window.setIgnoresMouseEvents(true);
+        window.setLevel(NSPopUpMenuWindowLevel);
+        window.setCollectionBehavior(NSWindowCollectionBehavior::CanJoinAllSpaces | NSWindowCollectionBehavior::FullScreenAuxiliary);
+        window.setContentView(Some(&NSImageView::imageViewWithImage(&image, main)));
+        window.orderFrontRegardless();
+
+        let moving = window.clone();
+        let follow = RcBlock::new(move |event: NonNull<NSEvent>| {
+            // SAFETY: AppKit hands the monitor a live event.
+            if unsafe { event.as_ref() }.r#type() == NSEventType::LeftMouseUp {
+                put_down();
+            } else {
+                moving.setFrameOrigin(under_pointer());
+            }
+            event.as_ptr()
+        });
+        // SAFETY: the block returns the event it was given.
+        let monitor = unsafe {
+            NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::LeftMouseDragged | NSEventMask::LeftMouseUp, &follow)
+        };
+        match monitor {
+            Some(monitor) => HELD.set(Some((window, monitor))),
+            None => window.close(),
+        }
+    }
+
+    fn put_down() {
+        if let Some((window, monitor)) = HELD.take() {
+            window.close();
+            // SAFETY: this is the monitor AppKit returned, removed once.
+            unsafe { NSEvent::removeMonitor(&monitor) };
+        }
     }
 }
 

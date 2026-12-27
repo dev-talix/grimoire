@@ -1004,6 +1004,7 @@ pub fn run() {
             dock::set_dock_order,
             dock::dock_autohide,
             dock::set_dock_autohide,
+            dock::dock_carry,
             dock::dock_hide,
             show_main,
             quick::quick_hide,
