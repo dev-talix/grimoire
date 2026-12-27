@@ -1,4 +1,4 @@
-import { convertFileSrc, invoke } from "@tauri-apps/api/core";
+import { convertFileSrc, invoke, type Channel } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { createEffect, createSignal, onSettled, type Accessor } from "solid-js";
 import type { Avatar } from "./avatar";
@@ -35,6 +35,8 @@ export const CLOUD_NAMES = {
   minimax: "MiniMax",
 };
 export type CloudProvider = keyof typeof CLOUD_NAMES;
+export type SignInProvider = CliProvider | AgentProvider | "copilot" | CloudProvider;
+export type SignInStep = "ready" | { link: string } | { code: string };
 export type Provider = CliProvider | AgentProvider | "ollama" | "lmstudio" | "copilot" | "acp" | CloudProvider;
 /** Only these two run on other Macs, in check-ins and chat reviews, and with local connectors. */
 export const isCli = (provider: Provider): provider is CliProvider => provider === "codex" || provider === "claude";
@@ -915,6 +917,7 @@ export const api = {
   getPermissions: () => invoke<Permissions>("get_permissions"),
   usageSince: (since: number) => invoke<import("./usage").UsageRow[]>("usage_since", { since }),
   planLimits: () => invoke<PlanLimits>("plan_limits"),
+  geminiLimits: () => invoke<import("./usage").LimitWindow[] | null>("gemini_limits"),
   checkForUpdates: () => invoke<UpdateCheck>("check_for_updates"),
   /** Downloads and installs the newest signed release; resolves to its version, or null if none. */
   installUpdate: () => invoke<string | null>("install_update"),
@@ -926,7 +929,8 @@ export const api = {
   addAcpAgent: (launch: AcpLaunch) => invoke<boolean>("add_acp_agent", { launch }),
   removeAcpAgent: (id: string) => invoke<void>("remove_acp_agent", { id }),
   opencodeModelCounts: () => invoke<Partial<Record<CloudProvider, number>>>("opencode_model_counts"),
-  openSignIn: (provider: CliProvider | AgentProvider | "copilot" | CloudProvider) => invoke<void>("open_sign_in", { provider }),
+  openSignIn: (provider: SignInProvider, progress: Channel<SignInStep>, key?: string) =>
+    invoke<boolean>("open_sign_in", { provider, progress, key }),
   savePermissions: (permissions: Permissions) => invoke<Permissions>("save_permissions", { permissions }),
   getDelegation: () => invoke<Delegation>("get_delegation"),
   saveDelegation: (settings: Delegation) => invoke<Delegation>("save_delegation", { settings }),

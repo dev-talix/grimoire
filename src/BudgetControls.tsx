@@ -118,7 +118,7 @@ export function PlanGuardSetting() {
             <label class="list-title" for="plan-guard-percent">
               Pause rituals near a plan limit
             </label>
-            <p class="settings-detail">Rituals skip when a plan limit passes this threshold. Your own messages and spells still run.</p>
+            <p class="settings-detail">Rituals skip when Codex or Claude passes this threshold. Your own messages and spells still run.</p>
           </div>
           <div class="plan-guard-controls">
             <div class="plan-guard-suffix">

@@ -94,6 +94,16 @@ export interface LimitWindow {
   resetsAt: number | null;
 }
 
+export function currentWindows(windows: LimitWindow[], now = Date.now()): LimitWindow[] {
+  return windows.filter((w) => w.resetsAt === null || w.resetsAt > now);
+}
+
+export function usedPercent(percent: number): string {
+  if (percent > 0 && percent < 0.1) return "<0.1%";
+  if (percent > 99.9 && percent < 100) return ">99.9%";
+  return `${Math.round(percent * 10) / 10}%`;
+}
+
 // Both CLIs report reset times in seconds; accept milliseconds too.
 const toMs = (t: unknown) => (typeof t === "number" ? (t < 1e12 ? t * 1000 : t) : null);
 const clamp = (n: number) => Math.max(0, Math.min(100, n));
