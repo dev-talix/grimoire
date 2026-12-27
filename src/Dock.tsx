@@ -84,6 +84,7 @@ export default function Dock() {
   /** Sizes the window for what shows now. A rail that tucks away waits a moment, so it can slide out before the window shrinks. */
   const fit = () => {
     clearTimeout(stowTimer);
+    flush(); // The state it reads was often set a line earlier.
     if (shown()) return void resize(panelVisible() ? openSize() : closedSize(), false);
     stowTimer = window.setTimeout(() => {
       if (!shown()) void resize(stripSize(), false);
@@ -140,13 +141,12 @@ export default function Dock() {
     setInside(!!at);
     setPointing(onRail);
     if (!changed) return;
-    flush(); // closedSize() reads it.
     if (!panelVisible()) fit();
   };
 
   /** Applies a new list of familiars or of hidden ones, closing the chat if its familiar left. */
   const settle = () => {
-    flush(); // closedSize() below reads the new agent count.
+    flush(); // agents() below reads the new list.
     if (selected() && !agents().some((a) => a.id === selected())) void close();
     if (!panelVisible()) fit();
   };
@@ -262,7 +262,6 @@ export default function Dock() {
     setBusy((b) => {
       for (const id of running) b[id] = true;
     });
-    flush(); // closedSize() reads the agent count.
     fit();
     await busyResizing;
     await nextFrame();
