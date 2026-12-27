@@ -706,8 +706,10 @@ impl Session {
         self.touch();
         let session = self.top_session()?;
         let (x, y) = self.locate(&session, element).await?;
+        // Nothing may return early once the passkey is loaded, or it would stay loaded.
+        let click = input_events(&Input::Click { x, y })?;
         let clicked = match self.load_passkeys(vec![passkey], false).await {
-            Ok(()) => self.run_events(&session, input_events(&Input::Click { x, y })?).await,
+            Ok(()) => self.run_events(&session, click).await,
             Err(e) => Err(e),
         };
         let used = || guard(&self.passkeys).as_ref().is_some_and(|l| l.used);
@@ -1476,6 +1478,7 @@ mod tests {
             use tokio::io::{AsyncReadExt, AsyncWriteExt};
             let page = r#"<!doctype html><title>Passkeys</title>
 <button onclick="make()">Add a passkey</button><button onclick="use()">Sign in with a passkey</button><p id="out"></p>
+<button style="position: fixed; left: 20000px">Far away</button>
 <script>
 const say = (text) => (document.getElementById('out').textContent = text);
 const make = () => navigator.credentials.create({ publicKey: { challenge: new Uint8Array(32), rp: { name: 'Demo' }, user: { id: new Uint8Array([7]), name: 'ada@example.com', displayName: 'Ada' },
@@ -1526,6 +1529,9 @@ const use = () => navigator.credentials.get({ publicKey: { challenge: new Uint8A
         // A passkey a site makes during the familiar's sign-in isn't kept.
         assert!(session.sign_in(saved().remove(0), 1).await.unwrap_err().contains("didn't use the passkey"));
         assert_eq!(saved().len(), 1);
+        // A button that can't be clicked doesn't leave the passkey loaded.
+        assert!(session.sign_in(saved().remove(0), 3).await.unwrap_err().contains("outside the page"));
+        assert!(guard(&session.passkeys).is_none());
         // Another site's passkey doesn't work here.
         let (id, mut other) = saved().remove(0);
         other["rpId"] = json!("example.com");

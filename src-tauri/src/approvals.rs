@@ -124,9 +124,10 @@ impl Approvals {
     /// Puts what the person typed in a one-time pipe without saving it, then lets the familiar go on.
     pub fn use_secret(&self, id: &str, username: Option<String>, value: &str) -> Result<(), String> {
         let wanted = self.secret_wanted(id)?;
-        let value = value.trim();
+        let field = wanted.kind.fields()[0];
+        let value = crate::vault::typed(field, value);
         if value.is_empty() {
-            return Err(format!("Add the {}.", wanted.kind.fields()[0]));
+            return Err(format!("Add the {field}."));
         }
         let pipe = crate::vault::hand_off(value.to_string(), crate::vault::HAND_OFF_TTL)?;
         let username = username.map(|u| u.trim().to_string()).filter(|u| !u.is_empty());

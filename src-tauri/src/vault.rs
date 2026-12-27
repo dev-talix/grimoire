@@ -210,7 +210,7 @@ pub fn save_as(db: &Db, store: &dyn SecretStore, mut input: ItemInput, new_id: S
         if !input.kind.fields().contains(&field.as_str()) {
             return Err(format!("A {} has no field called {field}.", input.kind.as_str().replace('_', " ")));
         }
-        let value = value.as_str().map(str::trim).unwrap_or_default().to_string();
+        let value = typed(&field, value.as_str().unwrap_or_default()).to_string();
         if value.is_empty() {
             secret.remove(&field);
         } else {
@@ -248,6 +248,15 @@ pub fn save_as(db: &Db, store: &dyn SecretStore, mut input: ItemInput, new_id: S
     };
     write(db, store, &item, secret, existing.is_none())?;
     Ok(item)
+}
+
+/// What someone typed for a secret field. Spaces around a key or a card number come from pasting;
+/// around a password they're part of it.
+pub fn typed<'a>(field: &str, value: &'a str) -> &'a str {
+    match value.trim() {
+        trimmed if trimmed.is_empty() || field != "password" => trimmed,
+        _ => value,
+    }
 }
 
 /// Writes the secret, then the row. A new item whose row fails takes its secret back out.

@@ -1246,14 +1246,14 @@ mod tests {
             let answer = approvals.wait_for(q);
             assert!(approvals.answer(&id, Decision::Once).unwrap_err().contains("in Grimoire on your Mac"), "a bare yes has no password in it");
             assert_eq!(approvals.save_secret(&db, &store, &id, None, " ".into()).unwrap_err(), "Add the password.");
-            approvals.save_secret(&db, &store, &id, Some("ada@example.com".into()), "hunter2".into()).unwrap();
+            approvals.save_secret(&db, &store, &id, Some("ada@example.com".into()), " hunter2 ".into()).unwrap();
             async { answer.await.unwrap() }
         })
         .await
         .unwrap();
         assert!(!text.contains("hunter2"));
         let path = text.split_whitespace().find(|w| w.contains("grimoire-secrets")).unwrap().trim_end_matches('.');
-        assert_eq!(std::fs::read_to_string(path).unwrap(), "hunter2");
+        assert_eq!(std::fs::read_to_string(path).unwrap(), " hunter2 ", "spaces are part of a password");
 
         let items = vault::list(&db).unwrap();
         assert_eq!((items.len(), items[0].name.as_str(), items[0].username.as_deref()), (1, "GitHub", Some("ada@example.com")));
@@ -1267,7 +1267,7 @@ mod tests {
             let id = q.id.clone();
             let answer = approvals.wait_for(q);
             assert_eq!(approvals.use_secret(&id, None, " ").unwrap_err(), "Add the key.");
-            approvals.use_secret(&id, None, "sk-once").unwrap();
+            approvals.use_secret(&id, None, " sk-once ").unwrap();
             assert!(approvals.use_secret(&id, None, "sk-twice").is_err(), "one answer per request");
             async { answer.await.unwrap() }
         })
