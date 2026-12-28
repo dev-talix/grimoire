@@ -24,13 +24,14 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_CHANGED_FILES: ${{ github.event.pull_request.changed_files }}
         run: |
           set -euo pipefail
-          if [ "$GITHUB_EVENT_NAME" != "pull_request" ]; then
+          if [ "$GITHUB_EVENT_NAME" != "pull_request" ] || [ "${PR_CHANGED_FILES:-0}" -ge 3000 ]; then
             echo "rust=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          files=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files" --paginate --jq '.[].filename')
+          files=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files" --paginate --jq '.[] | .filename, (.previous_filename // empty)')
           if [ -z "$files" ] || grep -Eq '^(src-tauri/|rust-toolchain\.toml$|\.github/workflows/ci\.yml$|src/assets/connectors/|docs/oauth/client-metadata\.json$)' <<< "$files"; then
             echo "rust=true" >> "$GITHUB_OUTPUT"
           else
@@ -69,8 +70,9 @@ jobs:
           fi
           echo "channel=$channel" >> "$GITHUB_OUTPUT"
 
-      - name: Cache Rust toolchain
-        uses: actions/cache@v4
+      - name: Restore Rust toolchain cache
+        id: rustup-cache
+        uses: actions/cache/restore@v4
         with:
           path: |
             ~/.rustup/toolchains/${{ steps.toolchain.outputs.channel }}-*
@@ -80,6 +82,15 @@ jobs:
       # Ensures rust-toolchain.toml is installed before rust-cache hashes rustc -vV.
       - name: Ensure Rust toolchain is installed
         run: rustc -vV && cargo clippy --version
+
+      - name: Save Rust toolchain cache
+        if: github.ref == 'refs/heads/main' && steps.rustup-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.rustup/toolchains/${{ steps.toolchain.outputs.channel }}-*
+            ~/.rustup/update-hashes/${{ steps.toolchain.outputs.channel }}-*
+          key: rustup-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
 
       - uses: Swatinem/rust-cache@v2
         id: rust-cache
