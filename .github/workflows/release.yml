@@ -52,14 +52,34 @@ jobs:
 
       - run: bun install --frozen-lockfile
 
-      # rustup reads src-tauri/rust-toolchain.toml; a universal app needs both Mac targets.
+      - name: Resolve Rust toolchain
+        id: toolchain
+        run: |
+          channel=$(sed -n 's/^channel = "\([^"]*\)"/\1/p' rust-toolchain.toml)
+          if [ -z "$channel" ]; then
+            echo "::error::Could not read channel from rust-toolchain.toml." >&2
+            exit 1
+          fi
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Rust toolchain
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.rustup/toolchains/${{ steps.toolchain.outputs.channel }}-*
+            ~/.rustup/update-hashes/${{ steps.toolchain.outputs.channel }}-*
+          key: rustup-release-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
+          restore-keys: |
+            rustup-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
+
+      # rustup reads rust-toolchain.toml; a universal app needs both Mac targets.
       - name: Add Rust targets
-        working-directory: src-tauri
         run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
 
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+          prefix-key: v1-rust
 
       # The public key goes into the app so it accepts only updates signed with the matching private
       # key. The base config leaves it empty, so local builds open the release page instead.
