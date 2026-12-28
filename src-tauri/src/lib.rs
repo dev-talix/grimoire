@@ -1244,10 +1244,11 @@ pub fn run() {
                 RunEvent::Reopen { .. } => {
                     let _ = dock::show_main(app, None);
                 }
-                // Closes familiars' browsers the gentle way, so they keep their sign-ins.
-                RunEvent::Exit => tauri::async_runtime::block_on(async {
-                    tokio::join!(browser::close_all(), outside::close_on_exit());
-                }),
+                RunEvent::Exit => {
+                    outside::close_on_exit();
+                    // Close familiars' browsers gently so they keep their sign-ins.
+                    tauri::async_runtime::block_on(browser::close_all());
+                }
                 _ => {}
             }
         });

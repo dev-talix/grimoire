@@ -497,9 +497,31 @@ async fn quitting_does_not_wait_for_an_address_that_is_still_opening() {
     while s.tailscale.changes.lock().unwrap().is_empty() {
         tokio::task::yield_now().await;
     }
-    tokio::time::timeout(Duration::from_secs(1), s.outside.quit()).await.unwrap();
+    // A second refresh is already waiting behind the first when the person quits.
+    tokio::time::timeout(Duration::from_secs(1), async {
+        tokio::join!(biased; s.outside.refresh(), s.outside.quit());
+    })
+    .await
+    .unwrap();
     opening.await.unwrap();
     assert!(!s.outside.flag(OPENED));
+    assert_eq!(s.tailscale.changes.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_refresh_during_shutdown_cannot_reopen_the_public_address() {
+    let s = setup().await;
+    s.outside.switch(PUBLIC, true).unwrap();
+    s.outside.refresh().await;
+    assert!(s.outside.flag(OPENED));
+    s.outside.quit().await;
+    // The retry loop can still wake up while Grimoire is closing the browsers.
+    s.outside.refresh().await;
+    s.outside.refresh().await;
+    assert!(s.outside.wants_public(), "the preference survives a restart");
+    assert!(!s.outside.flag(OPENED));
+    assert!(!s.tailscale.config.lock().unwrap()["TCP"].as_object().unwrap().contains_key("8443"));
+    assert_eq!(s.tailscale.changes.lock().unwrap().len(), 2, "one open and one close");
 }
 
 #[tokio::test]
@@ -545,9 +567,6 @@ async fn answers_only_at_its_own_addresses_and_only_while_on() {
     assert!(s.outside.settled() && !s.tailscale.config.lock().unwrap()["TCP"].as_object().unwrap().contains_key("8443"));
     s.outside.switch(PUBLIC, true).unwrap();
     s.outside.refresh().await;
-    // Quitting closes the address and leaves the switch on for the next launch.
-    s.outside.quit().await;
-    assert!(!s.tailscale.config.lock().unwrap()["TCP"].as_object().unwrap().contains_key("8443") && s.outside.wants_public());
     s.outside.switch(ON, false).unwrap();
     assert_eq!((to(out, public.into()).await, s.outside.new_code(Access::Read).is_err()), (403, true));
     s.outside.refresh().await;

@@ -23,7 +23,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpListener;
-use tokio::sync::{Notify, Semaphore};
+use tokio::sync::{watch, Notify, Semaphore};
 use tokio::task::AbortHandle;
 use tokio::time::Instant;
 
@@ -57,8 +57,6 @@ const MAX_CALLS: usize = 16;
 const CODE_TRIES: u8 = 100;
 /// How often to try again to stop a turn that was still starting.
 const STOP_AGAIN: Duration = Duration::from_secs(1);
-/// How long quitting may wait for Tailscale to close the public address.
-const EXIT_WAIT: Duration = Duration::from_secs(5);
 const FORM_LIMIT: usize = 16 * 1024;
 const CALL_LIMIT: usize = 256 * 1024;
 const MAX_TEXT_CHARS: usize = 20_000;
@@ -204,8 +202,8 @@ pub struct Outside {
     /// Conversations whose running message has to stop, and a bell for when one is added.
     stops: Mutex<HashSet<String>>,
     stopping: Notify,
-    /// Rings once, as Grimoire quits.
-    quitting: Notify,
+    /// Cancels the current refresh and prevents queued refreshes from reopening the address.
+    quitting: watch::Sender<bool>,
     calls: Arc<Semaphore>,
 }
 
@@ -319,7 +317,7 @@ impl Outside {
             replied: Notify::new(),
             stops: Mutex::default(),
             stopping: Notify::new(),
-            quitting: Notify::new(),
+            quitting: watch::Sender::new(false),
             calls: Arc::new(Semaphore::new(MAX_CALLS)),
         })
     }
@@ -364,6 +362,10 @@ impl Outside {
     /// Brings the listeners and the public address in line with the switches.
     async fn refresh(self: &Arc<Self>) {
         let mut servers = self.servers.lock().await;
+        let mut quitting = self.quitting.subscribe();
+        if *quitting.borrow_and_update() {
+            return;
+        }
         let Servers { local, public } = &mut *servers;
         let mut problem = None;
         for (server, wanted, port, door) in [(local, self.flag(ON), self.port, Door::Local), (public, self.wants_public(), self.public_port, Door::Public)] {
@@ -386,7 +388,7 @@ impl Outside {
             tokio::select! {
                 biased;
                 // Dropping the other branch ends its command, which could still open the address later.
-                _ = self.quitting.notified() => return,
+                _ = quitting.changed() => return,
                 opened = funnel::open(self.tailscale.as_ref(), &target) => match opened {
                     Ok(origin) => public = Some(origin),
                     Err(e) => problem = Some(e),
@@ -399,6 +401,7 @@ impl Outside {
             // The switch may have gone off while Tailscale was busy. The next refresh closes the address.
             *address = Address { listening, public: public.filter(|_| self.wants_public()), problem };
         }
+        drop(servers);
         self.host.emit(CHANGED);
     }
 
@@ -414,10 +417,13 @@ impl Outside {
     /// Closes the public address as Grimoire quits, so it never leads to whatever takes the port next. The
     /// switch stays as it was, and the address opens again at the next launch.
     async fn quit(&self) {
-        self.quitting.notify_one();
-        let _servers = self.servers.lock().await;
+        self.quitting.send_replace(true);
+        let mut servers = self.servers.lock().await;
         if let Err(e) = self.close_public().await {
             eprintln!("The public address for outside agents is still open: {}", e.text);
+        }
+        for server in [servers.local.take(), servers.public.take()].into_iter().flatten() {
+            server.abort();
         }
     }
 
@@ -641,6 +647,9 @@ impl Outside {
     /// The origin a request came to, or None when `door` doesn't go by that name or is off. A web page that
     /// points its own domain at this Mac sends that domain.
     fn origin(&self, door: Door, host: Option<&str>) -> Option<String> {
+        if *self.quitting.borrow() {
+            return None;
+        }
         let host = host?.to_ascii_lowercase();
         match door {
             Door::Public => {
@@ -1070,9 +1079,13 @@ pub fn install(app: &tauri::AppHandle, db: Arc<Db>, runtime: Arc<crate::runtime:
     }
 }
 
-pub async fn close_on_exit() {
-    if let Ok(outside) = running() {
-        let _ = tokio::time::timeout(EXIT_WAIT, outside.quit()).await;
+pub fn close_on_exit() {
+    let Ok(outside) = running() else { return };
+    // On macOS a WebKit reply can block Tauri's runtime waiting for the main thread, which is
+    // here waiting for Tailscale. Drive the CLI and its timeouts on this thread during shutdown.
+    match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+        Ok(runtime) => runtime.block_on(outside.quit()),
+        Err(e) => eprintln!("Couldn't close the public address for outside agents: {e}"),
     }
 }
 
