@@ -151,15 +151,15 @@ pub fn withdraw(id: &str) {
     }
 }
 
-/// Decides whether `agent_id` may run `command`, asking the person when the rules say so. `id` names
+/// Decides whether the familiar in `lane` may run `command`, asking the person when the rules say so. `id` names
 /// the question so `withdraw` can find it.
-pub async fn check_command(agent_id: &str, command: &str, id: String) -> bool {
-    check_command_in(agent_id, command, None, false, id).await
+pub async fn check_command(lane: &str, command: &str, id: String) -> bool {
+    check_command_in(lane, command, None, false, id).await
 }
 
 /// `check_command` for a command that runs in `folder`, when that isn't the workspace. With `every`, each one
 /// asks whatever the mode, unless an allow rule matches: the CLI has no sandbox for a workspace-only familiar.
-pub async fn check_command_in(agent_id: &str, command: &str, folder: Option<&str>, every: bool, id: String) -> bool {
+pub async fn check_command_in(lane: &str, command: &str, folder: Option<&str>, every: bool, id: String) -> bool {
     let Some(gate) = GATE.get() else { return !every };
     let mut permissions = load(&gate.db);
     if every {
@@ -168,6 +168,7 @@ pub async fn check_command_in(agent_id: &str, command: &str, folder: Option<&str
     if verdict(&permissions, command) == Verdict::Allow {
         return true;
     }
+    let (agent_id, chat) = crate::side::split(lane);
     let request = approvals::Request {
         id,
         agent_id: agent_id.to_string(),
@@ -179,7 +180,7 @@ pub async fn check_command_in(agent_id: &str, command: &str, folder: Option<&str
         can_remember: folder.is_none() && !matches(&permissions, RuleKind::Ask, command),
         secret: None,
     };
-    match gate.approvals.ask(&gate.app, request).await {
+    match gate.approvals.ask_in(&gate.app, request, chat).await {
         Decision::Always if folder.is_none() => {
             // "Always allow" becomes an allow rule for this exact command.
             let mut permissions = load(&gate.db);
@@ -198,12 +199,13 @@ fn in_folder(command: &str, folder: Option<&str>) -> String {
 }
 
 /// Asks the person about something that isn't a command, like a file outside the workspace.
-pub async fn confirm(agent_id: &str, kind: &'static str, wants_to: &str, detail: String, id: String) -> bool {
+pub async fn confirm(lane: &str, kind: &'static str, wants_to: &str, detail: String, id: String) -> bool {
     let Some(gate) = GATE.get() else { return false };
+    let (agent_id, chat) = crate::side::split(lane);
     let title = format!("{} wants to {wants_to}", name_of(gate, agent_id));
     let detail = if detail.trim().is_empty() { "It didn't say which.".into() } else { detail };
     let request = approvals::Request { id, agent_id: agent_id.to_string(), kind, title, detail, can_remember: false, secret: None };
-    gate.approvals.ask(&gate.app, request).await != Decision::Deny
+    gate.approvals.ask_in(&gate.app, request, chat).await != Decision::Deny
 }
 
 fn name_of(gate: &Gate, agent_id: &str) -> String {

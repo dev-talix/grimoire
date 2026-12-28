@@ -459,7 +459,7 @@ impl Codex {
                         tauri::async_runtime::spawn(async move {
                             let allowed = match agent {
                                 Some(key) if crate::checkins::unattended(&key) => false,
-                                Some(key) => crate::permissions::check_command(crate::side::split(&key).0, &command, codex_request_key(process.serial, &id)).await,
+                                Some(key) => crate::permissions::check_command(&key, &command, codex_request_key(process.serial, &id)).await,
                                 None => false,
                             };
                             let decision = if allowed { "accept" } else { "decline" };

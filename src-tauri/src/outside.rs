@@ -134,10 +134,10 @@ pub fn check_lane(db: &Db, lane: Option<&str>, tool: &str) -> Result<(), String>
 trait Host: Send + Sync {
     /// Familiars working in their main chat.
     fn busy(&self) -> Vec<String>;
-    /// Questions on screen that only the person can answer.
-    fn waiting(&self) -> Vec<approvals::Request>;
+    /// Whether this conversation needs the person's answer.
+    fn waiting(&self, chat: &SideChat) -> bool;
     fn side_turn(&self, chat: &str, handoff: i64, app: &str, message: &str) -> BoxFuture<'static, TurnOutcome>;
-    fn approve(&self, request: approvals::Request) -> BoxFuture<'static, Decision>;
+    fn approve<'a>(&'a self, chat: &'a str, request: approvals::Request) -> BoxFuture<'a, Decision>;
     fn stop(&self, lane: String) -> BoxFuture<'static, ()>;
     /// Tells windows that `event` happened.
     fn emit(&self, event: &str);
@@ -924,7 +924,7 @@ impl Outside {
         // The same setting covers requests from familiars here and on linked Macs.
         if delegation::load(&self.db).approve {
             let request = approvals::Request {
-                id: format!("outside:{chat}:{handoff}"),
+                id: uuid::Uuid::new_v4().to_string(),
                 agent_id: target.clone(),
                 kind: "familiar",
                 title: format!("{} wants to message {}", app.name, familiar.name),
@@ -936,7 +936,7 @@ impl Outside {
                 biased;
                 // Dropping the question takes its card down.
                 _ = self.stopped(chat) => return Err(STOPPED.into()),
-                decision = self.host.approve(request) => if decision == Decision::Deny {
+                decision = self.host.approve(chat, request) => if decision == Decision::Deny {
                     return Err("The person didn't allow this.".into());
                 },
             }
@@ -968,8 +968,12 @@ impl Outside {
             // Listening before looking, so a reply that lands in between isn't missed.
             replied.as_mut().enable();
             let state = self.state_of(&chat)?;
-            if state["status"] != "working" || tokio::time::timeout_at(until, replied).await.is_err() {
+            if state["status"] != "working" || seconds == 0 {
                 return Ok(state);
+            }
+            if tokio::time::timeout_at(until, replied).await.is_err() {
+                // An approval may have opened or closed during the wait without a reply.
+                return self.state_of(&chat);
             }
         }
     }
@@ -980,7 +984,7 @@ impl Outside {
         let since = messages.iter().rposition(|m| m.role == "user").map_or(0, |at| at + 1);
         let last = |role: &str| messages[since..].iter().rev().find(|m| m.role == role).map(|m| m.text.clone());
         Ok(match handoffs::latest(&self.db, &chat.id)? {
-            Some(Status::Waiting | Status::Accepted) if self.waiting(chat) => json!({
+            Some(Status::Waiting | Status::Accepted) if self.host.waiting(chat) => json!({
                 "conversation": chat.id, "status": "working",
                 "note": "The familiar is waiting for the person to answer a question in Grimoire on the Mac.",
             }),
@@ -988,12 +992,6 @@ impl Outside {
             Some(Status::Done) => json!({ "conversation": chat.id, "status": "done", "reply": last("assistant").unwrap_or_default() }),
             _ => json!({ "conversation": chat.id, "status": "failed", "error": last("error").unwrap_or_else(|| "It was stopped before it replied.".into()) }),
         })
-    }
-
-    fn waiting(&self, chat: &SideChat) -> bool {
-        let lane = side::lane_key(&chat.target_id, &chat.id);
-        let approval = format!("outside:{}:", chat.id);
-        self.host.waiting().iter().any(|request| request.agent_id == lane || request.id.starts_with(&approval))
     }
 }
 
@@ -1072,8 +1070,8 @@ impl Host for AppHost {
         self.runtime.busy_agents()
     }
 
-    fn waiting(&self) -> Vec<approvals::Request> {
-        self.approvals.waiting()
+    fn waiting(&self, chat: &SideChat) -> bool {
+        self.approvals.waiting_in(&chat.target_id, &chat.id)
     }
 
     fn side_turn(&self, chat: &str, handoff: i64, app: &str, message: &str) -> BoxFuture<'static, TurnOutcome> {
@@ -1081,9 +1079,8 @@ impl Host for AppHost {
         Box::pin(async move { runtime.side_turn(&chat, handoff, &app, &message).await })
     }
 
-    fn approve(&self, request: approvals::Request) -> BoxFuture<'static, Decision> {
-        let (app, approvals) = (self.app.clone(), self.approvals.clone());
-        Box::pin(async move { approvals.ask(&app, request).await })
+    fn approve<'a>(&'a self, chat: &'a str, request: approvals::Request) -> BoxFuture<'a, Decision> {
+        Box::pin(self.approvals.ask_in(&self.app, request, Some(chat)))
     }
 
     fn stop(&self, lane: String) -> BoxFuture<'static, ()> {

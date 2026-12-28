@@ -15,7 +15,7 @@ struct FakeHost {
     allows: Mutex<Option<Decision>>,
     asked: Mutex<Vec<String>>,
     stopped: Mutex<Vec<String>>,
-    waiting: Mutex<Vec<approvals::Request>>,
+    approvals: approvals::Approvals,
     starting: Mutex<bool>,
     /// Ends the turns that are running.
     cut: Notify,
@@ -28,8 +28,8 @@ impl Host for Handle {
         vec!["scribe".into()]
     }
 
-    fn waiting(&self) -> Vec<approvals::Request> {
-        self.0.waiting.lock().unwrap().clone()
+    fn waiting(&self, chat: &SideChat) -> bool {
+        self.0.approvals.waiting_in(&chat.target_id, &chat.id)
     }
 
     fn side_turn(&self, chat: &str, handoff: i64, app: &str, message: &str) -> BoxFuture<'static, TurnOutcome> {
@@ -57,10 +57,15 @@ impl Host for Handle {
         })
     }
 
-    fn approve(&self, request: approvals::Request) -> BoxFuture<'static, Decision> {
-        self.0.asked.lock().unwrap().push(request.title);
+    fn approve<'a>(&'a self, chat: &'a str, request: approvals::Request) -> BoxFuture<'a, Decision> {
+        self.0.asked.lock().unwrap().push(request.title.clone());
         let decision = *self.0.allows.lock().unwrap();
-        Box::pin(async move { match decision { Some(decision) => decision, None => std::future::pending().await } })
+        Box::pin(async move {
+            match decision {
+                Some(decision) => decision,
+                None => self.0.approvals.wait_for(request, Some(chat)).await.unwrap(),
+            }
+        })
     }
 
     /// Like the runtime, this does nothing for a turn that is still `starting`.
@@ -125,7 +130,7 @@ async fn setup_with(hangs: bool) -> Setup {
         allows: Mutex::new(Some(Decision::Once)),
         asked: Mutex::default(),
         stopped: Mutex::default(),
-        waiting: Mutex::default(),
+        approvals: approvals::Approvals::default(),
         starting: Mutex::default(),
         cut: Notify::new(),
     });
@@ -427,6 +432,59 @@ async fn the_person_can_be_asked_first() {
 }
 
 #[tokio::test]
+async fn a_question_that_appears_during_the_wait_is_reported_at_timeout() {
+    let s = setup().await;
+    s.sign_in(Access::Message).await;
+    let app = s.outside.apps().unwrap().pop().unwrap();
+    delegation::save(&s.outside.db, delegation::Settings { approve: true, ..Default::default() }).unwrap();
+    *s.host.allows.lock().unwrap() = None;
+    tokio::time::pause();
+    let sent = s.outside.send(&app, &json!({ "familiar": "Scribe", "message": "hi" })).unwrap();
+    assert!(s.host.approvals.waiting().is_empty());
+    let state = s.outside.wait(&app, &sent).await.unwrap();
+    assert!(state["note"].as_str().unwrap().contains("waiting for the person"));
+    let request = s.host.approvals.waiting().pop().unwrap();
+    assert_eq!(request.agent_id, "scribe");
+    s.host.approvals.answer(&request.id, Decision::Deny).unwrap();
+    assert_eq!(s.outside.wait(&app, &sent).await.unwrap()["status"], "failed");
+}
+
+#[tokio::test]
+async fn only_the_conversation_asking_for_vault_access_reports_it() {
+    use crate::vault;
+    let s = setup().await;
+    let token = s.sign_in(Access::Message).await;
+    s.host.gate.forget_permits(100);
+    let send = || s.tool(&token, "send_message", json!({ "familiar": "Scribe", "message": "hi" }));
+    let first = send().await.unwrap()["conversation"].clone();
+    let second = send().await.unwrap()["conversation"].clone();
+    let status = |chat: &Value| s.tool(&token, "wait_for_reply", json!({ "conversation": chat, "seconds": 0 }));
+    let input = vault::ItemInput {
+        id: None, kind: vault::Kind::Login, name: "Example".into(), site: None, username: None,
+        secret: json!({ "password": "example" }).as_object().unwrap().clone(),
+    };
+    let item = vault::save(&s.outside.db, &vault::MemoryStore::new(), input).unwrap();
+    let key = side::lane_key("scribe", first.as_str().unwrap());
+    let (caller, chat) = side::split(&key);
+    let ask = |question: approvals::Request| async {
+        assert_eq!(question.agent_id, "scribe");
+        let id = question.id.clone();
+        let main = s.host.approvals.wait_for(question.clone(), None);
+        assert!(status(&first).await.unwrap().get("note").is_none(), "the main chat is unrelated");
+        s.host.approvals.answer(&id, Decision::Deny).unwrap();
+        assert_eq!(main.await.unwrap(), Decision::Deny);
+        let answer = s.host.approvals.wait_for(question, chat);
+        assert!(status(&second).await.unwrap().get("note").is_none());
+        let state = status(&first).await.unwrap();
+        assert!(state["status"] == "working" && state["note"].as_str().is_some_and(|note| note.contains("waiting for the person")), "{state}");
+        s.host.approvals.answer(&id, Decision::Deny).unwrap();
+        answer.await.unwrap()
+    };
+    assert!(tools::allow_vault_use(&s.outside.db, caller, &item, "password", "use login", ask).await.is_err());
+    assert!(status(&first).await.unwrap().get("note").is_none());
+}
+
+#[tokio::test]
 async fn an_app_can_only_have_so_much_going() {
     let s = setup().await;
     let token = s.sign_in(Access::Message).await;
@@ -438,14 +496,6 @@ async fn an_app_can_only_have_so_much_going() {
     } };
     let first = send(json!({})).await.unwrap()["conversation"].clone();
     assert!(send(json!({ "conversation": first })).await.unwrap_err().contains("still on your last message"));
-    s.host.waiting.lock().unwrap().push(approvals::Request {
-        id: "other".into(), agent_id: "scribe".into(), kind: "command", title: String::new(), detail: String::new(), can_remember: false, secret: None,
-    });
-    let main = s.tool(&token, "wait_for_reply", json!({ "conversation": first, "seconds": 0 })).await.unwrap();
-    assert!(main.get("note").is_none(), "an approval for the main chat is unrelated");
-    s.host.waiting.lock().unwrap()[0].agent_id = side::lane_key("scribe", first.as_str().unwrap());
-    let state = s.tool(&token, "wait_for_reply", json!({ "conversation": first, "seconds": 0 })).await.unwrap();
-    assert!(state["status"] == "working" && state["note"].as_str().unwrap().contains("waiting for the person"));
     for _ in 1..IN_FLIGHT {
         send(json!({})).await.unwrap();
     }

@@ -49,7 +49,7 @@ approve each message too, turn on **Settings > Permissions > Approve each questi
 | `list_familiars` | Lists the familiars on this Mac and which ones the app may message |
 | `read_chat` | Reads up to 50 of the latest messages in a familiar's current chat |
 | `send_message` | Messages a familiar and returns a conversation id right away |
-| `wait_for_reply` | Waits up to 50 seconds for the reply. The app calls it again if the familiar needs longer |
+| `wait_for_reply` | Waits up to 50 seconds for the reply. If this conversation needs your approval, the app gets a notice without the question itself. The app can call again if the familiar needs longer |
 | `stop_reply` | Stops a familiar's work on the app's last message |
 
 - Messages run in side conversations, apart from your own chats. You can read them all under **Handoffs**.
