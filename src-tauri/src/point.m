@@ -188,45 +188,45 @@ void *grimoire_point_target(CGWindowID picker, double x, double y) {
 
 // Capture just the chosen rectangle, without the picker, its labels, or the pointer.
 // A single image lives in memory until the user sends or dismisses the selection.
+// The Rust caller checks the macOS version before entering this function.
+API_AVAILABLE(macos(14.0))
 void *grimoire_point_image(CGWindowID picker, double x, double y, double width, double height) {
     @autoreleasepool {
-        if (@available(macOS 14.0, *)) {
-            dispatch_semaphore_t ready = dispatch_semaphore_create(0);
-            __block NSData *data = nil;
-            [SCShareableContent getShareableContentExcludingDesktopWindows:NO onScreenWindowsOnly:YES
-                completionHandler:^(SCShareableContent *content, NSError *error) {
-                SCDisplay *screen = nil;
-                CGRect rect = CGRectMake(x, y, width, height);
-                for (SCDisplay *display in content.displays) {
-                    if (CGRectContainsRect(CGDisplayBounds(display.displayID), rect)) { screen = display; break; }
+        dispatch_semaphore_t ready = dispatch_semaphore_create(0);
+        __block NSData *data = nil;
+        [SCShareableContent getShareableContentExcludingDesktopWindows:NO onScreenWindowsOnly:YES
+            completionHandler:^(SCShareableContent *content, NSError *error) {
+            SCDisplay *screen = nil;
+            CGRect rect = CGRectMake(x, y, width, height);
+            for (SCDisplay *display in content.displays) {
+                if (CGRectContainsRect(CGDisplayBounds(display.displayID), rect)) { screen = display; break; }
+            }
+            SCWindow *overlay = nil;
+            for (SCWindow *window in content.windows) {
+                if (window.windowID == picker) { overlay = window; break; }
+            }
+            if (error || !screen || !overlay) {
+                dispatch_semaphore_signal(ready);
+                return;
+            }
+            CGRect display = CGDisplayBounds(screen.displayID);
+            SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:screen excludingWindows:@[overlay]];
+            SCStreamConfiguration *config = [SCStreamConfiguration new];
+            config.sourceRect = CGRectOffset(rect, -display.origin.x, -display.origin.y);
+            double scale = MIN(filter.pointPixelScale, 4096.0 / MAX(width, height));
+            config.width = MAX(1, round(width * scale));
+            config.height = MAX(1, round(height * scale));
+            config.showsCursor = NO;
+            [SCScreenshotManager captureImageWithFilter:filter configuration:config completionHandler:^(CGImageRef image, NSError *err) {
+                if (image && !err) {
+                    NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithCGImage:image];
+                    data = [rep representationUsingType:NSBitmapImageFileTypeJPEG properties:@{NSImageCompressionFactor: @0.9}];
                 }
-                SCWindow *overlay = nil;
-                for (SCWindow *window in content.windows) {
-                    if (window.windowID == picker) { overlay = window; break; }
-                }
-                if (error || !screen || !overlay) {
-                    dispatch_semaphore_signal(ready);
-                    return;
-                }
-                CGRect display = CGDisplayBounds(screen.displayID);
-                SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:screen excludingWindows:@[overlay]];
-                SCStreamConfiguration *config = [SCStreamConfiguration new];
-                config.sourceRect = CGRectOffset(rect, -display.origin.x, -display.origin.y);
-                double scale = MIN(filter.pointPixelScale, 4096.0 / MAX(width, height));
-                config.width = MAX(1, round(width * scale));
-                config.height = MAX(1, round(height * scale));
-                config.showsCursor = NO;
-                [SCScreenshotManager captureImageWithFilter:filter configuration:config completionHandler:^(CGImageRef image, NSError *err) {
-                    if (image && !err) {
-                        NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithCGImage:image];
-                        data = [rep representationUsingType:NSBitmapImageFileTypeJPEG properties:@{NSImageCompressionFactor: @0.9}];
-                    }
-                    dispatch_semaphore_signal(ready);
-                }];
+                dispatch_semaphore_signal(ready);
             }];
-            if (dispatch_semaphore_wait(ready, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)) == 0)
-                return (void *)CFBridgingRetain(data);
-        }
+        }];
+        if (dispatch_semaphore_wait(ready, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)) == 0)
+            return (void *)CFBridgingRetain(data);
         return NULL;
     }
 }
