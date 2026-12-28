@@ -48,6 +48,7 @@ export default function PointChat() {
   let start: Point | undefined;
   let queued: Point | undefined;
   let probing = false;
+  let editingShortcut = false;
   let alive = true;
   let sent = false;
 
@@ -100,14 +101,17 @@ export default function PointChat() {
         e.preventDefault();
         void cancel();
       }
-      if (e.key === "Meta") {
-        const down = e.type === "keydown";
-        setMore(down);
-        if (down) void probe(cursor());
-        else setHover(null);
+      // Command alone may start a keyboard shortcut. Only a pointer gesture starts another pick.
+      if (e.key === "Meta" || e.metaKey) {
+        editingShortcut = e.key !== "Meta";
+        if (more()) {
+          setMore(false);
+          setHover(null);
+        }
       }
     };
     const blur = () => {
+      editingShortcut = false;
       setMore(false);
       start = undefined;
       setDrag(null);
@@ -137,10 +141,13 @@ export default function PointChat() {
   });
 
   const move = (e: PointerEvent) => {
+    if (!agent() || locked()) return;
     const p = here(e);
     setCursor(p);
-    if (start) setDrag(dragBox(start, p));
-    else if (picking()) void probe(p);
+    if (start) return setDrag(dragBox(start, p));
+    const add = e.metaKey && !editingShortcut && e.buttons === 0;
+    setMore(add);
+    if (!picks().length || add) void probe(p);
   };
   const down = (e: PointerEvent & { currentTarget: HTMLElement }) => {
     if (e.button !== 0 || locked() || !agent()) return;
@@ -237,8 +244,8 @@ export default function PointChat() {
   };
   const missingText = () => picks().some((p) => !p.text.trim());
   return (
-    <div class="point" style={color() ? { "--agent": color()!, "--agent-ink": inkFor(color()!) } : undefined}>
-      <div class={["point-canvas", { picking: picking(), dragging: !!drag() }]} onPointerMove={move} onPointerDown={down} onPointerUp={up}
+    <div class="point" onPointerMove={move} style={color() ? { "--agent": color()!, "--agent-ink": inkFor(color()!) } : undefined}>
+      <div class={["point-canvas", { picking: picking(), dragging: !!drag() }]} onPointerDown={down} onPointerUp={up}
         onPointerCancel={() => { start = undefined; setDrag(null); }} onContextMenu={(e) => e.preventDefault()} />
       <Show when={picking() && !drag() && hover()}>{(item) => <Highlight item={item()} />}</Show>
       <Show when={drag()}>{(box) => <div class="point-box" style={outline(box())} />}</Show>
