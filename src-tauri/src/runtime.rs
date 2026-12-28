@@ -618,7 +618,8 @@ impl Runtime {
         if let Err(outcome) = gate(&mut writer, &self.db, &agent, crate::remote::quick_setup).await {
             return outcome;
         }
-        let mut prompt = crate::side::framed(asker, message);
+        let framed = if crate::outside::is_app(&chat.asker_id) { crate::outside::framed } else { crate::side::framed };
+        let mut prompt = framed(asker, message);
         if session.is_none() && !agent.provider.text_only() {
             if let Ok(Some(earlier)) = crate::providers::local::handover(&self.db, message_id) {
                 prompt = format!("{earlier}\n\n{prompt}");

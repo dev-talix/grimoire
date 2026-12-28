@@ -841,9 +841,11 @@ async fn handle_connection(stream: UnixStream, ctx: Arc<Context>) {
                 // A familiar answering in a side conversation calls as "familiar~chat".
                 let (caller, lane) = crate::side::split(&request.agent);
                 let caller = caller.to_string();
+                let ask = |question| ctx.approvals.ask_in(&ctx.app, question, lane);
                 let checked = crate::helpers::check_lane(&ctx.db, lane, &request.tool)
                     .and_then(|()| crate::rooms::check_lane(lane, &request.tool))
                     .and_then(|()| crate::checkins::check_lane(lane, &request.tool))
+                    .and_then(|()| crate::outside::check_lane(&ctx.db, lane, &request.tool))
                     .and_then(|()| crate::chief::check_delegation(&ctx.db, &request.agent, &request.tool, &request.arguments));
                 let result = if let Err(e) = checked {
                     Err(e)
@@ -873,15 +875,12 @@ async fn handle_connection(stream: UnixStream, ctx: Arc<Context>) {
                 } else if request.tool == crate::chat_channels::TOOL {
                     crate::chat_channels::run(&ctx.app, &caller, &request.arguments).map(|text| Outcome { text, changed: None })
                 } else if crate::browser::TOOL_NAMES.contains(&request.tool.as_str()) {
-                    let ask = |question| ctx.approvals.ask(&ctx.app, question);
                     crate::browser::call_tool(&ctx.db, &caller, &request.tool, request.arguments, ask).await.map(|text| Outcome { text, changed: None })
                 } else if crate::mac_apps::TOOL_NAMES.contains(&request.tool.as_str()) {
-                    let ask = |question| ctx.approvals.ask(&ctx.app, question);
                     crate::mac_apps::call_tool(&ctx.db, &crate::mac_apps::system(), &caller, lane, &request.tool, request.arguments, ask).await.map(|text| Outcome { text, changed: None })
                 } else if crate::mailbox::TOOL_NAMES.contains(&request.tool.as_str()) {
                     crate::mailbox::call_tool(&ctx.db, ctx.secrets.as_ref(), &caller, lane, &request.tool, request.arguments).await.map(|text| Outcome { text, changed: None })
                 } else if request.tool == "vault_use" || request.tool == "vault_request" {
-                    let ask = |question| ctx.approvals.ask(&ctx.app, question);
                     let used = if request.tool == "vault_use" {
                         vault_use(&ctx.db, ctx.secrets.as_ref(), &caller, request.arguments, ask).await
                     } else {
@@ -1257,7 +1256,7 @@ mod tests {
         let text = vault_request(&db, &store, "r1", args(), |q: approvals::Request| {
             assert_eq!((q.kind, q.title.as_str(), q.detail.as_str()), ("secret", "Researcher needs the password for github.com", "To open the pull request."));
             let id = q.id.clone();
-            let answer = approvals.wait_for(q);
+            let answer = approvals.wait_for(q, None);
             assert!(approvals.answer(&id, Decision::Once).unwrap_err().contains("in Grimoire on your Mac"), "a bare yes has no password in it");
             assert_eq!(approvals.save_secret(&db, &store, &id, None, " ".into()).unwrap_err(), "Add the password.");
             approvals.save_secret(&db, &store, &id, Some("ada@example.com".into()), " hunter2 ".into()).unwrap();
@@ -1279,7 +1278,7 @@ mod tests {
         let text = vault_request(&db, &store, "r1", key, |q: approvals::Request| {
             assert!(!serde_json::to_string(&q).unwrap().contains("unsaved"));
             let id = q.id.clone();
-            let answer = approvals.wait_for(q);
+            let answer = approvals.wait_for(q, None);
             assert_eq!(approvals.use_secret(&id, None, " ").unwrap_err(), "Add the key.");
             approvals.use_secret(&id, None, " sk-once ").unwrap();
             assert!(approvals.use_secret(&id, None, "sk-twice").is_err(), "one answer per request");
@@ -1296,13 +1295,13 @@ mod tests {
         let key = json!({ "kind": "api_key", "name": "Weather", "reason": "To get the forecast." });
         let stopped = vault_request(&db, &store, "r1", key, |q: approvals::Request| {
             let id = q.id.clone();
-            let answer = approvals.wait_for(q.clone());
+            let answer = approvals.wait_for(q.clone(), None);
             approvals.withdraw_secrets("w1");
             assert_eq!(approvals.waiting().len(), 1, "another familiar's stop leaves it up");
             approvals.withdraw_secrets("r1");
             assert!(approvals.use_secret(&id, None, "sk-late").is_err() && approvals.save_secret(&db, &store, &id, None, "sk-late".into()).is_err());
             // Timed out, but not yet taken down.
-            drop(approvals.wait_for(q.clone()));
+            drop(approvals.wait_for(q.clone(), None));
             assert!(approvals.use_secret(&id, None, "sk-late").is_err());
             assert!(!q.secret.unwrap().unsaved.get().unwrap().pipe.exists(), "no pipe is left holding the value");
             async { answer.await.unwrap() }

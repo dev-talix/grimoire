@@ -123,6 +123,9 @@
 - **Telegram** reaches your familiars from a bot you make with @BotFather, with no Tailscale and no
   open port. Chat with a familiar, answer its questions, close drafts, and get alerts there. See
   [Telegram](#telegram).
+- **Outside agents** like Grok Bot and Claude Code can message your familiars and read their replies
+  over MCP. Each app signs in with a code you make in Settings, which sets what it may do. See
+  [Outside agents](docs/outside-agents.md).
 - **Remote familiars** run on another computer over SSH, like a Mac Studio at home or a Raspberry
   Pi, while the menu bar app on your laptop drives them. See
   [Familiars on another computer over SSH](#familiars-on-another-computer-over-ssh).
