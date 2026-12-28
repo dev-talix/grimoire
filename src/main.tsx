@@ -6,6 +6,7 @@ import "./familiars/index.css";
 import App from "./App";
 import Dock from "./Dock";
 import QuickAsk from "./QuickAsk";
+import PointChat from "./PointChat";
 import { startThemes } from "./themeStore";
 
 startThemes();
@@ -13,4 +14,5 @@ startThemes();
 const label = getCurrentWindow().label;
 document.documentElement.classList.toggle("dock-window", label === "dock");
 document.documentElement.classList.toggle("quick-window", label === "quick");
-render(() => (label === "dock" ? <Dock /> : label === "quick" ? <QuickAsk /> : <App />), document.getElementById("root")!);
+document.documentElement.classList.toggle("point-window", label === "point");
+render(() => (label === "point" ? <PointChat /> : label === "dock" ? <Dock /> : label === "quick" ? <QuickAsk /> : <App />), document.getElementById("root")!);

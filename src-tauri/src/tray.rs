@@ -2,6 +2,7 @@
 //! familiars with their faces and what's new with them. Settings, General can hide it.
 
 use crate::db::{Agent, Db};
+use crate::quick::{Action, Quick};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use objc2::msg_send;
 use objc2_app_kit::NSMenu;
@@ -15,6 +16,7 @@ use tauri::{AppHandle, Listener, Manager, State};
 /// The settings key; "hidden" hides the item.
 const KEY: &str = "menu_bar";
 const ID: &str = "grimoire";
+const POINT: &str = "point";
 const OPEN: &str = "open";
 const QUIT: &str = "quit";
 const AGENT: &str = "agent:";
@@ -168,6 +170,10 @@ fn icon_png(app: &AppHandle) -> &'static [u8] {
 fn on_menu(app: &AppHandle, event: MenuEvent) {
     let id = event.id().as_ref();
     let _ = match id {
+        POINT => {
+            Action::Point.open(app);
+            Ok(())
+        }
         OPEN => crate::dock::show_main(app, None),
         QUIT => {
             app.exit(0);
@@ -181,7 +187,7 @@ fn on_menu(app: &AppHandle, event: MenuEvent) {
 }
 
 /// Rebuilds the menu and the count from the current familiars and their state.
-fn refresh(app: &AppHandle) {
+pub fn refresh(app: &AppHandle) {
     let Some(tray) = app.try_state::<Tray>() else { return };
     let Some(icon) = tray.icon.lock().ok().and_then(|i| i.clone()) else { return };
     let agents = tray.db.list_agents().unwrap_or_default();
@@ -196,7 +202,9 @@ fn refresh(app: &AppHandle) {
     let working = tray.seen.lock().map(|s| agents.iter().filter(|a| s.busy.contains(&a.id)).count()).unwrap_or(0);
     let _ = icon.set_title(title(working));
     let _ = icon.set_tooltip(Some(tooltip(working)));
-    let _ = icon.with_inner_tray_icon(move |icon| match build_menu(rows) {
+    let point_key = (Action::Point.enabled(&tray.db) && app.state::<Quick>().point.error().is_none())
+        .then(|| Action::Point.text(&tray.db));
+    let _ = icon.with_inner_tray_icon(move |icon| match build_menu(rows, point_key) {
         Ok(menu) => icon.set_menu(Some(Box::new(menu))),
         Err(e) => eprintln!("Couldn't update the menu bar's menu: {e}"),
     });
@@ -209,8 +217,11 @@ struct Row {
 }
 
 /// Only on the main thread. Its clicks reach `on_menu` like those of Tauri's own menus.
-fn build_menu(rows: Vec<Row>) -> Result<muda::Menu, Box<dyn std::error::Error>> {
+fn build_menu(rows: Vec<Row>, point_key: Option<String>) -> Result<muda::Menu, Box<dyn std::error::Error>> {
     let menu = muda::Menu::new();
+    let key = point_key.and_then(|key| key.parse().ok());
+    menu.append(&muda::MenuItem::with_id(POINT, "Point and Chat…", true, key))?;
+    menu.append(&muda::PredefinedMenuItem::separator())?;
     if rows.is_empty() {
         menu.append(&muda::MenuItem::new("No familiars yet", false, None))?;
     }

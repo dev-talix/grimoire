@@ -5,7 +5,8 @@
   "windows": [
     "main",
     "dock",
-    "quick"
+    "quick",
+    "point"
   ],
   "permissions": [
     "core:default",

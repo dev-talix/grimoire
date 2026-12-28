@@ -6,6 +6,8 @@
   <string>Grimoire lets your paired phone reach this Mac directly on your local network.</string>
   <key>NSBonjourServices</key>
   <array><string>_grimoire._tcp</string></array>
+  <key>NSScreenCaptureUsageDescription</key>
+  <string>Grimoire captures the areas you pick for Point and Chat and screenshots during approved computer control sessions.</string>
   <key>NSMicrophoneUsageDescription</key>
   <string>Grimoire listens only while you dictate a message or are on a call with a familiar.</string>
   <key>NSSpeechRecognitionUsageDescription</key>

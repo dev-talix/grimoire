@@ -1570,6 +1570,7 @@ version = "0.5.1"
 dependencies = [
  "base64 0.23.1",
  "block2",
+ "cc",
  "chrono",
  "dispatch2",
  "if-addrs",

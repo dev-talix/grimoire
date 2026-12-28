@@ -15,6 +15,7 @@ import { HostBadge, Sheet } from "./ui";
 import { homeOffline, isRemote, offlineNotice, remoteDeleteNotice, remoteSideLabel } from "./linked";
 import SideConversation from "./SideConversation";
 import { createCall } from "./call";
+import { pointReference } from "./point";
 import { CallBar, CallIcon } from "./CallBar";
 import { effortName, runningModelName } from "./models";
 import {
@@ -164,16 +165,27 @@ function AssistantRow(props: { message: Message; turn: () => TurnInfo | undefine
 
 function UserRow(props: { message: Message; retry: () => void; onOpen: (attachment: Attachment) => void; rules: boolean }) {
   const m = () => props.message;
+  const reference = createMemo(() => !m().source ? pointReference(m().text) : null);
   return (
     <div class="row user" data-slot="message" data-role="user" data-message-id={m().id}>
       <Show when={m().source}>
         <div class="user-source">{m().source}</div>
       </Show>
-      <Show when={m().attachments?.length}>
-        <MessageAttachments items={m().attachments ?? []} onOpen={props.onOpen} />
+      <Show when={reference()} fallback={
+        <Show when={m().attachments?.length}>
+          <MessageAttachments items={m().attachments ?? []} onOpen={props.onOpen} />
+        </Show>
+      }>
+        {(ref) => (
+          <details class="point-reference">
+            <summary title="Show screen selections">{ref().label}</summary>
+            <MessageAttachments items={m().attachments ?? []} onOpen={props.onOpen} />
+            <div>{ref().body}</div>
+          </details>
+        )}
       </Show>
       <Show when={m().text}>
-        <div class="user-bubble">{m().text}</div>
+        <div class="user-bubble">{reference()?.question ?? m().text}</div>
       </Show>
       <div class="meta end">
         <Show when={m().status === "paused"}>

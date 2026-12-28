@@ -333,12 +333,24 @@ pub fn turn_input(workspace: &Path, text: &str, attachments: &[Attachment]) -> R
 }
 
 #[tauri::command]
-pub fn stage_attachment(app: AppHandle, request: tauri::ipc::Request<'_>) -> Result<StagedFile, String> {
+pub fn stage_attachment(window: tauri::WebviewWindow, request: tauri::ipc::Request<'_>) -> Result<StagedFile, String> {
     let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
         return Err("Send the file's bytes as the request body.".into());
     };
     let name = request.headers().get(NAME_HEADER).and_then(|v| v.to_str().ok()).map(decode_name).unwrap_or_default();
-    stage(&app_root(&app)?, &name, bytes)
+    let root = app_root(window.app_handle())?;
+    let staged = stage(&root, &name, bytes)?;
+    // A failed or interrupted send can leave a crop in staging. A successful send
+    // already moved it into the message, where closing the picker won't touch it.
+    if window.label() == crate::point::LABEL {
+        let token = staged.token.clone();
+        window.on_window_event(move |event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                unstage(&root, &token);
+            }
+        });
+    }
+    Ok(staged)
 }
 
 /// Turns the ids from `stage_attachment` into files ready to store with a message.
@@ -451,8 +463,10 @@ mod tests {
         assert_eq!((image.kind, doc.kind, doc.name.as_str(), doc.size), (Kind::Image, Kind::File, "notes.txt", 5));
 
         let message = db.insert_message("a", "user", "look", "done").unwrap();
-        let staged = Staged::new(root.clone(), vec![image.token, shot.token, doc.token]).unwrap();
+        let staged = Staged::new(root.clone(), vec![image.token, shot.token.clone(), doc.token]).unwrap();
         let stored = staged.store(&db, message.id).unwrap();
+        unstage(&root, &shot.token);
+        assert_eq!(std::fs::read(&stored[1].path).unwrap(), PNG);
         let names: Vec<&str> = stored.iter().map(|a| a.name.as_str()).collect();
         assert_eq!(names, ["image.png", "image-2.png", "notes.txt"]);
         let folder = root.join(message.id.to_string());

@@ -63,6 +63,7 @@ export default function QuickAsk() {
             b[agentId] = running;
           }),
       }),
+      onEvent<string>("point_sent", choose),
       onEvent<null>("agents_changed", refreshAgents),
       onEvent<{ agentId: string; model: string }>("agent_model", ({ agentId, model }) =>
         setAgents((list) => list.map((a) => (a.id === agentId ? { ...a, activeModel: model } : a))),

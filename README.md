@@ -88,6 +88,8 @@
 - **Quick Ask** opens a small panel from any app with ⇧⌘Space. Pick a familiar, ask it something,
   watch the reply stream in, or answer what's waiting in the inbox. Change or turn off the shortcut in
   Settings, General. It needs no Accessibility or Input Monitoring permission.
+- **[Point and Chat](#point-and-chat)** lets you pick something on the screen and ask a familiar
+  about it. Press ⌥Space or choose **Point and Chat** in the menu bar.
 - **Background mode** runs Grimoire on an always-on Mac with no window and no Dock icon. It can
   start at login and keep the Mac awake, so rituals, the phone, and linked Macs keep working. See
   [Background mode](#background-mode).
@@ -459,6 +461,30 @@ reloads that familiar's chat on linked Macs.
 Familiars can ask and message familiars on a linked Mac too (see below). The asking Mac runs its own
 checks and approval prompt, then the home Mac runs the side conversation and sends the reply back to
 that Mac only. A familiar asking from another Mac gets no tools, vault, or settings on the home Mac.
+
+## Point and Chat
+
+1. Move the pointer to the display you want. Press **⌥Space** or choose **Point and Chat** in
+   Grimoire's menu bar. Change or disable the shortcut in **Settings > General** if another
+   app uses it. Quick Ask still opens with **⇧⌘Space**.
+2. Hover to see what the familiar will get. Click to select the highlighted item, or drag to
+   choose an area. The app underneath won't receive the click. Hold **⌘** to pick more items,
+   up to ten. Use the × by a label to remove it. **Esc** cancels the whole selection.
+3. Type a question or use the microphone to dictate. Click the face to change familiars. Press
+   **Return** to send. Quick Ask opens the conversation next to your selection. Click the source
+   name above your message to see what went with it.
+
+In **System Settings > Privacy & Security**, allow Grimoire **Accessibility** to recognize controls
+and read their labels, and **Screen Recording** for images on macOS 14 or later. If an app doesn't
+describe an item, the outline shows a small area around the pointer instead. Drag for a precise crop.
+Grimoire leaves out the text of an item partly covered by another window. It skips controls it
+recognizes as password fields. Check the outlines for private information before sending. A screenshot
+can include anything visible inside the outline.
+
+Selections stay in memory until you send. The message includes the app name and available text.
+Familiars that accept images also receive the [cropped images](#attachments). Text-only and SSH
+familiars need readable text for each selection. As in Quick Ask, familiars on linked Macs aren't
+listed. Picking an item doesn't give the familiar control of your Mac.
 
 ## Attachments
 

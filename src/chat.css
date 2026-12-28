@@ -118,6 +118,46 @@
   color: var(--faint);
 }
 
+.point-reference {
+  max-width: 90%;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  color: var(--muted);
+  font-size: 13px;
+  margin-bottom: 5px;
+}
+
+.point-reference summary {
+  cursor: pointer;
+  padding: 2px 8px;
+  width: fit-content;
+  margin-left: auto;
+  background: var(--raised);
+  border-radius: var(--radius-control);
+}
+
+.point-reference[open] summary {
+  margin-bottom: 6px;
+}
+
+/* A screen selection can be a single line of text. Keep the full crop visible. */
+.point-reference .message-attachments,
+.point-reference .attach-thumb.sent {
+  max-width: 100%;
+}
+
+.point-reference .attach-thumb.sent {
+  width: auto;
+  height: auto;
+  border-radius: 6px;
+}
+
+.point-reference .attach-thumb img {
+  height: auto;
+  max-height: 180px;
+  object-fit: contain;
+}
+
 .user-bubble {
   max-width: 80%;
   padding: 9px 14px;
