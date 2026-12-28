@@ -134,8 +134,8 @@ pub fn check_lane(db: &Db, lane: Option<&str>, tool: &str) -> Result<(), String>
 trait Host: Send + Sync {
     /// Familiars working in their main chat.
     fn busy(&self) -> Vec<String>;
-    /// Familiars with a question on screen that only the person can answer.
-    fn waiting(&self) -> Vec<String>;
+    /// Questions on screen that only the person can answer.
+    fn waiting(&self) -> Vec<approvals::Request>;
     fn side_turn(&self, chat: &str, handoff: i64, app: &str, message: &str) -> BoxFuture<'static, TurnOutcome>;
     fn approve(&self, request: approvals::Request) -> BoxFuture<'static, Decision>;
     fn stop(&self, lane: String) -> BoxFuture<'static, ()>;
@@ -179,6 +179,8 @@ enum Door {
 struct Servers {
     local: Option<AbortHandle>,
     public: Option<AbortHandle>,
+    /// Once open, respect a shutdown in Tailscale until the person turns the switch on again.
+    published: bool,
 }
 
 pub struct Outside {
@@ -366,7 +368,7 @@ impl Outside {
         if *quitting.borrow_and_update() {
             return;
         }
-        let Servers { local, public } = &mut *servers;
+        let Servers { local, public, .. } = &mut *servers;
         let mut problem = None;
         for (server, wanted, port, door) in [(local, self.flag(ON), self.port, Door::Local), (public, self.wants_public(), self.public_port, Door::Public)] {
             if !wanted {
@@ -383,19 +385,33 @@ impl Outside {
         let listening = servers.local.is_some();
         let mut public = None;
         if servers.public.is_some() && self.wants_public() {
-            let _ = self.set_flag(OPENED, true);
             let target = self.target();
+            let claim = |active: bool| {
+                if !active && servers.published {
+                    return Err("Tailscale stopped serving this address. Turn Public address off and back on to reopen it.".into());
+                }
+                if !self.flag(OPENED) {
+                    self.set_flag(OPENED, true)?;
+                }
+                Ok(())
+            };
             tokio::select! {
                 biased;
                 // Dropping the other branch ends its command, which could still open the address later.
                 _ = quitting.changed() => return,
-                opened = funnel::open(self.tailscale.as_ref(), &target) => match opened {
-                    Ok(origin) => public = Some(origin),
+                opened = funnel::open(self.tailscale.as_ref(), &target, claim) => match opened {
+                    Ok(origin) => {
+                        servers.published = true;
+                        public = Some(origin);
+                    }
                     Err(e) => problem = Some(e),
                 },
             }
-        } else if let Err(e) = self.close_public().await {
-            problem = problem.or(Some(e));
+        } else {
+            servers.published = false;
+            if let Err(e) = self.close_public().await {
+                problem = problem.or(Some(e));
+            }
         }
         if let Ok(mut address) = self.address.lock() {
             // The switch may have gone off while Tailscale was busy. The next refresh closes the address.
@@ -427,15 +443,14 @@ impl Outside {
         }
     }
 
-    fn settled(&self) -> bool {
-        let Ok(address) = self.address.lock() else { return true };
-        let public = self.wants_public();
-        address.listening == self.flag(ON) && address.public.is_some() == public && (public || !self.flag(OPENED))
+    fn needs_refresh(&self) -> bool {
+        // Tailscale can remove a public route without changing either switch here.
+        self.wants_public() || self.flag(OPENED) || self.address.lock().is_ok_and(|address| address.listening != self.flag(ON))
     }
 
     async fn keep_up(self: Arc<Self>) {
         loop {
-            if !self.settled() {
+            if self.needs_refresh() {
                 self.refresh().await;
             }
             tokio::time::sleep(RETRY).await;
@@ -476,7 +491,11 @@ impl Outside {
 
     /// The app a request's token belongs to.
     fn app_for(&self, authorization: Option<&str>) -> Option<App> {
-        let token = hash(authorization?.strip_prefix("Bearer ")?.trim());
+        let (scheme, value) = authorization?.split_once(' ')?;
+        if !scheme.eq_ignore_ascii_case("Bearer") {
+            return None;
+        }
+        let token = hash(value.trim());
         self.apps().ok()?.into_iter().find(|app| http::same_secret(&app.token, &token))
     }
 
@@ -767,6 +786,8 @@ impl Outside {
             "send_message" => self.send(app, arguments),
             "wait_for_reply" => self.wait(app, arguments).await,
             "stop_reply" => {
+                // Don't let a follow-up replace the message between checking it and requesting a stop.
+                let _guard = self.sending.lock().map_err(|_| POISONED)?;
                 let chat = self.conversation(app, arguments)?;
                 let running = matches!(handoffs::latest(&self.db, &chat.id)?, Some(Status::Waiting | Status::Accepted));
                 if running {
@@ -831,7 +852,11 @@ impl Outside {
     /// The conversation a call names, if this app started it.
     fn conversation(&self, app: &App, arguments: &Value) -> Result<SideChat, String> {
         let id = arguments["conversation"].as_str().unwrap_or_default().trim();
-        side::get(&self.db, id)?.filter(|chat| chat.asker_id == app.asker()).ok_or_else(|| "You have no conversation with that id. send_message starts one.".into())
+        let chat = side::get(&self.db, id)?.filter(|chat| chat.asker_id == app.asker()).ok_or("You have no conversation with that id. send_message starts one.")?;
+        // A new sign-in can give the same app less access than when it started this conversation.
+        let target = self.db.get_agent(&chat.target_id)?.ok_or("That familiar no longer exists.")?;
+        may_message(app.access, &target)?;
+        Ok(chat)
     }
 
     fn send(self: &Arc<Self>, app: &App, arguments: &Value) -> Result<Value, String> {
@@ -899,7 +924,7 @@ impl Outside {
         // The same setting covers requests from familiars here and on linked Macs.
         if delegation::load(&self.db).approve {
             let request = approvals::Request {
-                id: uuid::Uuid::new_v4().to_string(),
+                id: format!("outside:{chat}:{handoff}"),
                 agent_id: target.clone(),
                 kind: "familiar",
                 title: format!("{} wants to message {}", app.name, familiar.name),
@@ -955,7 +980,7 @@ impl Outside {
         let since = messages.iter().rposition(|m| m.role == "user").map_or(0, |at| at + 1);
         let last = |role: &str| messages[since..].iter().rev().find(|m| m.role == role).map(|m| m.text.clone());
         Ok(match handoffs::latest(&self.db, &chat.id)? {
-            Some(Status::Waiting | Status::Accepted) if self.host.waiting().contains(&chat.target_id) => json!({
+            Some(Status::Waiting | Status::Accepted) if self.waiting(chat) => json!({
                 "conversation": chat.id, "status": "working",
                 "note": "The familiar is waiting for the person to answer a question in Grimoire on the Mac.",
             }),
@@ -963,6 +988,12 @@ impl Outside {
             Some(Status::Done) => json!({ "conversation": chat.id, "status": "done", "reply": last("assistant").unwrap_or_default() }),
             _ => json!({ "conversation": chat.id, "status": "failed", "error": last("error").unwrap_or_else(|| "It was stopped before it replied.".into()) }),
         })
+    }
+
+    fn waiting(&self, chat: &SideChat) -> bool {
+        let lane = side::lane_key(&chat.target_id, &chat.id);
+        let approval = format!("outside:{}:", chat.id);
+        self.host.waiting().iter().any(|request| request.agent_id == lane || request.id.starts_with(&approval))
     }
 }
 
@@ -1041,8 +1072,8 @@ impl Host for AppHost {
         self.runtime.busy_agents()
     }
 
-    fn waiting(&self) -> Vec<String> {
-        self.approvals.waiting().into_iter().map(|request| side::split(&request.agent_id).0.to_string()).collect()
+    fn waiting(&self) -> Vec<approvals::Request> {
+        self.approvals.waiting()
     }
 
     fn side_turn(&self, chat: &str, handoff: i64, app: &str, message: &str) -> BoxFuture<'static, TurnOutcome> {

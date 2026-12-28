@@ -85,17 +85,19 @@ fn enable_link(ran: &Ran) -> Option<String> {
     words.find(|word| word.starts_with("https://login.tailscale.com/")).map(String::from)
 }
 
-/// Sends a public port to `target`, unless one already goes there. Returns the public origin.
-pub async fn open(tailscale: &dyn Tailscale, target: &str) -> Result<String, Problem> {
+/// After checking the port, tell the caller whether it's already public before making any change.
+pub async fn open(tailscale: &dyn Tailscale, target: &str, claim: impl FnOnce(bool) -> Result<(), String>) -> Result<String, Problem> {
     let status = read(tailscale, &["status", "--json"]).await?;
     let name = own_name(&status).ok_or_else(|| problem("Connect Tailscale on this Mac, with MagicDNS on, to get a public address."))?;
     let config = read(tailscale, &["serve", "status", "--json"]).await?;
     let mine = PORTS.into_iter().find(|port| ours(&config, &name, *port, target));
-    if let Some(port) = mine.filter(|port| config["AllowFunnel"][format!("{name}:{port}")] == true) {
-        return Ok(origin(&name, port));
-    }
     let port = mine.or_else(|| PORTS.into_iter().find(|port| !taken(&config, *port)));
     let port = port.ok_or_else(|| problem("Tailscale allows public addresses on ports 443, 8443 and 10000, and this Mac already uses all three. Free one with tailscale serve, then try again."))?;
+    let active = mine.is_some() && config["AllowFunnel"][format!("{name}:{port}")] == true;
+    claim(active).map_err(problem)?;
+    if active {
+        return Ok(origin(&name, port));
+    }
     let ran = tailscale.run(&["funnel", "--bg", &format!("--https={port}"), target], CHANGE_WAIT).await.map_err(|NoCli| problem(NO_CLI))?;
     if ran.ok {
         return Ok(origin(&name, port));
@@ -196,16 +198,16 @@ pub(super) mod tests {
         for (used, wanted) in [(vec![], "https://studio.tail1234.ts.net"), (vec![443], "https://studio.tail1234.ts.net:8443"), (vec![443, 8443], "https://studio.tail1234.ts.net:10000")] {
             let before = serving(&used);
             let tailscale = Fake::new(before.clone());
-            assert_eq!(open(&tailscale, TARGET).await.unwrap(), wanted);
+            assert_eq!(open(&tailscale, TARGET, |_| Ok(())).await.unwrap(), wanted);
             // A second look finds the same port and changes nothing.
-            assert_eq!(open(&tailscale, TARGET).await.unwrap(), wanted);
+            assert_eq!(open(&tailscale, TARGET, |_| Ok(())).await.unwrap(), wanted);
             assert_eq!(tailscale.changes.lock().unwrap().len(), 1);
             close(&tailscale, TARGET).await.unwrap();
             let after = tailscale.config.lock().unwrap().clone();
             assert_eq!((&after["TCP"], &after["Web"]), (&before["TCP"], &before["Web"]), "other ports are as they were");
         }
         let full = Fake::new(serving(&[443, 8443, 10000]));
-        assert!(open(&full, TARGET).await.unwrap_err().text.contains("already uses all three"));
+        assert!(open(&full, TARGET, |_| Ok(())).await.unwrap_err().text.contains("already uses all three"));
         close(&full, TARGET).await.unwrap();
         assert!(full.changes.lock().unwrap().is_empty());
     }
@@ -213,26 +215,26 @@ pub(super) mod tests {
     #[tokio::test]
     async fn a_port_served_from_a_terminal_is_taken() {
         let config = json!({ "Foreground": { "session": serving(&[443]) }, "TCP": { "8443": { "TCPForward": "127.0.0.1:22" } } });
-        assert_eq!(open(&Fake::new(config), TARGET).await.unwrap(), "https://studio.tail1234.ts.net:10000");
+        assert_eq!(open(&Fake::new(config), TARGET, |_| Ok(())).await.unwrap(), "https://studio.tail1234.ts.net:10000");
     }
 
     #[tokio::test]
     async fn unreadable_settings_change_nothing() {
         for config in [json!("not settings"), json!(null)] {
             let tailscale = Fake::new(config);
-            assert!(open(&tailscale, TARGET).await.is_err() && close(&tailscale, TARGET).await.is_err());
+            assert!(open(&tailscale, TARGET, |_| Ok(())).await.is_err() && close(&tailscale, TARGET).await.is_err());
             assert!(tailscale.changes.lock().unwrap().is_empty());
         }
         let stopped = Fake { running: false, ..Fake::new(json!({})) };
-        assert!(open(&stopped, TARGET).await.is_err() && close(&stopped, TARGET).await.is_err());
+        assert!(open(&stopped, TARGET, |_| Ok(())).await.is_err() && close(&stopped, TARGET).await.is_err());
         assert!(stopped.changes.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
     async fn says_how_to_turn_funnel_on() {
         let off = Fake { refuses: Some("Funnel is not enabled on your tailnet.\nTo enable, visit:\n\n\thttps://login.tailscale.com/f/funnel?node=n1\n"), ..Fake::new(json!({})) };
-        assert_eq!(open(&off, TARGET).await.unwrap_err().link.as_deref(), Some("https://login.tailscale.com/f/funnel?node=n1"));
+        assert_eq!(open(&off, TARGET, |_| Ok(())).await.unwrap_err().link.as_deref(), Some("https://login.tailscale.com/f/funnel?node=n1"));
         let other = Fake { refuses: Some("visit https://evil.example/f/funnel"), ..Fake::new(json!({})) };
-        assert_eq!(open(&other, TARGET).await.unwrap_err().link, None);
+        assert_eq!(open(&other, TARGET, |_| Ok(())).await.unwrap_err().link, None);
     }
 }

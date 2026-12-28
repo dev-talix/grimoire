@@ -15,7 +15,7 @@ struct FakeHost {
     allows: Mutex<Option<Decision>>,
     asked: Mutex<Vec<String>>,
     stopped: Mutex<Vec<String>>,
-    waiting: Mutex<Vec<String>>,
+    waiting: Mutex<Vec<approvals::Request>>,
     starting: Mutex<bool>,
     /// Ends the turns that are running.
     cut: Notify,
@@ -28,7 +28,7 @@ impl Host for Handle {
         vec!["scribe".into()]
     }
 
-    fn waiting(&self) -> Vec<String> {
+    fn waiting(&self) -> Vec<approvals::Request> {
         self.0.waiting.lock().unwrap().clone()
     }
 
@@ -250,6 +250,8 @@ async fn an_app_signs_in_messages_a_familiar_and_hears_back() {
     assert!(page.status == 200 && page.body.contains("Connect Grok Bot to Grimoire") && page.header("x-frame-options") == Some("DENY"));
 
     let token = s.sign_in(Access::Message).await;
+    assert!(s.outside.app_for(Some(&format!("bearer {token}"))).is_some());
+    assert!(s.outside.app_for(Some(&format!("Basic {token}"))).is_none());
     let hello = s.rpc(&token, "initialize", json!({ "protocolVersion": "2099-01-01" })).await.json();
     assert_eq!(hello["result"]["protocolVersion"], "2025-06-18", "never claims a version it doesn't know");
     let ready = s.send(&s.local(), "POST", "/mcp", Some(&token), r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#).await;
@@ -304,6 +306,24 @@ async fn an_app_only_gets_what_its_code_gave_it() {
     let chat = s.tool(&reader, "read_chat", json!({ "familiar": "Scribe" })).await.unwrap();
     let rows: Vec<_> = chat["messages"].as_array().unwrap().iter().map(|m| (m["from"].as_str().unwrap(), m["text"].as_str().unwrap())).collect();
     assert_eq!(rows, [("The person", "My question"), ("Scribe", "My answer")]);
+}
+
+#[tokio::test]
+async fn signing_in_again_cannot_keep_the_previous_conversation_permissions() {
+    let s = setup().await;
+    let client = s.register().await;
+    let sign_in = |access| { let (s, client) = (&s, &client); async move {
+        let grant = s.grant(client, access).await;
+        s.post("/oauth/token", &Setup::trade(client, &grant, VERIFIER)).await.json()["access_token"].as_str().unwrap().to_string()
+    } };
+    let full = sign_in(Access::Full).await;
+    let chat = s.tool(&full, "send_message", json!({ "familiar": "Root", "message": "hello" })).await.unwrap()["conversation"].clone();
+    for access in [Access::Message, Access::Read] {
+        let token = sign_in(access).await;
+        for name in ["wait_for_reply", "stop_reply"] {
+            assert!(s.tool(&token, name, json!({ "conversation": chat, "seconds": 0 })).await.is_err(), "{access:?} {name}");
+        }
+    }
 }
 
 #[tokio::test]
@@ -418,7 +438,12 @@ async fn an_app_can_only_have_so_much_going() {
     } };
     let first = send(json!({})).await.unwrap()["conversation"].clone();
     assert!(send(json!({ "conversation": first })).await.unwrap_err().contains("still on your last message"));
-    *s.host.waiting.lock().unwrap() = vec!["scribe".into()];
+    s.host.waiting.lock().unwrap().push(approvals::Request {
+        id: "other".into(), agent_id: "scribe".into(), kind: "command", title: String::new(), detail: String::new(), can_remember: false, secret: None,
+    });
+    let main = s.tool(&token, "wait_for_reply", json!({ "conversation": first, "seconds": 0 })).await.unwrap();
+    assert!(main.get("note").is_none(), "an approval for the main chat is unrelated");
+    s.host.waiting.lock().unwrap()[0].agent_id = side::lane_key("scribe", first.as_str().unwrap());
     let state = s.tool(&token, "wait_for_reply", json!({ "conversation": first, "seconds": 0 })).await.unwrap();
     assert!(state["status"] == "working" && state["note"].as_str().unwrap().contains("waiting for the person"));
     for _ in 1..IN_FLIGHT {
@@ -486,6 +511,41 @@ async fn nothing_is_asked_for_an_app_that_is_already_out() {
     handoffs::record(&s.outside.db, &chat.id, "message", "hi", Status::Accepted).unwrap();
     s.outside.switch(ON, false).unwrap();
     assert!(s.outside.stops.lock().unwrap().contains(&chat.id));
+}
+
+#[tokio::test]
+async fn a_failed_preflight_has_nothing_to_close() {
+    let s = setup().await;
+    s.tailscale.config.lock().unwrap()["TCP"] = json!({ "443": {}, "8443": {}, "10000": {} });
+    s.outside.switch(PUBLIC, true).unwrap();
+    s.outside.refresh().await;
+    assert!(s.outside.status().unwrap().problem.is_some());
+    assert!(!s.outside.flag(OPENED));
+    s.outside.switch(PUBLIC, false).unwrap();
+    s.outside.refresh().await;
+    assert!(s.outside.status().unwrap().problem.is_none());
+    assert!(s.tailscale.changes.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn an_address_closed_in_tailscale_stays_closed() {
+    let s = setup().await;
+    s.outside.switch(PUBLIC, true).unwrap();
+    s.outside.refresh().await;
+    assert!(s.outside.status().unwrap().public_url.is_some());
+    assert!(s.outside.needs_refresh());
+    *s.tailscale.config.lock().unwrap() = json!({});
+    s.outside.refresh().await;
+    s.outside.refresh().await;
+    let status = s.outside.status().unwrap();
+    assert!(status.public_url.is_none() && status.problem.is_some());
+    assert_eq!(s.tailscale.changes.lock().unwrap().len(), 1);
+    s.outside.switch(PUBLIC, false).unwrap();
+    s.outside.refresh().await;
+    assert!(TcpStream::connect(("127.0.0.1", s.outside.public_port)).await.is_err());
+    s.outside.switch(PUBLIC, true).unwrap();
+    s.outside.refresh().await;
+    assert!(s.outside.status().unwrap().public_url.is_some());
 }
 
 #[tokio::test]
@@ -564,7 +624,7 @@ async fn answers_only_at_its_own_addresses_and_only_while_on() {
     assert_eq!((to(out, public.into()).await, to(out, s.local()).await, to(here, s.local()).await), (403, 403, 200));
     s.outside.refresh().await;
     assert!(TcpStream::connect(("127.0.0.1", out)).await.is_err());
-    assert!(s.outside.settled() && !s.tailscale.config.lock().unwrap()["TCP"].as_object().unwrap().contains_key("8443"));
+    assert!(!s.outside.needs_refresh() && !s.tailscale.config.lock().unwrap()["TCP"].as_object().unwrap().contains_key("8443"));
     s.outside.switch(PUBLIC, true).unwrap();
     s.outside.refresh().await;
     s.outside.switch(ON, false).unwrap();

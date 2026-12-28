@@ -321,6 +321,8 @@ pub(crate) async fn run_tailscale(args: &[&str], wait: Duration) -> Result<Ran, 
     let program = find_tailscale(Path::new(TAILSCALE_APP), Path::new(TAILSCALE_CLI), signed_by_tailscale).await?;
     let mut command = tokio::process::Command::new(&program);
     command
+        // Finder and launchd can start Grimoire without the shell variables Tailscale uses to detect its CLI.
+        .env("TAILSCALE_BE_CLI", "1")
         .args(args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())

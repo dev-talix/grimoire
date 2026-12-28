@@ -14,9 +14,13 @@ Grok Bot runs in the cloud, so it needs a public address for your Mac. Grimoire 
    on and tries again every minute.
 2. Pick what Grok Bot may do, then choose **Connect Grok Bot**. Grimoire copies a setup message, opens
    Grok Bot with the message in the box, and shows an approval code.
-3. Send the message. Open the sign-in link Grok Bot gives you, check that the page names your Mac, and
-   type the code. Never send the code in a chat.
+3. Send the message. Open the sign-in link Grok Bot gives you. Check that the page names your Mac
+   and that you recognize where the browser will go after sign-in. Enter the code on that page.
+   Never send the code in a chat.
 4. Ask Grok Bot something like "ask Scribe what's left on the launch post".
+
+Grimoire shows the name and return address the app supplied. In our Grok Bot test, **Connected apps**
+listed **Cursor** with `www.cursor.com`. The name alone doesn't verify who requested access.
 
 ## Connect another app
 
@@ -67,8 +71,10 @@ approve each message too, turn on **Settings > Permissions > Approve each questi
 - **The public address** is `https://<your Mac>.<tailnet>.ts.net`, with `:8443` or `:10000` when the
   earlier ports are in use. Grimoire never takes a port something else uses with `tailscale serve`,
   because Funnel would make it public. Anyone can open the sign-in page. Nobody gets further without a
-  code. Turning the switch off closes the address.
+  code. Turning the switch off closes the address. If you close it in Tailscale while Grimoire is
+  running, Settings detects the change within a minute. Turn **Public address** off and back on to reopen it.
 - **What an app reads** goes to that app and the company that runs it.
 
-Quitting Grimoire closes the public address, and opening it again brings the address back. After a crash the
-address stays up and leads nowhere until Grimoire runs again.
+Quitting Grimoire closes the public address. If the switch stays on, Grimoire opens it again at launch.
+After a crash or a failed shutdown, check Tailscale Funnel. Its route can stay open and forward traffic
+to anything that starts listening on local port 47623.
