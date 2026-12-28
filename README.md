@@ -1183,8 +1183,9 @@ cargo test -- --ignored          # live turns against the real codex and claude 
 cargo clippy --all-targets -- -D warnings
 ```
 
-GitHub Actions runs all of these on macOS for each push to main and each pull request, except the live
-CLI tests. `src-tauri/rust-toolchain.toml` pins the Rust version, so local clippy matches CI.
+GitHub Actions runs the frontend checks on Ubuntu and the Rust tests and clippy on macOS for each push
+to main and each pull request. Pull requests that do not change Rust inputs skip the macOS job, and CI
+skips the live CLI tests. `rust-toolchain.toml` pins the Rust version, so local clippy matches CI.
 
 ## License
 

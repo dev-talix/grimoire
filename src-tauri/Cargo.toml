@@ -9,7 +9,7 @@ repository = "https://github.com/dev-talix/grimoire"
 
 [lib]
 name = "grimoire_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+crate-type = ["rlib"]
 
 [build-dependencies]
 cc = "1"
