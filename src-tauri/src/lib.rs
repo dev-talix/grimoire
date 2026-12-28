@@ -41,6 +41,7 @@ mod onboarding;
 mod outputs;
 mod outside;
 mod permissions;
+mod point;
 mod providers;
 mod quick;
 mod recall;
@@ -63,6 +64,7 @@ mod workflows;
 mod telegram;
 mod whatsapp;
 
+use quick::Action;
 use db::{now_ms, Access, Agent, Avatar, Db, Message, Provider, Routine, Workflow, WorkflowStep};
 use routines::Scheduler;
 use runtime::Runtime;
@@ -494,6 +496,10 @@ struct Settings {
     /// Why the shortcut didn't register at launch. Read-only.
     #[serde(default, skip_deserializing)]
     quick_ask_error: Option<String>,
+    point_enabled: bool,
+    point_shortcut: String,
+    #[serde(default, skip_deserializing)]
+    point_error: Option<String>,
 }
 
 #[tauri::command]
@@ -521,9 +527,12 @@ fn get_settings(state: State<AppState>, quick: State<quick::Quick>) -> Result<Se
     Ok(Settings {
         claude_billing: state.db.setting(CLAUDE_BILLING)?.unwrap_or_else(|| "subscription".into()),
         dock_edge: state.db.setting(DOCK_EDGE)?.unwrap_or_else(|| "off".into()),
-        quick_ask_enabled: quick::enabled(&state.db),
-        quick_ask_shortcut: quick::shortcut_text(&state.db),
-        quick_ask_error: quick.error(),
+        quick_ask_enabled: Action::Ask.enabled(&state.db),
+        quick_ask_shortcut: Action::Ask.text(&state.db),
+        quick_ask_error: quick.ask.error(),
+        point_enabled: Action::Point.enabled(&state.db),
+        point_shortcut: Action::Point.text(&state.db),
+        point_error: quick.point.error(),
     })
 }
 
@@ -537,10 +546,17 @@ async fn save_settings(app: AppHandle, state: State<'_, AppState>, quick: State<
     }
     // First, so a shortcut another app holds fails the save before anything else changes. Only when
     // it changed, so a shortcut that failed at launch doesn't block saving the dock or billing.
-    if settings.quick_ask_enabled != quick::enabled(&state.db) || settings.quick_ask_shortcut.trim() != quick::shortcut_text(&state.db) {
-        quick.apply(&app, &state.db, settings.quick_ask_enabled, &settings.quick_ask_shortcut)?;
+    if settings.quick_ask_enabled != Action::Ask.enabled(&state.db) || settings.quick_ask_shortcut.trim() != Action::Ask.text(&state.db) {
+        quick.ask.apply(&app, &state.db, Action::Ask, settings.quick_ask_enabled, &settings.quick_ask_shortcut)?;
     }
+    if settings.point_enabled != Action::Point.enabled(&state.db) || settings.point_shortcut.trim() != Action::Point.text(&state.db) {
+        quick.point.apply(&app, &state.db, Action::Point, settings.point_enabled, &settings.point_shortcut)?;
+        tray::refresh(&app);
+    }
+    settings.point_shortcut = settings.point_shortcut.trim().into();
     settings.quick_ask_shortcut = settings.quick_ask_shortcut.trim().into();
+    settings.quick_ask_error = quick.ask.error();
+    settings.point_error = quick.point.error();
     let previous_billing = state.db.setting(CLAUDE_BILLING)?.unwrap_or_else(|| "subscription".into());
     state.db.set_setting(CLAUDE_BILLING, &settings.claude_billing)?;
     state.db.set_setting(DOCK_EDGE, &settings.dock_edge)?;
@@ -915,6 +931,10 @@ pub fn run() {
             let approvals = Arc::new(approvals::Approvals::default());
             app.manage(notify::Notifier::new(db.clone(), approvals.clone()));
             notify::install(app.handle());
+            let quick = quick::Quick::default();
+            quick.ask.install(app.handle(), &db, Action::Ask);
+            quick.point.install(app.handle(), &db, Action::Point);
+            app.manage(quick);
             tray::install(app.handle(), db.clone());
             background::install(app.handle(), db.clone(), windowless);
             permissions::install(app.handle().clone(), db.clone(), approvals.clone());
@@ -949,9 +969,6 @@ pub fn run() {
             // Rituals can fire as soon as the scheduler starts, so the approval gate and the tool socket
             // have to be up first.
             let scheduler = Scheduler::start(db.clone(), &runtime, &workflows, app.handle().clone());
-            let quick = quick::Quick::default();
-            quick.install(app.handle(), &db);
-            app.manage(quick);
             app.manage(rooms::Rooms::new(db.clone(), runtime.clone(), rooms::emitter(app.handle().clone())));
             app.manage(AppState { db, runtime, scheduler, workflows, dock: dock::Dock::default(), themes_dir, approvals, secrets });
             daily::install(app.handle());
@@ -1020,6 +1037,11 @@ pub fn run() {
             dock::dock_carry,
             dock::dock_hide,
             show_main,
+            point::point_info,
+            point::point_target,
+            point::point_capture,
+            point::point_finish,
+            point::point_cancel,
             quick::quick_hide,
             quick::quick_agent,
             quick::set_quick_agent,
@@ -1219,6 +1241,9 @@ pub fn run() {
         .on_window_event(|window, event| {
             if let (WindowEvent::Focused(true), "main") = (event, window.label()) {
                 tray::main_focused(window.app_handle());
+            }
+            if let (WindowEvent::Destroyed, point::LABEL) = (event, window.label()) {
+                voice::stop_dictation();
             }
             if let WindowEvent::CloseRequested { api, .. } = event {
                 let app = window.app_handle();

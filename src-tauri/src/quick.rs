@@ -2,13 +2,12 @@ use crate::db::Db;
 use crate::dock::Area;
 use crate::AppState;
 use std::sync::Mutex;
-use tauri::{AppHandle, LogicalPosition, Manager, State, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, LogicalPosition, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
 pub const LABEL: &str = "quick";
 pub const DEFAULT_SHORTCUT: &str = "CommandOrControl+Shift+Space";
-const SHORTCUT: &str = "quick_ask_shortcut";
-const ENABLED: &str = "quick_ask_enabled";
+pub const POINT_SHORTCUT: &str = "Alt+Space";
 /// The familiar Quick Ask last talked to, so it reopens on the same one.
 const AGENT: &str = "quick_ask_agent";
 const WIDTH: f64 = 420.0;
@@ -23,7 +22,7 @@ pub fn parse(text: &str) -> Result<Shortcut, String> {
     let shortcut: Shortcut = text.parse().map_err(|_| format!("Grimoire can't read the shortcut \"{text}\"."))?;
     let key = shortcut.key.to_string();
     if key.starts_with("Media") || key.starts_with("Audio") {
-        return Err("Media and volume keys can't open Quick Ask.".into());
+        return Err("Media and volume keys can't open a panel.".into());
     }
     if !shortcut.mods.intersects(tauri_plugin_global_shortcut::Modifiers::SUPER | tauri_plugin_global_shortcut::Modifiers::CONTROL | tauri_plugin_global_shortcut::Modifiers::ALT) {
         return Err("The shortcut needs Command, Control, or Option.".into());
@@ -31,12 +30,38 @@ pub fn parse(text: &str) -> Result<Shortcut, String> {
     Ok(shortcut)
 }
 
-pub fn shortcut_text(db: &Db) -> String {
-    db.setting(SHORTCUT).ok().flatten().unwrap_or_else(|| DEFAULT_SHORTCUT.into())
+#[derive(Clone, Copy)]
+pub enum Action {
+    Ask,
+    Point,
 }
 
-pub fn enabled(db: &Db) -> bool {
-    db.setting(ENABLED).ok().flatten().as_deref() != Some("off")
+impl Action {
+    fn keys(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Self::Ask => ("quick_ask_enabled", "quick_ask_shortcut", DEFAULT_SHORTCUT),
+            Self::Point => ("point_enabled", "point_shortcut", POINT_SHORTCUT),
+        }
+    }
+
+    pub fn text(self, db: &Db) -> String {
+        let (_, key, default) = self.keys();
+        db.setting(key).ok().flatten().unwrap_or_else(|| default.into())
+    }
+
+    pub fn enabled(self, db: &Db) -> bool {
+        db.setting(self.keys().0).ok().flatten().as_deref() != Some("off")
+    }
+
+    pub fn open(self, app: &AppHandle) {
+        let result = match self {
+            Self::Ask => toggle(app),
+            Self::Point => crate::point::toggle(app),
+        };
+        if let Err(e) = result {
+            eprintln!("Couldn't open the chat panel: {e}");
+        }
+    }
 }
 
 /// Centered across the screen, with the panel's middle on the upper third line, kept on screen.
@@ -48,27 +73,33 @@ pub fn place(area: Area, width: f64, height: f64) -> (f64, f64) {
 
 #[derive(Default)]
 pub struct Quick {
+    pub ask: Binding,
+    pub point: Binding,
+}
+
+#[derive(Default)]
+pub struct Binding {
     current: Mutex<Option<Shortcut>>,
     /// Why the saved shortcut didn't register at launch, shown in Settings until a save works.
     error: Mutex<Option<String>>,
 }
 
-impl Quick {
+impl Binding {
     pub fn error(&self) -> Option<String> {
         self.error.lock().ok().and_then(|e| e.clone())
     }
 
-    /// Registers the saved shortcut at launch. A failure leaves Quick Ask off and says why in Settings.
-    pub fn install(&self, app: &AppHandle, db: &Db) {
-        if !enabled(db) {
+    /// Keep a failed registration visible in Settings without disabling the menu item.
+    pub fn install(&self, app: &AppHandle, db: &Db, action: Action) {
+        if !action.enabled(db) {
             return;
         }
-        let text = shortcut_text(db);
-        let result = parse(&text).and_then(|shortcut| register(app, shortcut, &text).map(|_| shortcut));
+        let text = action.text(db);
+        let result = parse(&text).and_then(|shortcut| register(app, shortcut, &text, action).map(|_| shortcut));
         match result {
             Ok(shortcut) => *self.current.lock().unwrap_or_else(|e| e.into_inner()) = Some(shortcut),
             Err(e) => {
-                eprintln!("Quick Ask is off: {e}");
+                eprintln!("Shortcut is off: {e}");
                 *self.error.lock().unwrap_or_else(|e| e.into_inner()) = Some(e);
             }
         }
@@ -76,7 +107,7 @@ impl Quick {
 
     /// Swaps in the new shortcut, or turns it off, then saves. If the new one won't register,
     /// the old one goes back and nothing is saved.
-    pub fn apply(&self, app: &AppHandle, db: &Db, on: bool, text: &str) -> Result<(), String> {
+    pub fn apply(&self, app: &AppHandle, db: &Db, action: Action, on: bool, text: &str) -> Result<(), String> {
         let text = text.trim();
         let parsed = parse(text)?;
         let next = on.then_some(parsed);
@@ -85,7 +116,7 @@ impl Quick {
             // Take the new shortcut before letting go of the old one, so a refused shortcut leaves
             // the working one in place.
             if let Some(new) = next {
-                register(app, new, text)?;
+                register(app, new, text, action)?;
             }
             if let Some(old) = *current {
                 if let Err(e) = app.global_shortcut().unregister(old) {
@@ -97,29 +128,27 @@ impl Quick {
             }
             *current = next;
         }
-        db.set_setting(SHORTCUT, text)?;
-        db.set_setting(ENABLED, if on { "on" } else { "off" })?;
+        let (enabled, shortcut, _) = action.keys();
+        db.set_setting(shortcut, text)?;
+        db.set_setting(enabled, if on { "on" } else { "off" })?;
         *self.error.lock().map_err(|e| e.to_string())? = None;
         Ok(())
     }
 }
 
-fn register(app: &AppHandle, shortcut: Shortcut, text: &str) -> Result<(), String> {
+fn register(app: &AppHandle, shortcut: Shortcut, text: &str, action: Action) -> Result<(), String> {
     app.global_shortcut()
-        .on_shortcut(shortcut, |app, _, event| {
+        .on_shortcut(shortcut, move |app, _, event| {
             if event.state == ShortcutState::Pressed {
-                if let Err(e) = toggle(app) {
-                    eprintln!("Quick Ask couldn't open: {e}");
-                }
+                action.open(app);
             }
         })
         .map_err(|e| format!("Grimoire couldn't use {text}. Another app may already use it. ({e})"))
 }
 
-/// Shows the panel on the screen with the pointer, or hides it when it's already in front.
-fn toggle(app: &AppHandle) -> Result<(), String> {
-    let window = match app.get_webview_window(LABEL) {
-        Some(window) => window,
+fn panel(app: &AppHandle) -> Result<WebviewWindow, String> {
+    match app.get_webview_window(LABEL) {
+        Some(window) => Ok(window),
         None => WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("index.html".into()))
             .title("Quick Ask")
             .inner_size(WIDTH, HEIGHT)
@@ -134,8 +163,23 @@ fn toggle(app: &AppHandle) -> Result<(), String> {
             .disable_drag_drop_handler()
             .visible(false)
             .build()
-            .map_err(|e| e.to_string())?,
-    };
+            .map_err(|e| e.to_string()),
+    }
+}
+
+pub fn show_selection(app: &AppHandle, area: Area, x: f64, y: f64, agent: &str) -> Result<(), String> {
+    let window = panel(app)?;
+    let left = area.x + x.clamp(0.0, (area.width - WIDTH).max(0.0));
+    let top = area.y + y.clamp(0.0, (area.height - HEIGHT).max(0.0));
+    window.set_position(LogicalPosition::new(left, top)).map_err(|e| e.to_string())?;
+    // A new page reads the saved familiar. An already open page may be showing the inbox.
+    window.emit_to(LABEL, "point_sent", agent).map_err(|e| e.to_string())?;
+    window.show().and_then(|()| window.set_focus()).map_err(|e| e.to_string())
+}
+
+/// Shows the panel on the screen with the pointer, or hides it when it's already in front.
+fn toggle(app: &AppHandle) -> Result<(), String> {
+    let window = panel(app)?;
     if window.is_visible().unwrap_or(false) && window.is_focused().unwrap_or(false) {
         return window.hide().map_err(|e| e.to_string());
     }
@@ -212,9 +256,11 @@ mod tests {
     #[test]
     fn defaults_to_on_with_the_standard_shortcut() {
         let db = Db::open_in_memory().unwrap();
-        assert!(enabled(&db));
-        assert_eq!(shortcut_text(&db), DEFAULT_SHORTCUT);
-        db.set_setting(ENABLED, "off").unwrap();
-        assert!(!enabled(&db));
+        assert!(Action::Ask.enabled(&db));
+        assert_eq!(Action::Ask.text(&db), DEFAULT_SHORTCUT);
+        db.set_setting("quick_ask_enabled", "off").unwrap();
+        assert!(!Action::Ask.enabled(&db));
+        assert!(Action::Point.enabled(&db));
+        assert_eq!(parse(&Action::Point.text(&db)).unwrap(), parse("Option+Space").unwrap());
     }
 }

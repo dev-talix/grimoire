@@ -9,7 +9,7 @@ const MIC_KEY = "grimoire.call.mic";
 const voiceKey = (agentId: string) => `grimoire.call.voice.${agentId}`;
 
 /** One thing said: empty when nobody spoke, null when it was cancelled. */
-const listenOnce = (mic: string) =>
+export const listenOnce = (mic = localStorage.getItem(MIC_KEY) ?? "") =>
   new Promise<string | null>((resolve, reject) => {
     const heard = new Channel<{ Ok: string | null } | { Err: string }>((said) => ("Ok" in said ? resolve(said.Ok) : reject(said.Err)));
     invoke("call_listen", { mic: mic || null, heard }).catch(reject);

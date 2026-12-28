@@ -63,7 +63,7 @@ static MIC: Mutex<()> = Mutex::const_new(());
 
 /// What a call is doing now.
 enum Now {
-    Listening(mpsc::UnboundedSender<Cue>),
+    Listening(String, mpsc::UnboundedSender<Cue>),
     Speaking(Retained<AVSpeechSynthesizer>, Retained<Speech>),
 }
 
@@ -75,7 +75,7 @@ thread_local! {
 /// Stops what the call is doing, and starts keeping track of `next`.
 fn switch(next: Option<Now>) {
     match NOW.replace(next) {
-        Some(Now::Listening(cues)) => drop(cues.send(Cue::Cancel)),
+        Some(Now::Listening(_, cues)) => drop(cues.send(Cue::Cancel)),
         Some(Now::Speaking(speaker, speech)) => {
             unsafe {
                 speaker.setDelegate(None);
@@ -351,12 +351,29 @@ pub async fn call_sound() -> Result<Sound, String> {
 
 /// Listens until one thing is said, and sends it once: empty when nobody spoke, and null when it was cancelled.
 #[tauri::command]
-pub fn call_listen(mic: Option<String>, heard: Channel<Result<Option<String>, String>>) {
+pub fn call_listen(window: tauri::WebviewWindow, mic: Option<String>, heard: Channel<Result<Option<String>, String>>) -> Result<(), String> {
+    // A question dictated in the picker must not take the microphone away from a call.
+    if window.label() == crate::point::LABEL && NOW.with_borrow(|now| match now {
+        Some(Now::Listening(_, cues)) => !cues.is_closed(),
+        // SAFETY: commands and the synthesizer are on the main thread.
+        Some(Now::Speaking(speaker, _)) => unsafe { speaker.isSpeaking() },
+        None => false,
+    }) {
+        return Err("Finish your voice call before dictating a question.".into());
+    }
     let (cues, cued) = mpsc::unbounded_channel();
-    switch(Some(Now::Listening(cues)));
+    switch(Some(Now::Listening(window.label().into(), cues)));
     tauri::async_runtime::spawn(async move {
         let _ = heard.send(listen(mic, cued).await);
     });
+    Ok(())
+}
+
+/// Closing a picker by shortcut or Escape must stop only its own microphone.
+pub fn stop_dictation() {
+    if NOW.with_borrow(|now| matches!(now, Some(Now::Listening(owner, _)) if owner == crate::point::LABEL)) {
+        switch(None);
+    }
 }
 
 async fn listen(mic: Option<String>, cued: mpsc::UnboundedReceiver<Cue>) -> Result<Option<String>, String> {
@@ -379,10 +396,12 @@ async fn listen(mic: Option<String>, cued: mpsc::UnboundedReceiver<Cue>) -> Resu
 
 /// Ends what's being said right away, instead of after a pause.
 #[tauri::command]
-pub fn call_send_now() {
+pub fn call_send_now(window: tauri::WebviewWindow) {
     NOW.with_borrow(|now| {
-        if let Some(Now::Listening(cues)) = now {
-            let _ = cues.send(Cue::SendNow);
+        if let Some(Now::Listening(owner, cues)) = now {
+            if owner == window.label() {
+                let _ = cues.send(Cue::SendNow);
+            }
         }
     });
 }
@@ -419,6 +438,18 @@ pub fn hang_up(app: &AppHandle) {
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    #[test]
+    fn closing_the_picker_cancels_only_its_own_dictation() {
+        let (mic, mut cues) = mpsc::unbounded_channel();
+        switch(Some(Now::Listening("main".into(), mic)));
+        stop_dictation();
+        assert!(matches!(cues.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
+        let (mic, mut cues) = mpsc::unbounded_channel();
+        switch(Some(Now::Listening(crate::point::LABEL.into(), mic)));
+        stop_dictation();
+        assert!(matches!(cues.try_recv(), Ok(Cue::Cancel)));
+    }
 
     #[tokio::test(start_paused = true)]
     async fn a_pause_ends_what_is_said() {

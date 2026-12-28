@@ -1,0 +1,210 @@
+html.point-window,
+html.point-window body,
+html.point-window #root {
+  background: transparent;
+  overflow: hidden;
+}
+
+.point, .point-canvas {
+  position: fixed;
+  inset: 0;
+}
+
+.point-canvas {
+  /* A nearly transparent fill makes the entire window hit-testable on macOS. */
+  background: rgb(0 0 0 / 0.006);
+}
+
+.point-canvas.picking {
+  cursor: none;
+}
+
+.point-canvas.dragging {
+  cursor: crosshair;
+}
+
+/* Command-click can select the content directly behind an earlier label or the bar. */
+.point-canvas.picking ~ .point-bar,
+.point-canvas.picking ~ .point-source.locked {
+  pointer-events: none;
+  opacity: 0;
+}
+
+.point-still, .point-box, .point-pointer, .point-hint, .point-source, .point-bar, .point-notice {
+  position: absolute;
+  pointer-events: none;
+}
+
+.point-box {
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--agent) 16%, transparent);
+  box-shadow: inset 0 0 0 1.5px var(--agent), 0 0 0 1px rgb(255 255 255 / 0.4);
+}
+
+.point-box.locked {
+  box-shadow: inset 0 0 0 2px var(--agent), 0 0 0 1px rgb(0 0 0 / 0.22);
+}
+
+.point-pointer {
+  z-index: 3;
+  width: 24px;
+  height: 24px;
+  transform: translate(-2px, -2px);
+  filter: drop-shadow(0 1px 2px rgb(0 0 0 / 0.45));
+}
+
+.point-hint, .point-source, .point-notice, .point-bar form, .point-caption {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--surface);
+  box-shadow: var(--shadow-popover);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+}
+
+.point-hint {
+  z-index: 3;
+  border: 0;
+  box-shadow: none;
+  background: none;
+}
+
+.point-hint span {
+  color: var(--agent-ink);
+  background: var(--agent);
+  font-weight: 600;
+  border-radius: var(--radius-pill);
+  font-size: 13px;
+  padding: 2px 9px;
+  box-shadow: var(--shadow-raised);
+}
+
+.point-source {
+  height: 33px;
+  max-width: 360px;
+  padding: 0 10px;
+  border-radius: 10px;
+  font-size: 13px;
+}
+
+.point-source img {
+  width: 20px;
+  height: 20px;
+}
+
+.point-source strong, .point-source span {
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.point-source strong {
+  max-width: 155px;
+  flex-shrink: 0;
+}
+
+.point-source span {
+  color: var(--muted);
+}
+
+.point-source.locked {
+  z-index: 1;
+  pointer-events: auto;
+  padding-right: 4px;
+}
+
+.point-source button {
+  padding: 0;
+  height: 24px;
+  width: 24px;
+  flex: none;
+  border-radius: 50%;
+  color: var(--muted);
+}
+
+.point-source button:hover {
+  background: var(--raised);
+}
+
+.point-source svg {
+  width: 14px;
+}
+
+.point-bar {
+  z-index: 2;
+  width: min(416px, calc(100% - 16px));
+  pointer-events: auto;
+}
+
+.point-bar form {
+  padding: 7px 10px;
+  min-height: 52px;
+  box-shadow: var(--shadow-dialog);
+  border-color: color-mix(in srgb, var(--agent) 36%, var(--line));
+}
+
+.point-bar label {
+  position: relative;
+  display: flex;
+  border-radius: 50%;
+}
+
+.point-bar label:focus-within {
+  outline: 2px solid var(--accent);
+}
+
+.point-bar select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.point-bar input {
+  padding: 0 4px;
+  font-size: 16px;
+  min-width: 0;
+  flex: 1;
+  background: none;
+  border: 0;
+  outline: none;
+  box-shadow: none;
+}
+
+.point-bar form:focus-within {
+  border-color: var(--agent);
+}
+
+.point-caption {
+  width: fit-content;
+  max-width: 100%;
+  padding: 4px 10px;
+  margin: 5px auto 0;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.point-notice {
+  z-index: 3;
+  pointer-events: auto;
+  padding: 6px 8px 6px 16px;
+  bottom: 18px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: calc(100% - 32px);
+  border-radius: var(--radius-dialog);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .point-bar form {
+    animation: point-open var(--dur-base) var(--ease-out);
+    transform-origin: left center;
+  }
+
+  @keyframes point-open {
+    from { opacity: 0; transform: scale(0.86); }
+  }
+}

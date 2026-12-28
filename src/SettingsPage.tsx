@@ -33,10 +33,44 @@ const APP_ICONS: { value: AppIconSetting; label: string; art: string[] }[] = [
   { value: "night", label: "Night", art: [nightIcon] },
 ];
 
+function ShortcutRow(props: { name: string; value: string; onChange: (value: string) => void }) {
+  const [recording, setRecording] = createSignal(false);
+  const recordShortcut = (e: KeyboardEvent) => {
+    if (!recording() || e.key === "Tab") return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.key === "Escape") return setRecording(false);
+    const next = shortcutFromKey(e);
+    if (!next) return;
+    setRecording(false);
+    if (next !== props.value) props.onChange(next);
+  };
+
+  return (
+    <div class="list-row settings-row">
+      <div class="list-main">
+        <div class="list-title">Shortcut</div>
+      </div>
+      <button
+        type="button"
+        class={["ghost small quick-shortcut", { recording: recording() }]}
+        aria-label={recording() ? "Press the new shortcut, or Escape to cancel" : `${props.name} shortcut ${shortcutLabel(props.value)}. Click to change`}
+        onClick={() => setRecording(true)}
+        onKeyDown={recordShortcut}
+        onBlur={() => setRecording(false)}
+      >
+        {recording() ? "Press keys" : shortcutLabel(props.value)}
+      </button>
+    </div>
+  );
+}
+
 function GeneralSettings(props: { agents: Agent[] }) {
   const [settings, setSettings] = createSignal<Settings>({
     claudeBilling: "subscription",
     dockEdge: "off",
+    pointEnabled: true,
+    pointShortcut: "Alt+Space",
     quickAskEnabled: true,
     quickAskShortcut: "CommandOrControl+Shift+Space",
   });
@@ -82,17 +116,7 @@ function GeneralSettings(props: { agents: Agent[] }) {
   };
 
   const [quickError, setQuickError] = createSignal("");
-  const [recording, setRecording] = createSignal(false);
-  const recordShortcut = (e: KeyboardEvent) => {
-    if (!recording() || e.key === "Tab") return;
-    e.preventDefault();
-    e.stopPropagation();
-    if (e.key === "Escape") return setRecording(false);
-    const next = shortcutFromKey(e);
-    if (!next) return;
-    setRecording(false);
-    if (next !== settings().quickAskShortcut) void saveSetting({ quickAskShortcut: next }, setQuickError);
-  };
+  const [pointError, setPointError] = createSignal("");
 
   const appVersion = createFetch(() => null, getVersion);
 
@@ -167,26 +191,34 @@ function GeneralSettings(props: { agents: Agent[] }) {
               onChange={(on) => void saveSetting({ quickAskEnabled: on }, setQuickError)}
             />
           </div>
-          <div class="list-row settings-row">
-            <div class="list-main">
-              <div class="list-title">Shortcut</div>
-            </div>
-            <button
-              type="button"
-              class={["ghost small quick-shortcut", { recording: recording() }]}
-              aria-label={recording() ? "Press the new shortcut, or Escape to cancel" : `Shortcut ${shortcutLabel(settings().quickAskShortcut)}. Click to change`}
-              onClick={() => setRecording(true)}
-              onKeyDown={recordShortcut}
-              onBlur={() => setRecording(false)}
-            >
-              {recording() ? "Press keys" : shortcutLabel(settings().quickAskShortcut)}
-            </button>
-          </div>
+          <ShortcutRow name="Quick Ask" value={settings().quickAskShortcut} onChange={(quickAskShortcut) => void saveSetting({ quickAskShortcut }, setQuickError)} />
         </div>
         <p class="hint settings-footnote">
           Use Command, Control, or Option with another key. Grimoire needs no Accessibility or Input Monitoring permission for this. Shortcuts macOS keeps for itself, like ⌘Space for Spotlight, never reach Grimoire.
         </p>
         <Show when={quickError() || settings().quickAskError}>
+          {(message) => <div class="error-box settings-error">{message()}</div>}
+        </Show>
+
+        <h2 class="section-title">Point and Chat</h2>
+        <div class="list">
+          <div class="list-row settings-row">
+            <div class="list-main">
+              <div class="list-title">Open Point and Chat with a shortcut</div>
+              <p class="settings-detail">Point at something on your screen and ask a familiar about it. You can also start from the menu bar.</p>
+            </div>
+            <Toggle
+              label="Open Point and Chat with a shortcut"
+              checked={settings().pointEnabled}
+              onChange={(pointEnabled) => void saveSetting({ pointEnabled }, setPointError)}
+            />
+          </div>
+          <ShortcutRow name="Point and Chat" value={settings().pointShortcut} onChange={(pointShortcut) => void saveSetting({ pointShortcut }, setPointError)} />
+        </div>
+        <p class="hint settings-footnote">
+          Allow Accessibility for automatic selection and Screen Recording for images. Only the selections you send go to your familiar.
+        </p>
+        <Show when={pointError() || settings().pointError}>
           {(message) => <div class="error-box settings-error">{message()}</div>}
         </Show>
 
