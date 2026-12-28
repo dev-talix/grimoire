@@ -301,19 +301,42 @@ struct TailscaleCli;
 impl Tailnet for TailscaleCli {
     fn status(&self) -> BoxFuture<'_, Result<Option<String>, NoCli>> {
         Box::pin(async {
-            let program = find_tailscale(Path::new(TAILSCALE_APP), Path::new(TAILSCALE_CLI), signed_by_tailscale).await?;
-            let mut command = tokio::process::Command::new(&program);
-            command
-                .args(["status", "--json"])
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::null())
-                .kill_on_drop(true);
-            let Ok(Ok(output)) = tokio::time::timeout(TAILSCALE_TIMEOUT, command.output()).await else { return Ok(None) };
-            let text = String::from_utf8_lossy(&output.stdout).into_owned();
+            let text = run_tailscale(&["status", "--json"], TAILSCALE_TIMEOUT).await?.out;
             Ok(parse_status(&text).is_some().then_some(text))
         })
     }
+}
+
+/// What a run of Tailscale's CLI printed, and whether it finished without an error.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Ran {
+    pub ok: bool,
+    pub out: String,
+    pub err: String,
+}
+
+/// Runs the Tailscale app's own CLI. One still going after `wait` is stopped and counts as failed, with
+/// what it had printed by then.
+pub(crate) async fn run_tailscale(args: &[&str], wait: Duration) -> Result<Ran, NoCli> {
+    let program = find_tailscale(Path::new(TAILSCALE_APP), Path::new(TAILSCALE_CLI), signed_by_tailscale).await?;
+    let mut command = tokio::process::Command::new(&program);
+    command
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    let Ok(mut child) = command.spawn() else { return Ok(Ran::default()) };
+    let (Some(mut stdout), Some(mut stderr)) = (child.stdout.take(), child.stderr.take()) else { return Ok(Ran::default()) };
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let ok = tokio::time::timeout(wait, async {
+        let _ = tokio::join!(stdout.read_to_end(&mut out), stderr.read_to_end(&mut err));
+        child.wait().await.is_ok_and(|status| status.success())
+    })
+    .await
+    .unwrap_or(false);
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    Ok(Ran { ok, out: text(&out), err: text(&err) })
 }
 
 /// What the person typed for the other Mac: a Tailscale IP or MagicDNS name, maybe with a port.

@@ -179,6 +179,41 @@ export interface PhonePairingCode {
   error: string | null;
 }
 
+/** What an outside app may do. Each level includes the ones before it. */
+export type OutsideAccess = "read" | "message" | "full";
+
+/** An app outside Grimoire that's signed in to reach this Mac's familiars. */
+export interface OutsideApp {
+  id: string;
+  name: string;
+  /** Where its sign-in went back to, like grok.com. */
+  host: string;
+  access: OutsideAccess;
+  createdAt: number;
+  expiresAt: number;
+  lastSeen: number | null;
+}
+
+export interface OutsideStatus {
+  on: boolean;
+  public: boolean;
+  /** The public MCP address, once it's open. */
+  publicUrl: string | null;
+  /** The MCP address for apps on this Mac, while the server listens. */
+  localUrl: string | null;
+  problem: string | null;
+  /** Tailscale's page for turning Funnel on, when that's the problem. */
+  problemLink: string | null;
+  codeExpiresAt: number | null;
+  apps: OutsideApp[];
+}
+
+/** A one-time code that lets one outside app sign in. */
+export interface OutsideCode {
+  code: string;
+  expiresAt: number;
+}
+
 /** The Telegram bot that reaches this Mac's familiars, and who it answers to. */
 export interface TelegramStatus {
   enabled: boolean;
@@ -992,6 +1027,11 @@ export const api = {
   companionLinkedChat: (phoneId: string, enabled: boolean) => invoke<void>("companion_linked_chat", { phoneId, enabled }),
   companionShareBrief: (phoneId: string, enabled: boolean) => invoke<void>("companion_share_brief", { phoneId, enabled }),
   companionRemove: (phoneId: string) => invoke<void>("companion_remove", { phoneId }),
+  outsideStatus: () => invoke<OutsideStatus>("outside_status"),
+  outsideSetOn: (on: boolean) => invoke<void>("outside_set_on", { on }),
+  outsideSetPublic: (on: boolean) => invoke<void>("outside_set_public", { on }),
+  outsideCode: (access: OutsideAccess) => invoke<OutsideCode>("outside_code", { access }),
+  outsideRemove: (appId: string) => invoke<void>("outside_remove", { appId }),
   telegramStatus: () => invoke<TelegramStatus>("telegram_status"),
   telegramSetToken: (token: string) => invoke<TelegramStatus>("telegram_set_token", { token }),
   telegramForgetToken: () => invoke<TelegramStatus>("telegram_forget_token"),
@@ -1078,7 +1118,7 @@ export function createFetch<S, T>(source: () => S, fetch: (source: S) => Promise
 }
 
 export function onEvent<T>(
-  name: "routines_changed" | "workflow_progress" | "workflows_changed" | "themes_changed" | "covens_changed" | "memory_changed" | "vault_changed" | "approval_requested" | "approval_closed" | "agent_model" | "agents_changed" | "open_agent" | "dock_edge" | "dock_pointer" | "dock_hidden" | "chats_changed" | "budgets_changed" | "side_message" | "side_delta" | "inbox_changed" | "ledger_changed" | "helpers_changed" | "drafts_changed" | "handoffs_changed" | "links_changed" | "link_reload" | "companion_changed" | "browser_changed" | "browser_frame" | "connectors_changed" | "rooms_changed" | "room_message" | "room_delta" | "room_floor" | "telegram_changed" | "checkins_changed" | "skills_changed" | "call_ended",
+  name: "routines_changed" | "workflow_progress" | "workflows_changed" | "themes_changed" | "covens_changed" | "memory_changed" | "vault_changed" | "approval_requested" | "approval_closed" | "agent_model" | "agents_changed" | "open_agent" | "dock_edge" | "dock_pointer" | "dock_hidden" | "chats_changed" | "budgets_changed" | "side_message" | "side_delta" | "inbox_changed" | "ledger_changed" | "helpers_changed" | "drafts_changed" | "handoffs_changed" | "links_changed" | "link_reload" | "companion_changed" | "outside_changed" | "browser_changed" | "browser_frame" | "connectors_changed" | "rooms_changed" | "room_message" | "room_delta" | "room_floor" | "telegram_changed" | "checkins_changed" | "skills_changed" | "call_ended",
   handler: (payload: T) => void,
 ) {
   return listen<T>(name, (e) => handler(e.payload));

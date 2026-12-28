@@ -844,6 +844,7 @@ async fn handle_connection(stream: UnixStream, ctx: Arc<Context>) {
                 let checked = crate::helpers::check_lane(&ctx.db, lane, &request.tool)
                     .and_then(|()| crate::rooms::check_lane(lane, &request.tool))
                     .and_then(|()| crate::checkins::check_lane(lane, &request.tool))
+                    .and_then(|()| crate::outside::check_lane(&ctx.db, lane, &request.tool))
                     .and_then(|()| crate::chief::check_delegation(&ctx.db, &request.agent, &request.tool, &request.arguments));
                 let result = if let Err(e) = checked {
                     Err(e)

@@ -966,7 +966,7 @@ pub fn incoming(
         let _hold = hold;
         if let Some(approval) = approval {
             if familiars.approve(approval).await == Decision::Deny {
-                let _ = deny_incoming(&db, &chat_id, &here_name, handoff, &asker, &message);
+                let _ = refuse(&db, &chat_id, handoff, &asker, &message, "The person didn't allow this.");
                 familiars.changed();
                 return TurnOutcome::Failed(format!("The person didn't let {here_name} take this. Carry on without it."));
             }
@@ -976,12 +976,13 @@ pub fn incoming(
     Ok((chat, turn))
 }
 
-/// Keeps a denied request from a linked Mac in its conversation and the handoffs list, as failed.
-fn deny_incoming(db: &Db, chat: &str, target_name: &str, handoff: i64, asker: &str, message: &str) -> Result<(), String> {
+/// Keeps a request from a linked Mac or an outside app that never ran in its conversation and the handoffs
+/// list, as failed, with `why`.
+pub(crate) fn refuse(db: &Db, chat: &str, handoff: i64, asker: &str, message: &str, why: &str) -> Result<(), String> {
     crate::handoffs::set(db, handoff, crate::handoffs::Status::Failed)?;
-    let target = side::get(db, chat)?.map(|c| c.target_id).ok_or_else(|| format!("{target_name}'s conversation is gone."))?;
+    let target = side::get(db, chat)?.map(|c| c.target_id).ok_or("That conversation is gone.")?;
     db.insert_message_in(chat, &target, "user", message, "done", Some(&format!("From {asker}")))?;
-    db.insert_message_in(chat, &target, "error", "The person didn't allow this.", "done", None)?;
+    db.insert_message_in(chat, &target, "error", why, "done", None)?;
     Ok(())
 }
 

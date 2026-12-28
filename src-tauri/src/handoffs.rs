@@ -261,6 +261,24 @@ pub fn sent(db: &Db, id: i64) -> Result<Option<Sent>, String> {
     })
 }
 
+/// Where the latest request in a side conversation stands.
+pub fn latest(db: &Db, chat_id: &str) -> Result<Option<Status>, String> {
+    let status = db.with(|c| c.query_row("SELECT status FROM handoffs WHERE chat_id = ?1 ORDER BY id DESC LIMIT 1", params![chat_id], |r| r.get::<_, String>(0)).optional())?;
+    Ok(status.map(|status| Status::parse(&status)))
+}
+
+/// The side conversations of the unfinished requests `asker` on `peer` sent here, or anyone on `peer`.
+pub fn running_for(db: &Db, peer: &str, asker: Option<&str>) -> Result<Vec<String>, String> {
+    db.with(|c| {
+        let mut stmt = c.prepare(
+            "SELECT c.id FROM handoffs h JOIN chats c ON c.id = h.chat_id
+             WHERE h.status IN ('waiting', 'accepted') AND c.remote_peer = ?1 AND (?2 IS NULL OR c.remote_asker = ?2)",
+        )?;
+        let rows = stmt.query_map(params![peer, asker], |r| r.get(0))?;
+        rows.collect()
+    })
+}
+
 /// Moves one request on to `status`.
 pub fn set(db: &Db, id: i64, status: Status) -> Result<(), String> {
     db.with(|c| c.execute("UPDATE handoffs SET status = ?2 WHERE id = ?1", params![id, status.as_str()]).map(|_| ()))
@@ -374,6 +392,12 @@ pub fn list(db: &Db, limit: usize) -> Result<Vec<Handoff>, String> {
         .map(|row| {
             let mac = Some(row.mac.clone().unwrap_or_else(|| "a linked Mac".into()));
             let ((from_name, from_id, from_mac), (to_name, to_id, to_mac), chat_id) = match (row.chat_id, row.remote_peer) {
+                // Sent here by an outside app, which lives on no Mac.
+                (Some(chat), Some(peer)) if peer == crate::outside::PEER => {
+                    let from = crate::link::remote_id(&peer, &row.remote_asker.unwrap_or_default());
+                    let (to_name, to_id) = local(row.agent_id);
+                    ((format!("{} (outside app)", row.remote_name.unwrap_or_default()), from, None), (to_name, to_id, None), chat)
+                }
                 // Asked here by a familiar on a linked Mac.
                 (Some(chat), Some(peer)) => {
                     let from = crate::link::remote_id(&peer, &row.remote_asker.unwrap_or_default());

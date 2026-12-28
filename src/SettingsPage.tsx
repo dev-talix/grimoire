@@ -10,8 +10,9 @@ import { BackgroundSection } from "./BackgroundSettings";
 import { appIcon, readMode, setAppIcon, setMode, type AppIconSetting, type ModeSetting } from "./themeStore";
 import nightIcon from "./assets/icon-night.svg";
 import paperIcon from "./assets/icon-paper.svg";
-import { BarsIcon, BellIcon, ChannelIcon, CloseIcon, DownloadIcon, GearIcon, LinkIcon, PaletteIcon, PhoneIcon, PlugIcon, KeyIcon, ScrollIcon, ShieldIcon, VaultIcon } from "./icons";
+import { BarsIcon, BellIcon, ChannelIcon, CloseIcon, DownloadIcon, GearIcon, LinkIcon, PaletteIcon, PhoneIcon, PlugIcon, KeyIcon, ScrollIcon, ShieldIcon, TalkIcon, VaultIcon } from "./icons";
 import LinkedMacsPage from "./LinkedMacsPage";
+import OutsidePage from "./OutsidePage";
 import PhonePage from "./PhonePage";
 import { shortcutFromKey, shortcutLabel } from "./quick";
 import NotificationsPage from "./NotificationsPage";
@@ -297,7 +298,7 @@ function AppearanceSettings() {
   );
 }
 
-export type SettingsSection = "general" | "models" | "appearance" | "notifications" | "vault" | "connectors" | "permissions" | "links" | "phone" | "usage" | "updates" | "channels" | "skills";
+export type SettingsSection = "general" | "models" | "appearance" | "notifications" | "vault" | "connectors" | "permissions" | "links" | "phone" | "usage" | "updates" | "channels" | "outside" | "skills";
 
 /** The sections, with words the ⌘K palette also finds them by. */
 export const SETTINGS_SECTIONS: { id: SettingsSection; label: string; icon: () => JSX.Element; keywords: string }[] = [
@@ -313,12 +314,13 @@ export const SETTINGS_SECTIONS: { id: SettingsSection; label: string; icon: () =
   { id: "usage", label: "Usage", icon: BarsIcon, keywords: "tokens plan limits rate" },
   { id: "updates", label: "Updates", icon: DownloadIcon, keywords: "version release download" },
   { id: "channels", label: "Channels", icon: ChannelIcon, keywords: "gmail slack daily brief telegram bot botfather discord whatsapp chat messages away alerts" },
+  { id: "outside", label: "Outside agents", icon: TalkIcon, keywords: "grok bot grokbot claude code mcp server oauth public address tailscale funnel api apps" },
   { id: "skills", label: "Skills", icon: ScrollIcon, keywords: "skill.md agent skills instructions procedures github import" },
 ];
 
 const SETTINGS_GROUPS: { label: string; ids: SettingsSection[] }[] = [
   { label: "Workspace", ids: ["general", "models", "usage", "skills"] },
-  { label: "Connections", ids: ["connectors", "channels", "links", "phone", "vault"] },
+  { label: "Connections", ids: ["connectors", "channels", "outside", "links", "phone", "vault"] },
   { label: "Preferences", ids: ["appearance", "notifications", "permissions", "updates"] },
 ];
 
@@ -435,6 +437,9 @@ export default function SettingsPage(props: { section?: SettingsSection; agents:
             <Loading fallback={<p role="status">Loading…</p>}>
               <ChannelsPage />
             </Loading>
+          </Match>
+          <Match when={section() === "outside"}>
+            <OutsidePage />
           </Match>
           <Match when={section() === "skills"}>
             <Loading fallback={<p role="status">Loading…</p>}>

@@ -906,7 +906,7 @@ pub(crate) fn base64url(bytes: &[u8]) -> String {
 }
 
 /// The S256 PKCE challenge for a verifier (RFC 7636).
-fn code_challenge(verifier: &str) -> String {
+pub(crate) fn code_challenge(verifier: &str) -> String {
     use sha2::{Digest, Sha256};
     base64url(&Sha256::digest(verifier.as_bytes()))
 }
