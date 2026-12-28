@@ -326,7 +326,6 @@ impl Claude {
         processes.insert(id.clone(), process.clone());
 
         let agent_id = id.clone();
-        let familiar = agent.id.clone();
         let workspace_only = agent.access == Access::Workspace;
         let registry = self.processes.clone();
         let reader = process.clone();
@@ -342,7 +341,7 @@ impl Claude {
                     continue;
                 }
                 if value["type"] == "control_request" && value["request"]["callback_id"] == BASH_HOOK {
-                    let (agent, process, lane) = (familiar.clone(), reader.clone(), agent_id.clone());
+                    let (process, lane) = (reader.clone(), agent_id.clone());
                     let (waiting, gone) = oneshot::channel();
                     asked.retain(|_, waiting| !waiting.is_closed());
                     asked.insert(value["request_id"].as_str().unwrap_or_default().to_string(), waiting);
@@ -351,7 +350,7 @@ impl Claude {
                         let allowed = tokio::select! {
                             biased;
                             _ = gone => return,
-                            allowed = may_run(&agent, &lane, workspace_only, command) => allowed,
+                            allowed = may_run(&lane, workspace_only, command) => allowed,
                         };
                         let output = json!({ "hookSpecificOutput": {
                             "hookEventName": "PreToolUse",
@@ -415,11 +414,11 @@ impl Claude {
     }
 }
 
-/// Decides on a command from `agent_id` in the chat `lane` names. The answer replaces Claude's own rules.
-async fn may_run(agent_id: &str, lane: &str, workspace_only: bool, command: &str) -> bool {
+/// Decides on a command in the chat `lane` names. The answer replaces Claude's own rules.
+async fn may_run(lane: &str, workspace_only: bool, command: &str) -> bool {
     // Nobody is there to approve a command in a check-in or memory review.
     !crate::checkins::unattended(lane)
-        && crate::permissions::check_command_in(agent_id, command, None, workspace_only, uuid::Uuid::new_v4().to_string()).await
+        && crate::permissions::check_command_in(lane, command, None, workspace_only, uuid::Uuid::new_v4().to_string()).await
 }
 
 #[derive(Default)]
@@ -666,8 +665,8 @@ mod tests {
     #[tokio::test]
     async fn a_workspace_only_familiar_needs_an_answer_for_every_command() {
         // Tests have nobody to ask, so a command that needs an answer is refused.
-        assert!(!may_run("a", "a", true, "ls").await);
-        assert!(may_run("a", "a", false, "ls").await);
+        assert!(!may_run("a", true, "ls").await);
+        assert!(may_run("a", false, "ls").await);
     }
 
     #[test]

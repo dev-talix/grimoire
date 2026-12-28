@@ -51,12 +51,11 @@ export default function DelegationSettings() {
             <div class="list-row settings-row">
               <div class="list-main">
                 <div class="list-title">Approve each question</div>
-                <p class="settings-detail">Grimoire shows you the message first, like "Researcher wants to ask Scribe", and sends it only if you allow it.</p>
+                <p class="settings-detail">Grimoire shows you the message first, like "Researcher wants to ask Scribe", and sends it only if you allow it. This covers messages from outside agents too.</p>
               </div>
               <Toggle
-                label="Approve each question between familiars"
+                label="Approve each question"
                 checked={s().approve}
-                disabled={s().scope === "nobody"}
                 onChange={(approve) => void save({ ...s(), approve })}
               />
             </div>

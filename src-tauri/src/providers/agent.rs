@@ -80,7 +80,7 @@ impl AgentCli {
 /// What one turn needs to start the agent and open its chat.
 struct Turn {
     cli: AgentCli,
-    agent_id: String,
+    key: String,
     workspace: String,
     full: bool,
     model: Option<String>,
@@ -98,9 +98,10 @@ impl Turn {
         let filled = |value: &Option<String>| value.clone().filter(|v| !v.is_empty());
         let skills = crate::skills::session_prompt(agent);
         let instructions = [crate::briefing::session_prompt(agent), skills.clone()].into_iter().flatten().reduce(|a, b| format!("{a}\n\n{b}"));
+        let key = lane.map_or(&agent.id, |l| &l.key);
         Turn {
             cli,
-            agent_id: agent.id.clone(),
+            key: key.clone(),
             workspace: agent.workspace.clone(),
             full: agent.access == Access::Full,
             model: filled(&agent.model),
@@ -111,7 +112,7 @@ impl Turn {
                 Some(lane) => lane.session.clone(),
                 None => agent.session_id.clone().map_or(LaneSession::Fresh, LaneSession::Resume),
             },
-            servers: servers(agent, lane.map_or(&agent.id, |l| &l.key)),
+            servers: servers(agent, key),
         }
     }
 
@@ -670,20 +671,20 @@ fn readable(workspace: &str, skills: &[PathBuf], path: &str) -> bool {
 }
 
 /// Whether the familiar may go ahead, asking the person when its access or their rules say so.
-async fn allowed(agent_id: String, workspace: String, full: bool, action: Action, id: String) -> bool {
+async fn allowed(key: String, workspace: String, full: bool, action: Action, id: String) -> bool {
     match action {
         Action::Free => true,
-        Action::Command(command, folder) => permissions::check_command_in(&agent_id, &command, folder.as_deref(), !full, id).await,
+        Action::Command(command, folder) => permissions::check_command_in(&key, &command, folder.as_deref(), !full, id).await,
         Action::Read(_) | Action::Files(_) | Action::Other(_) if full => true,
         Action::Unknown(_) | Action::Mode if full && !permissions::active() => true,
         Action::Mode => false,
         Action::Read(files) => {
-            let skills = crate::skills::folders(&agent_id);
-            files.iter().all(|file| readable(&workspace, &skills, file)) || permissions::confirm(&agent_id, "file", "read files", files.join("\n"), id).await
+            let skills = crate::skills::folders(crate::side::split(&key).0);
+            files.iter().all(|file| readable(&workspace, &skills, file)) || permissions::confirm(&key, "file", "read files", files.join("\n"), id).await
         }
         Action::Files(files) if !files.is_empty() && files.iter().all(|file| inside(&workspace, file)) => true,
-        Action::Files(files) => permissions::confirm(&agent_id, "file", "change files", files.join("\n"), id).await,
-        Action::Other(what) | Action::Unknown(what) => permissions::confirm(&agent_id, "tool", "use a tool", what, id).await,
+        Action::Files(files) => permissions::confirm(&key, "file", "change files", files.join("\n"), id).await,
+        Action::Other(what) | Action::Unknown(what) => permissions::confirm(&key, "tool", "use a tool", what, id).await,
     }
 }
 
@@ -917,7 +918,7 @@ async fn run(turn: Turn, prompt: Vec<Value>, mut stopped: oneshot::Receiver<()>,
         Ok(process) => process,
         Err(reason) => return ProviderEvent::Failed(reason),
     };
-    let decide = |action, id| allowed(turn.agent_id.clone(), turn.workspace.clone(), turn.full, action, id);
+    let decide = |action, id| allowed(turn.key.clone(), turn.workspace.clone(), turn.full, action, id);
     let end = match converse(&mut process.link, &turn, prompt, &mut stopped, tx, decide).await {
         Ok(event) => event,
         Err(fault) => ProviderEvent::Failed(process.explain(turn.cli, fault).await),
@@ -972,7 +973,7 @@ async fn ask<T>(cli: AgentCli, read: impl AsyncFnOnce(&mut Link<BufReader<ChildS
     let dir = std::env::temp_dir().join("grimoire-agents");
     std::fs::create_dir_all(&dir).map_err(|e| format!("Could not create {}: {e}", dir.display()))?;
     let turn = Turn {
-        cli, agent_id: String::new(), workspace: dir.to_string_lossy().into_owned(), full: false,
+        cli, key: String::new(), workspace: dir.to_string_lossy().into_owned(), full: false,
         model: None, effort: None, instructions: None, skills: None, session: LaneSession::Fresh, servers: vec![],
     };
     let mut command = command(&turn)?;
@@ -1067,7 +1068,7 @@ mod tests {
     fn turn(cli: AgentCli, workspace: &str) -> Turn {
         let server = |name: &str| json!({ "name": name, "command": "/grimoire", "args": ["mcp"], "env": [] });
         Turn {
-            cli, agent_id: "ada".into(), workspace: workspace.into(), full: false,
+            cli, key: "ada".into(), workspace: workspace.into(), full: false,
             model: None, effort: None, instructions: None, skills: None, session: LaneSession::Fresh, servers: vec![server("grimoire"), server("linear")],
         }
     }

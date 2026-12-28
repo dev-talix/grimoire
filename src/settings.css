@@ -123,6 +123,10 @@
   margin-top: 10px;
 }
 
+.settings-error a {
+  color: inherit;
+}
+
 .icon-choices {
   display: flex;
   flex-wrap: wrap;
@@ -421,6 +425,15 @@
 .mcp-command {
   overflow-wrap: anywhere;
   user-select: text;
+}
+
+/* The access choice sits under its text. */
+.outside-access {
+  flex-wrap: wrap;
+}
+
+.outside-access > .list-main {
+  flex-basis: 100%;
 }
 
 .pairing-actions {

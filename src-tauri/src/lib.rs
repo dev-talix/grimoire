@@ -39,6 +39,7 @@ mod memory;
 mod notify;
 mod onboarding;
 mod outputs;
+mod outside;
 mod permissions;
 mod providers;
 mod quick;
@@ -944,6 +945,7 @@ pub fn run() {
             }
             telegram::install(app.handle(), db.clone(), secrets.clone(), runtime.clone(), approvals.clone());
             chat_channels::install(db.clone(), secrets.clone());
+            outside::install(app.handle(), db.clone(), runtime.clone(), approvals.clone());
             // Rituals can fire as soon as the scheduler starts, so the approval gate and the tool socket
             // have to be up first.
             let scheduler = Scheduler::start(db.clone(), &runtime, &workflows, app.handle().clone());
@@ -1153,6 +1155,11 @@ pub fn run() {
             companion::companion_linked_chat,
             companion::companion_summon,
             companion::companion_remove,
+            outside::outside_status,
+            outside::outside_set_on,
+            outside::outside_set_public,
+            outside::outside_code,
+            outside::outside_remove,
             link::link_status,
             link::link_start_pairing,
             link::link_pair,
@@ -1237,8 +1244,11 @@ pub fn run() {
                 RunEvent::Reopen { .. } => {
                     let _ = dock::show_main(app, None);
                 }
-                // Closes familiars' browsers the gentle way, so they keep their sign-ins.
-                RunEvent::Exit => tauri::async_runtime::block_on(browser::close_all()),
+                RunEvent::Exit => {
+                    outside::close_on_exit();
+                    // Close familiars' browsers gently so they keep their sign-ins.
+                    tauri::async_runtime::block_on(browser::close_all());
+                }
                 _ => {}
             }
         });

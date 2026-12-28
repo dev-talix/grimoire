@@ -62,7 +62,14 @@ pub struct Request {
 
 #[derive(Default)]
 pub struct Approvals {
-    pending: Mutex<HashMap<String, (Request, oneshot::Sender<Decision>)>>,
+    pending: Mutex<HashMap<String, Pending>>,
+}
+
+struct Pending {
+    request: Request,
+    /// Keep the conversation private. Windows and notifications identify the familiar by its usual id.
+    chat: Option<String>,
+    answer: oneshot::Sender<Decision>,
 }
 
 /// A question on screen. Dropping it takes it down.
@@ -86,7 +93,11 @@ impl Approvals {
     /// Asks every window and waits for an answer. No answer in time counts as a denial, and dropping
     /// this before then takes the question down.
     pub async fn ask(&self, app: &AppHandle, request: Request) -> Decision {
-        let rx = self.wait_for(request.clone());
+        self.ask_in(app, request, None).await
+    }
+
+    pub async fn ask_in(&self, app: &AppHandle, request: Request, chat: Option<&str>) -> Decision {
+        let rx = self.wait_for(request.clone(), chat);
         let card = Card { approvals: self, app, request };
         let _ = app.emit("approval_requested", &card.request);
         crate::notify::approval_requested(app, &card.request);
@@ -97,10 +108,14 @@ impl Approvals {
         tokio::time::timeout(limit, rx).await.ok().and_then(Result::ok).unwrap_or(Decision::Deny)
     }
 
-    pub(crate) fn wait_for(&self, request: Request) -> oneshot::Receiver<Decision> {
-        let (tx, rx) = oneshot::channel();
-        self.pending.lock().unwrap().insert(request.id.clone(), (request, tx));
+    pub(crate) fn wait_for(&self, request: Request, chat: Option<&str>) -> oneshot::Receiver<Decision> {
+        let (answer, rx) = oneshot::channel();
+        self.pending.lock().unwrap().insert(request.id.clone(), Pending { request, chat: chat.map(str::to_owned), answer });
         rx
+    }
+
+    pub fn waiting_in(&self, agent_id: &str, chat: &str) -> bool {
+        self.pending.lock().unwrap().values().any(|p| p.request.agent_id == agent_id && p.chat.as_deref() == Some(chat))
     }
 
     pub fn answer(&self, id: &str, decision: Decision) -> Result<(), String> {
@@ -112,13 +127,13 @@ impl Approvals {
     }
 
     fn settle(&self, id: &str, decision: Decision) -> Result<(), String> {
-        let (_, tx) = self.pending.lock().unwrap().remove(id).ok_or(GONE)?;
-        tx.send(decision).map_err(|_| GONE.into())
+        let pending = self.pending.lock().unwrap().remove(id).ok_or(GONE)?;
+        pending.answer.send(decision).map_err(|_| GONE.into())
     }
 
     /// What a waiting request wants the person to type in.
     fn secret_wanted(&self, id: &str) -> Result<NewSecret, String> {
-        self.pending.lock().unwrap().get(id).and_then(|(request, _)| request.secret.clone()).ok_or(GONE.into())
+        self.pending.lock().unwrap().get(id).and_then(|p| p.request.secret.clone()).ok_or(GONE.into())
     }
 
     /// Puts what the person typed in a one-time pipe without saving it, then lets the familiar go on.
@@ -160,6 +175,6 @@ impl Approvals {
 
     /// Requests still waiting, for a window that opens after they were sent.
     pub fn waiting(&self) -> Vec<Request> {
-        self.pending.lock().unwrap().values().map(|(request, _)| request.clone()).collect()
+        self.pending.lock().unwrap().values().map(|p| p.request.clone()).collect()
     }
 }
