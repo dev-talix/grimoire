@@ -1,23 +1,18 @@
-import { beforeEach, expect, mock, test } from "bun:test";
+import { afterAll, beforeEach, expect, spyOn, test } from "bun:test";
 import { createRoot, createSignal } from "solid-js";
-import type { Message } from "./api";
+import { api, PAGE_SIZE, type Message } from "./api";
+import { createChatStore } from "./chatStore";
 
 // Pages served by the fake backend, keyed by agent id. `gate` holds a load open until released.
 let pages: Record<string, Message[]> = {};
 let gate: Promise<void> | null = null;
 
-mock.module("./api", () => ({
-  PAGE_SIZE: 100,
-  api: {
-    listMessages: async (agentId: string, beforeId?: number) => {
-      await gate;
-      const all = pages[agentId] ?? [];
-      return (beforeId === undefined ? all.filter((m) => m.id >= 10) : all.filter((m) => m.id < beforeId)).slice(-100);
-    },
-  },
-}));
-
-const { createChatStore } = await import("./chatStore");
+const listMessages = spyOn(api, "listMessages").mockImplementation(async (agentId, beforeId) => {
+  await gate;
+  const all = pages[agentId] ?? [];
+  return (beforeId === undefined ? all.filter((m) => m.id >= 10) : all.filter((m) => m.id < beforeId)).slice(-PAGE_SIZE);
+});
+afterAll(() => listMessages.mockRestore());
 
 const msg = (id: number, text: string, agentId = "a"): Message => ({
   id,
