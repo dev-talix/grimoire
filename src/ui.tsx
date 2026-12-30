@@ -285,10 +285,10 @@ export function Segmented<T extends string>(props: {
   const hasSelected = () => props.options.some((o) => !o.disabled && o.value === props.value);
   return (
     <div ref={groupEl} class="segmented" role="radiogroup" aria-label={props.label}>
-      <For each={props.options}>
+      <For each={props.options} keyed={(option) => option.value}>
         {(option, index) => {
-          const checked = () => props.value === option.value;
-          const tabbable = () => !option.disabled && (checked() || (!hasSelected() && index() === firstEnabled()));
+          const checked = () => props.value === option().value;
+          const tabbable = () => !option().disabled && (checked() || (!hasSelected() && index() === firstEnabled()));
           return (
             <button
               type="button"
@@ -296,11 +296,11 @@ export function Segmented<T extends string>(props: {
               aria-checked={checked() ? "true" : "false"}
               tabindex={tabbable() ? 0 : -1}
               class={{ on: checked() }}
-              disabled={option.disabled}
-              onClick={() => props.onChange(option.value)}
+              disabled={option().disabled}
+              onClick={() => props.onChange(option().value)}
               onKeyDown={(e) => move(e, index())}
             >
-              {option.label}
+              {option().label}
             </button>
           );
         }}

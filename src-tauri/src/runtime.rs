@@ -434,7 +434,7 @@ impl Runtime {
     /// Moves a familiar to the provider in `agent`, saving its other settings with it. Refuses while the
     /// familiar has a turn that would lose its session: in its chat, a side conversation, a room, or a check-in.
     /// Nothing can start one until this returns. A helper keeps going on the provider it started on.
-    pub fn switch_provider(&self, agent: &Agent) -> Result<(), String> {
+    pub fn switch_provider(&self, agent: &Agent, tools: Option<&crate::link::ToolChanges>) -> Result<(), String> {
         let busy = || format!("{} is busy in a chat, a room or a check-in. Wait for it to finish, or stop it, then change the provider.", agent.name);
         let _background = crate::checkins::claim(&agent.id).ok_or_else(busy)?;
         let agents = self.agents.lock().map_err(|_| "runtime state poisoned")?;
@@ -444,7 +444,9 @@ impl Runtime {
         let sides = self.sides.lock().map_err(|_| "runtime state poisoned")?;
         let mine = sides.iter().filter(|(key, _)| crate::side::split(key).0 == agent.id);
         let _idle: Vec<_> = mine.map(|(_, turn)| turn.try_lock().map_err(|_| busy())).collect::<Result<_, _>>()?;
-        if !self.db.switch_provider(agent)? {
+        if let Some(tools) = tools {
+            tools.save(&self.db, crate::link::tools::Target::Local { agent, switch: true })?;
+        } else if !self.db.switch_provider(agent)? {
             return Err(busy());
         }
         self.reset_session(&agent.id);
@@ -732,7 +734,7 @@ impl Runtime {
         self.claude.forget(key);
     }
 
-    /// Reloads a local CLI familiar's cached tool list when a project, chief or computer permission changed.
+    /// Reloads a familiar's cached tool list when its permissions change.
     async fn sync_tools(&self, agent: &Agent) {
         if agent.host.is_some() || agent.provider.text_only() {
             return;

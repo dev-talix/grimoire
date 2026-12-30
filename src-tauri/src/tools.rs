@@ -55,7 +55,10 @@ pub(crate) fn session_signature(db: &Db, agent_id: &str) -> String {
     };
     let computer = crate::computer::enabled(db, agent_id).unwrap_or(false);
     let projects = crate::projects::is_member(db, agent_id);
-    format!("{computer}|{projects}|{role}")
+    let apps = crate::mac_apps::enabled(db, agent_id).unwrap_or_default();
+    let sources = crate::mailbox::enabled(db, agent_id);
+    let connectors = crate::connectors::servers_in(db, agent_id).unwrap_or_default();
+    format!("{computer}|{projects}|{role}|{apps:?}|{sources:?}|{connectors:?}")
 }
 
 fn main_chat(db: &Db, agent_id: &str) -> bool {
@@ -968,6 +971,29 @@ mod tests {
             agent_id: Some("w1".into()), autonomy: crate::chief::Autonomy::Plan, workers: vec![], max_handoffs: 1,
         }).unwrap();
         assert_ne!(session_signature(&db, "w1"), member);
+    }
+
+    #[test]
+    fn app_account_and_connector_changes_refresh_an_existing_chat() {
+        let (db, _) = setup();
+        let current = || session_signature(&db, "r1");
+        let original = current();
+        crate::mac_apps::set_for_agent(&db, "r1", &["contacts".into()]).unwrap();
+        let contacts = current();
+        assert_ne!(contacts, original);
+        db.set_setting("mailbox:gmail", r#"{"account":"ada@example.com"}"#).unwrap();
+        let grant = serde_json::from_value(json!({"gmail":{"account":"ada@example.com"}})).unwrap();
+        crate::mailbox::set_for_agent(&db, "r1", &grant).unwrap();
+        let gmail = current();
+        assert_ne!(gmail, contacts);
+        db.with(|c| c.execute_batch("INSERT INTO connectors(id,name,url,key,auth,created_at) VALUES('c','Work','https://example.com','work','token',1)")).unwrap();
+        crate::connectors::set_for_agent(&db, "r1", &["c".into()]).unwrap();
+        assert_ne!(current(), gmail);
+        assert_eq!(session_signature(&db, "w1"), original);
+        crate::connectors::set_for_agent(&db, "r1", &[]).unwrap();
+        assert_eq!(current(), gmail);
+        db.set_setting("mailbox:gmail", r#"{"account":"new@example.com"}"#).unwrap();
+        assert_eq!(current(), contacts);
     }
 
     #[test]

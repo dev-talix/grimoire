@@ -2,18 +2,18 @@ import { createEffect, createSignal, For, onCleanup, onSettled, Show, untrack } 
 import AvatarStudio from "./AvatarStudio";
 import { Segmented, Toggle } from "./ui";
 import { inkFor, randomAvatar, type Avatar } from "./avatar";
-import { api, createFetch, errorText, isCli, isCloud, isLocal, isTextOnly, onEvent, onMountAsync, PROVIDER_NAMES, shortPath, type Access, type Agent, type CliProvider, type Coven, type HostCheck, type MacApp, type Peer, type Provider } from "./api";
-import { runsOnOptions } from "./linked";
-import { familiarSourceLine, mailbox, type FamiliarSource } from "./mailbox";
+import { api, createFetch, errorText, isCli, isCloud, isLocal, isTextOnly, onEvent, onMountAsync, PROVIDER_NAMES, shortPath, type Access, type Agent, type CliProvider, type Coven, type HostCheck, type Peer, type Provider } from "./api";
+import { peerOnline, runsOnOptions } from "./linked";
+import { LinkIcon } from "./icons";
+import { mailbox } from "./mailbox";
+import { LinkedToolFields, ToolFields } from "./ToolFields";
+import { createLinkedTools, toolChanges, type ToolOptions } from "./toolChoices";
 import { effortName, modelCatalog, modelListHint, modelName, preferredProvider, PROVIDERS, switchNotes } from "./models";
 import { BudgetField } from "./BudgetControls";
 import { formatTokens, parseTokens, type BudgetPeriod } from "./budgets";
 import { ExportButton } from "./ImportExport";
 import TemplateImport from "./TemplateImport";
 import { followUntouched } from "./panel";
-import { toggleId, type Connector } from "./connectors";
-import { skillChanges, type Skill } from "./skills";
-import "./connectors.css";
 import { CheckInsField } from "./CheckInSettings";
 import { sameSettings, settingsOf, type CheckInSettings, type CheckInStatus } from "./checkins";
 
@@ -33,7 +33,7 @@ function checkSummary(result: HostCheck | string, provider: Provider): string {
   if (typeof result === "string") return result;
   if (!result.reachable) return result.error ?? "Could not connect.";
   const where = (path: string | null) => path ?? "not found";
-  const missing = !isCli(provider) || result[provider] ? "" : ` Install ${PROVIDER_NAMES[provider]} on that computer before you summon this familiar.`;
+  const missing = !isCli(provider) || result[provider] ? "" : ` Install ${PROVIDER_NAMES[provider]} on that computer.`;
   return `Connected. Codex: ${where(result.codex)}. Claude: ${where(result.claude)}.${missing}`;
 }
 
@@ -43,6 +43,7 @@ export default function AgentForm(props: {
   onSaved: (agent: Agent) => void;
   onCancel?: () => void;
   onDeleted?: (id: string) => void;
+  onLinkMac?: () => void;
   /** Offers importing a marketplace template instead; gets the new familiar's id. */
   onImported?: (agentId: string) => void;
 }) {
@@ -75,12 +76,12 @@ export default function AgentForm(props: {
     models().find((m) => m.id === model())?.efforts ??
     models().find((m) => m.isDefault)?.efforts ?? (cli() ? ["low", "medium", "high", "xhigh", "max"] : []);
   const defaultLabel = () => {
+    if (peerId()) return "Default on that Mac";
     const fallback = (switched() ? null : props.agent?.activeModel) ?? models().find((m) => m.isDefault)?.id;
     return fallback ? `Default (${modelName(fallback, models())})` : "Default";
   };
   const chooseProvider = (next: Provider) => {
     if (provider() === next) return;
-    if (!isCli(next)) setRunsOn("here");
     if (acp() || isTextOnly(next)) setAccess("workspace");
     setProvider(next);
     // Picking the familiar's own provider again brings back what it has.
@@ -90,29 +91,46 @@ export default function AgentForm(props: {
     if (own) setAccess(own.access);
   };
   const [workspace, setWorkspace] = createSignal("");
-  // "here", "ssh", or "peer:<id>" for a linked Mac.
-  const [runsOn, setRunsOn] = createSignal("here");
-  const remote = () => runsOn() === "ssh";
-  const [peers, setPeers] = createSignal<Peer[]>([]);
-  const peer = () => (runsOn().startsWith("peer:") ? peers().find((p) => `peer:${p.id}` === runsOn()) : undefined);
-  const linkedMac = () => runsOn().startsWith("peer:");
+  const [peerId, setPeerId] = createSignal("");
+  const [peers, setPeers] = createSignal<Peer[] | null>();
+  const peer = () => peers()?.find((p) => p.id === peerId());
+  const remoteTools = createLinkedTools(peerId, null, () => peerOnline(peer()));
+  const unavailable = () => !!peerId() && !peerOnline(peer());
+  const chooseMac = (id: string) => {
+    if (id && !cli()) chooseProvider("codex");
+    setPeerId(id);
+    setError("");
+  };
+  const macHint = () => {
+    const list = peers();
+    if (list === undefined) return "Checking linked Macs…";
+    if (list === null) return "Couldn't load linked Macs.";
+    if (!peerId()) return list.length ? "" : "Open Grimoire on both Macs and connect them to the same Tailscale network.";
+    const mac = peer();
+    if (!mac || mac.refused) return "That Mac is no longer linked. Link it again or choose another Mac.";
+    if (!mac.online) return `${mac.name} is offline. Choose another Mac or wait for it to reconnect.`;
+    return `Sign in to ${PROVIDER_NAMES[provider()]} on ${mac.name}. This familiar starts with workspace access.`;
+  };
+  let version = 0;
+  const loadPeers = async () => {
+    const request = ++version;
+    const status = await api.linkStatus().catch(() => null);
+    if (request === version) setPeers(status?.peers ?? null);
+  };
   onMountAsync(async (keep) => {
     if (editing) return;
-    const load = () => api.linkStatus().then((s) => setPeers(s.peers), () => setPeers([]));
-    keep(await onEvent("links_changed", () => void load()));
-    await load();
+    keep(await onEvent("links_changed", loadPeers));
+    await loadPeers();
   });
-  const [host, setHost] = createSignal(props.agent?.host ?? "");
   const [checking, setChecking] = createSignal(false);
   const [check, setCheck] = createSignal<HostCheck | string | null>(null);
-  // A familiar saved while its Mac was offline, shown here before the form closes.
-  const [savedPending, setSavedPending] = createSignal<Agent | null>(null);
   const checkConnection = async () => {
+    if (!props.agent?.host) return;
     setChecking(true);
     setCheck(null);
     try {
       // Reaching the Mac also finishes the setup of familiars waiting on it.
-      setCheck(await api.checkHost(host()));
+      setCheck(await api.checkHost(props.agent.host));
     } catch (err) {
       setCheck(errorText(err));
     } finally {
@@ -161,48 +179,36 @@ export default function AgentForm(props: {
       }
     }, () => undefined);
   });
-  const [connectors, setConnectors] = createSignal<Connector[]>([]);
-  const [enabled, setEnabled] = createSignal<string[]>([]);
+  const toolsHere = () => !local() && !peerId() && !props.agent?.host;
+  let initialTools: ToolOptions = { macApps: [], sources: [], connectors: [], skills: [] };
+  const [localTools, setLocalTools] = createSignal(initialTools);
+  const received = (group: Partial<ToolOptions>) => {
+    initialTools = { ...initialTools, ...group };
+    setLocalTools((tools) => ({ ...tools, ...group }));
+  };
   onSettled(() => {
+    const id = props.agent?.id ?? null;
     api.listConnectors().then((list) => {
-      setConnectors(list);
-      const id = props.agent?.id;
-      if (id) setEnabled(list.filter((c) => c.agents.includes(id)).map((c) => c.id));
+      const connectors = list.map((c) => ({ id: c.id, name: c.name, signedIn: !!c.auth, on: !!id && c.agents.includes(id) }));
+      received({ connectors });
     }, () => undefined);
+    api.skillLibrary().then((list) => {
+      const skills = list.map((s) => ({ name: s.name, description: s.description, on: !!id && s.agents.includes(id) }));
+      received({ skills });
+    }, () => undefined);
+    api.agentMacApps(id).then((macApps) => received({ macApps }), () => undefined);
+    mailbox.agentTools(id).then((sources) => received({ sources }), () => undefined);
   });
   const [checkins, setCheckins] = createSignal<CheckInSettings | null>(null);
   const [checkinStatus, setCheckinStatus] = createSignal<CheckInStatus | null>(null);
   const loadCheckins = () => {
     const id = props.agent?.id;
-    if (id && cli() && connectorsHere()) api.getCheckins(id).then(setCheckinStatus, () => undefined);
+    if (id && cli() && toolsHere()) api.getCheckins(id).then(setCheckinStatus, () => undefined);
   };
   onSettled(loadCheckins);
   onMountAsync(async (keep) => keep(await onEvent("checkins_changed", loadCheckins)));
   // The form's copy starts from the saved settings and keeps the person's edits after a reload.
   const checkinValue = () => checkins() ?? (checkinStatus() ? settingsOf(checkinStatus()!) : null);
-  const [skills, setSkills] = createSignal<Skill[]>([]);
-  const [skillsOn, setSkillsOn] = createSignal<string[]>([]);
-  // What was on when the form opened, so saving sends only the switches the person flipped.
-  let skillsAtOpen: string[] = [];
-  onSettled(() => {
-    api.skillLibrary().then((list) => {
-      setSkills(list);
-      const id = props.agent?.id;
-      if (id) setSkillsOn((skillsAtOpen = list.filter((s) => s.agents.includes(id)).map((s) => s.name)));
-    }, () => undefined);
-  });
-  // Connectors go through the tool socket on this Mac, so familiars elsewhere can't use them yet.
-  const connectorsHere = () => !local() && !linkedMac() && !remote() && !props.agent?.host && !props.agent?.home;
-  // Mac apps run on this Mac too, and start off for every familiar.
-  const [macApps, setMacApps] = createSignal<MacApp[]>([]);
-  onSettled(() => {
-    api.agentMacApps(props.agent?.id ?? null).then(setMacApps, () => undefined);
-  });
-  // Gmail and Slack read tools use the sign-ins from Settings > Channels, and start off for every familiar.
-  const [mailSources, setMailSources] = createSignal<FamiliarSource[]>([]);
-  onSettled(() => {
-    mailbox.agentTools(props.agent?.id ?? null).then(setMailSources, () => undefined);
-  });
   let confirmTimer: number | undefined;
   onCleanup(() => clearTimeout(confirmTimer));
 
@@ -210,6 +216,7 @@ export default function AgentForm(props: {
 
   const submit = async (e: SubmitEvent) => {
     e.preventDefault();
+    if (saving() || unavailable() || remoteTools.blocked()) return;
     setError("");
     if (needsAgent()) {
       setError("Choose a saved ACP agent and allow full access.");
@@ -219,80 +226,50 @@ export default function AgentForm(props: {
       setError(isLocal(provider()) ? "Choose a downloaded model first." : `Choose a ${PROVIDER_NAMES[provider()]} model first.`);
       return;
     }
-    const tokens = parseTokens(budget());
+    const target = peer();
+    const tokens = target ? null : parseTokens(budget());
     if (Number.isNaN(tokens)) {
       setError("Write the budget as a number of tokens, like 50000 or 50k, or leave it empty for no limit.");
       return;
     }
-    if (!editing && remote() && !host().trim()) {
-      setError("Write the other computer's SSH destination, like me@studio.local or pi@raspberrypi.local.");
-      return;
-    }
-    const target = peer();
-    if (!editing && linkedMac() && !target?.online) {
-      setError(`${target?.name ?? "That Mac"} is offline. Pick another Mac, or try again when it's back.`);
-      return;
-    }
     setSaving(true);
     try {
+      const details = { name: name(), provider: provider(), model: model(), avatar: avatar(), effort: effort() };
+      if (target) {
+        props.onSaved(await api.createAgent({ ...details, peerId: target.id, workspace: "", access: "workspace", tools: remoteTools.changes() }));
+        return;
+      }
+      const useLocalTools = toolsHere();
+      const tools = localTools();
       const saved = props.agent
         ? await api.updateAgent(props.agent.id, {
-            name: name(),
-            provider: provider(),
-            model: model(),
+            ...details,
             access: access(),
-            avatar: avatar(),
             // The chat beside these settings can switch to a model that doesn't offer the effort picked here.
             effort: efforts().includes(effort()) ? effort() : "",
             covenId: coven() || null,
-          })
-        : await api.createAgent(
-            target
-              ? { name: name(), provider: provider(), model: model(), workspace: "", access: access(), avatar: avatar(), effort: effort(), peerId: target.id }
-              : {
-                  name: name(),
-                  provider: provider(),
-                  model: model(),
-                  workspace: local() && !acp() ? "" : workspace(),
-                  access: access(),
-                  avatar: avatar(),
-                  effort: effort(),
-                  covenId: coven() || null,
-                  host: remote() ? host() : "",
-                },
-          );
-      // A linked Mac keeps its familiars' budgets; this Mac can't set one there.
-      if (!target && (tokens !== null || hadBudget)) await api.setBudget(saved.id, tokens === null ? null : { tokens, period: period() });
-      if (connectorsHere() && connectors().length > 0) {
-        const assigned = api.setAgentConnectors(saved.id, enabled());
-        // A new familiar exists by now; failing here would invite a second Summon and a duplicate.
-        // Its connectors can be turned on again in its settings.
-        await (editing ? assigned : assigned.catch(() => undefined));
+          }, useLocalTools ? toolChanges(initialTools, tools) : undefined)
+        : await api.createAgent({
+            ...details,
+            workspace: local() && !acp() ? "" : workspace(),
+            access: access(),
+            covenId: coven() || null,
+          });
+      if (editing && useLocalTools) initialTools = tools;
+      if (tokens !== null || hadBudget) await api.setBudget(saved.id, tokens === null ? null : { tokens, period: period() });
+      if (!editing && useLocalTools) {
+        // This local familiar already exists. Don't invite a duplicate if a tool needs to be set again.
+        if (tools.connectors.length) await api.setAgentConnectors(saved.id, tools.connectors.filter((c) => c.on).map((c) => c.id)).catch(() => undefined);
+        if (tools.macApps.length) await api.setAgentMacApps(saved.id, tools.macApps.filter((a) => a.on).map((a) => a.id)).catch(() => undefined);
+        if (tools.sources.length) await mailbox.setAgentTools(saved.id, tools.sources).catch(() => undefined);
+        const skills = tools.skills.filter((s) => s.on).map((s) => s.name);
+        if (skills.length) await api.changeAgentSkills(saved.id, skills, []).catch(() => undefined);
       }
       const edited = checkins();
       const status = checkinStatus();
       if (editing && cli() && edited && status && !sameSettings(edited, settingsOf(status))) {
         setCheckinStatus(await api.saveCheckins(saved.id, edited));
         setCheckins(null);
-      }
-      if (connectorsHere() && macApps().length > 0) {
-        const apps = api.setAgentMacApps(saved.id, macApps().filter((a) => a.on).map((a) => a.id));
-        await (editing ? apps : apps.catch(() => undefined));
-      }
-      if (connectorsHere() && mailSources().length > 0) {
-        const sources = mailbox.setAgentTools(saved.id, mailSources());
-        await (editing ? sources : sources.catch(() => undefined));
-      }
-      // Skill folders live on this Mac too. A familiar can save a skill while this form is open, so
-      // only the flipped switches go back, and the rest stay as they are now.
-      const changed = skillChanges(skillsAtOpen, skillsOn());
-      if (connectorsHere() && (changed.on.length || changed.off.length)) {
-        const assigned = api.changeAgentSkills(saved.id, changed.on, changed.off);
-        await (editing ? assigned : assigned.catch(() => undefined));
-      }
-      if (!editing && saved.setupPending) {
-        setSavedPending(saved);
-        return;
       }
       props.onSaved(saved);
     } catch (err) {
@@ -332,6 +309,24 @@ export default function AgentForm(props: {
         <AvatarStudio avatar={avatar()} name={name()} onChange={setAvatar} />
 
         <div class="form-grid">
+          <Show when={!editing}>
+            <div class="field wide">
+              <span>Runs on</span>
+              <div class="mac-choices">
+                <Segmented label="Runs on" value={peerId()} options={runsOnOptions(peers() ?? [])} onChange={chooseMac} />
+                <Show when={props.onLinkMac}>
+                  <button type="button" class="ghost small" onClick={props.onLinkMac}>
+                    <LinkIcon /> Link a Mac
+                  </button>
+                </Show>
+                <Show when={peers() === null}>
+                  <button type="button" class="ghost small" onClick={loadPeers}>Try again</button>
+                </Show>
+              </div>
+              <Show when={macHint()}>{(hint) => <p class="hint" role="status">{hint()}</p>}</Show>
+            </div>
+          </Show>
+
           <label class="field">
             <span>Name</span>
             <input value={name()} onInput={(e) => setName(e.currentTarget.value)} placeholder="Site builder" autofocus required maxlength={60} />
@@ -364,7 +359,7 @@ export default function AgentForm(props: {
           <label class="field">
             <span>Provider</span>
             <select value={provider()} onChange={(e) => chooseProvider(e.currentTarget.value as Provider)}>
-              <For each={props.agent?.host ? PROVIDERS.filter(isCli) : PROVIDERS}>{(id) => <option value={id} selected={id === provider()}>{PROVIDER_NAMES[id]}{id === "acp" ? " (local command)" : isLocal(id) ? " (local)" : isTextOnly(id) ? " (chat only)" : ""}</option>}</For>
+              <For each={peerId() || props.agent?.host ? PROVIDERS.filter(isCli) : PROVIDERS}>{(id) => <option value={id} selected={id === provider()}>{PROVIDER_NAMES[id]}{id === "acp" ? " (local command)" : isLocal(id) ? " (local)" : isTextOnly(id) ? " (chat only)" : ""}</option>}</For>
             </select>
           </label>
 
@@ -422,7 +417,7 @@ export default function AgentForm(props: {
             </div>
           </Show>
 
-          <Show when={props.covens?.length && !linkedMac()}>
+          <Show when={props.covens?.length && !peerId()}>
             <label class="field wide">
               <span>Coven</span>
               <select value={coven()} onChange={(e) => setCoven(e.currentTarget.value)}>
@@ -432,65 +427,13 @@ export default function AgentForm(props: {
             </label>
           </Show>
 
-          <Show when={!editing && cli()}>
-            <div class="field wide">
-              <span>Runs on</span>
-              <Segmented label="Runs on" value={runsOn()} options={runsOnOptions(peers())} onChange={setRunsOn} />
-              <Show when={peer()}>
-                {(mac) => (
-                  <p class="hint">
-                    It lives on {mac().name} and shows up here too. Only {mac().name} can change it, any linked Mac can delete it, and{" "}
-                    {PROVIDER_NAMES[provider()]} must be installed and signed in there.
-                  </p>
-                )}
-              </Show>
-              <Show when={remote()}>
-                <p class="hint">
-                  Use a Mac or a Linux computer, like a Raspberry Pi on 64-bit Raspberry Pi OS. SSH must sign in with a key, without a password
-                  prompt, and {PROVIDER_NAMES[provider()]} must be installed and signed in on that computer. This Mac still runs Grimoire and
-                  sends the turns. Familiars there run without Grimoire's tools and can't take attachments yet.
-                </p>
-              </Show>
-            </div>
-            <Show when={remote()}>
-              <label class="field">
-                <span>SSH destination</span>
-                <input
-                  value={host()}
-                  onInput={(e) => {
-                    setHost(e.currentTarget.value);
-                    setCheck(null);
-                  }}
-                  placeholder="me@studio.local"
-                  autocapitalize="off"
-                  autocorrect="off"
-                  spellcheck={false}
-                  required
-                />
-              </label>
-              <div class="field">
-                <span>Connection</span>
-                <button type="button" class="ghost check-button" disabled={checking() || !host().trim()} onClick={checkConnection}>
-                  {checking() ? "Checking..." : "Check connection"}
-                </button>
-              </div>
-              <Show when={check()}>
-                {(result) => (
-                  <p class="hint check-result" role="status">
-                    {checkSummary(result(), provider())}
-                  </p>
-                )}
-              </Show>
-            </Show>
-          </Show>
-
-          <Show when={!editing && !linkedMac() && (!local() || acp())}>
+          <Show when={!editing && !peerId() && (!local() || acp())}>
             <label class="field wide">
-              <span>{remote() ? "Workspace on that computer" : "Workspace folder"}</span>
+              <span>Workspace folder</span>
               <input
                 value={workspace()}
                 onInput={(e) => setWorkspace(e.currentTarget.value)}
-                placeholder={remote() ? "A new folder in ~/Grimoire there" : "A new folder in ~/Grimoire"}
+                placeholder="A new folder in ~/Grimoire"
                 autocapitalize="off"
                 autocorrect="off"
                 spellcheck={false}
@@ -498,104 +441,20 @@ export default function AgentForm(props: {
             </label>
           </Show>
 
-          <Show when={!linkedMac()}>
+          <Show when={!peerId()}>
             <BudgetField text={budget()} period={period()} onText={setBudget} onPeriod={setPeriod} />
-          </Show>
-
-          <Show when={connectorsHere()}>
-            <div class="field wide">
-              <span>Connectors</span>
-              <Show when={connectors().length > 0} fallback={<p class="hint">Add hosted servers like Linear or Notion in Settings, under Connectors, then turn them on here.</p>}>
-                <div class="list connector-toggles">
-                  <For each={connectors()}>
-                    {(c) => (
-                      <div class="list-row">
-                        <div class="list-main">
-                          <span class="list-title">{c.name}</span>
-                          <span class="list-sub">{c.auth ? `Uses ${c.name} tools in new chats` : "Sign in under Settings, Connectors, before it works"}</span>
-                        </div>
-                        <Toggle label={`Use ${c.name}`} checked={enabled().includes(c.id)} onChange={(on) => setEnabled((ids) => toggleId(ids, c.id, on))} />
-                      </div>
-                    )}
-                  </For>
-                </div>
-              </Show>
-            </div>
           </Show>
 
           <Show when={editing && cli() && checkinValue()}>
             {(value) => <CheckInsField agent={props.agent!} value={value()} status={checkinStatus()} onChange={setCheckins} />}
           </Show>
-
-          <Show when={!local()}>
-            <div class="field wide">
-              <span>Mac apps</span>
-              <Show when={connectorsHere()} fallback={<p class="hint">Mac apps only work for familiars on this Mac.</p>}>
-                <div class="list connector-toggles">
-                  <For each={macApps()}>
-                    {(app) => (
-                      <div class="list-row">
-                        <div class="list-main">
-                          <span class="list-title">{app.name}</span>
-                          <span class="list-sub">{app.description}</span>
-                        </div>
-                        <Toggle label={`Use ${app.name}`} checked={app.on} onChange={(on) => setMacApps((list) => list.map((a) => (a.id === app.id ? { ...a, on } : a)))} />
-                      </div>
-                    )}
-                  </For>
-                </div>
-                <p class="hint">macOS asks the first time a familiar uses each app. The tools appear in new chats.</p>
-              </Show>
-            </div>
-
-            <div class="field wide">
-              <span>Gmail and Slack</span>
-              <Show when={connectorsHere()} fallback={<p class="hint">Gmail and Slack tools only work for familiars on this Mac.</p>}>
-                <div class="list connector-toggles">
-                  <For each={mailSources()}>
-                    {(source) => (
-                      <div class="list-row">
-                        <div class="list-main">
-                          <span class="list-title">{source.name}</span>
-                          <span class="list-sub" style={{ "white-space": "normal", "overflow-wrap": "anywhere" }}>{familiarSourceLine(source)}</span>
-                        </div>
-                        <Toggle
-                          label={`Read ${source.name}`}
-                          checked={source.on}
-                          disabled={!source.account && !source.on}
-                          onChange={(on) => setMailSources((list) => list.map((m) => (m.source === source.source ? { ...m, on } : m)))}
-                        />
-                      </div>
-                    )}
-                  </For>
-                </div>
-                <p class="hint">Read only, with the access you gave in Settings, under Channels. Replies go to your Drafts for you to send. The tools appear in new chats.</p>
-              </Show>
-            </div>
-
-            <Show when={connectorsHere()}>
-              <div class="field wide">
-                <span>Skills</span>
-                <Show when={skills().length > 0} fallback={<p class="hint">Add skills in Settings, under Skills, then turn them on here. Familiars can save their own too.</p>}>
-                  <div class="list connector-toggles">
-                    <For each={skills()}>
-                      {(s) => (
-                        <div class="list-row">
-                          <div class="list-main">
-                            <span class="list-title">{s.name}</span>
-                            <span class="list-sub" title={s.description}>
-                              {s.description}
-                            </span>
-                          </div>
-                          <Toggle label={`Use ${s.name}`} checked={skillsOn().includes(s.name)} onChange={(on) => setSkillsOn((names) => toggleId(names, s.name, on))} />
-                        </div>
-                      )}
-                    </For>
-                  </div>
-                </Show>
-              </div>
-            </Show>
-
+          <Show when={toolsHere()}>
+            <ToolFields value={localTools()} onChange={setLocalTools} saving={saving()} />
+          </Show>
+          <Show when={peerOnline(peer())}>
+            <LinkedToolFields tools={remoteTools} mac={peer()!.name} saving={saving()} onReload={() => setError("")} />
+          </Show>
+          <Show when={!local() && !peerId()}>
             <div class="field wide">
               <span>Access</span>
               <Segmented
@@ -618,15 +477,6 @@ export default function AgentForm(props: {
           </p>
         </Show>
 
-        <Show when={savedPending()}>
-          {(saved) => (
-            <p class="hint" role="status">
-              {saved().name} is saved, but {saved().host} didn't answer, so its setup is pending. Grimoire finishes it when that computer
-              connects. Until then, chats and rituals with {saved().name} say it's offline.
-            </p>
-          )}
-        </Show>
-
         <div class="form-actions">
           <Show when={editing}>
             <button type="button" class="ghost danger" onClick={remove}>
@@ -640,20 +490,9 @@ export default function AgentForm(props: {
               Cancel
             </button>
           </Show>
-          <Show
-            when={savedPending()}
-            fallback={
-              <button class="primary" type="submit" disabled={saving() || !name().trim() || needsAgent() || (local() && !model())}>
-                {editing ? "Save changes" : "Summon familiar"}
-              </button>
-            }
-          >
-            {(saved) => (
-              <button type="button" class="primary" onClick={() => props.onSaved(saved())}>
-                Open {saved().name}
-              </button>
-            )}
-          </Show>
+          <button class="primary" type="submit" disabled={saving() || unavailable() || remoteTools.blocked() || !name().trim() || needsAgent() || (local() && !model())}>
+            {editing ? "Save changes" : peer() ? `Summon on ${peer()!.name}` : "Summon familiar"}
+          </button>
         </div>
       </form>
   );
@@ -668,7 +507,7 @@ export default function AgentForm(props: {
           <header class="page-header" data-tauri-drag-region>
             <h1 data-tauri-drag-region>Summon a familiar</h1>
             <div class="page-actions">
-              <Show when={props.onImported}>
+              <Show when={!peerId() && props.onImported}>
                 <button type="button" class="ghost small template-entry" onClick={() => setImporting(true)}>
                   Import a Grok Bot template
                 </button>

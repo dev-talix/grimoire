@@ -18,8 +18,10 @@ access, disconnect and connect again in Settings > Channels, or revoke the app a
 
 ## Familiar tools
 
-Each familiar starts with Gmail and Slack off. Turn either on in the familiar's settings, under
-**Gmail and Slack**. A source has to be connected first. The grant belongs to the account you selected. A different account needs its own grant.
+Gmail and Slack start off. Connect them in **Settings > Channels** on the familiar's home Mac.
+Any linked Mac can then turn either on under **Gmail and Slack** during Summon or in the
+familiar's settings. The switches show the home Mac's accounts. Sign-in credentials stay there.
+A different account needs its own grant.
 
 - `gmail_unread` lists unread messages in a label, Inbox by default. It shows the latest subject, sender,
   date, and a link. Optional `from` and `subject` filters look through the newest 25 unread.
@@ -27,7 +29,7 @@ Each familiar starts with Gmail and Slack off. Turn either on in the familiar's 
 - `slack_search` runs a Slack search query, like `launch in:#team-ops from:@ana`, and returns the
   same fields.
 
-Each tool returns at most 20 items, 10 by default. The tools only work for familiars on this Mac.
+Each tool returns at most 20 items, 10 by default. The tools run on the familiar's home Mac.
 They are off in check-ins and helpers, and in side conversations that a familiar on a linked Mac
 started, because those replies go to the other Mac.
 

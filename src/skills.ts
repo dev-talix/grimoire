@@ -127,8 +127,3 @@ export function skillRowProblem(row: TemplateSkillRow): string | null {
   if (!row.body.trim()) return "Write the instructions.";
   return null;
 }
-
-/** The switches flipped between `before` and `after`. */
-export function skillChanges(before: string[], after: string[]): { on: string[]; off: string[] } {
-  return { on: after.filter((n) => !before.includes(n)), off: before.filter((n) => !after.includes(n)) };
-}

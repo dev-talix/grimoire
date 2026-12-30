@@ -341,8 +341,15 @@ pub fn servers_for(agent: &Agent) -> Vec<(String, String)> {
     })
 }
 
-fn servers_in(db: &Db, agent_id: &str) -> Result<Vec<(String, String)>, String> {
-    Ok(list(db)?.into_iter().filter(|c| c.auth.is_some() && c.agents.iter().any(|a| a == agent_id)).map(|c| (c.key, c.id)).collect())
+pub(crate) fn servers_in(db: &Db, agent_id: &str) -> Result<Vec<(String, String)>, String> {
+    db.with(|c| {
+        let mut stmt = c.prepare_cached(
+            "SELECT c.key, c.id FROM connectors c JOIN agent_connectors a ON a.connector_id = c.id
+             WHERE a.agent_id = ?1 AND c.auth IS NOT NULL ORDER BY c.created_at, c.name, c.id",
+        )?;
+        let rows = stmt.query_map([agent_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        rows.collect()
+    })
 }
 
 // ---- Tokens ----

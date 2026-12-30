@@ -108,6 +108,7 @@ struct NewAgent {
     /// A linked Mac to make the familiar on, which becomes its home.
     #[serde(default)]
     peer_id: Option<String>,
+    tools: Option<link::ToolChanges>,
 }
 
 impl From<link::NewFamiliar> for NewAgent {
@@ -123,6 +124,7 @@ impl From<link::NewFamiliar> for NewAgent {
             coven_id: None,
             host: None,
             peer_id: None,
+            tools: f.tools,
         }
     }
 }
@@ -279,8 +281,12 @@ async fn create_agent(app: AppHandle, state: State<'_, AppState>, input: NewAgen
             access: input.access,
             avatar: input.avatar,
             workspace: input.workspace,
+            tools: input.tools,
         };
         return link::create(&peer, familiar).await;
+    }
+    if input.tools.is_some() {
+        return Err("Choose a linked Mac for these tool settings.".into());
     }
     let status = new_agent(&state.db, input).await?;
     let _ = app.emit("agents_changed", ());
@@ -300,6 +306,7 @@ async fn new_agent(db: &Db, input: NewAgent) -> Result<remote::AgentStatus, Stri
     let effort = clean_effort(input.effort)?;
     let coven_id = clean_coven(db, input.coven_id)?;
     let mut setup_pending = false;
+    let mut created_workspace = false;
     let workspace = match &host {
         Some(host) => {
             let workspace = remote::clean_workspace(input.workspace.as_deref(), &name, &id)?;
@@ -308,7 +315,15 @@ async fn new_agent(db: &Db, input: NewAgent) -> Result<remote::AgentStatus, Stri
         }
         None => {
             let workspace = workspace_for(input.workspace.as_deref(), &name, &id, &home()?)?;
-            std::fs::create_dir_all(&workspace).map_err(|e| format!("Could not create {}: {e}", workspace.display()))?;
+            let problem = |e| format!("Could not create {}: {e}", workspace.display());
+            if input.tools.is_some() && !workspace.is_dir() {
+                // Only a folder this request created can be removed if its grants are rejected.
+                std::fs::create_dir_all(workspace.parent().ok_or("Choose a workspace inside your home folder.")?).map_err(problem)?;
+                std::fs::create_dir(&workspace).map_err(problem)?;
+                created_workspace = true;
+            } else {
+                std::fs::create_dir_all(&workspace).map_err(problem)?;
+            }
             workspace.to_string_lossy().into_owned()
         }
     };
@@ -327,7 +342,15 @@ async fn new_agent(db: &Db, input: NewAgent) -> Result<remote::AgentStatus, Stri
         host,
         created_at: now_ms(),
     };
-    db.insert_agent(&agent)?;
+    if let Some(tools) = input.tools {
+        tools.save(db, link::tools::Target::New(&agent)).inspect_err(|_| {
+            if created_workspace {
+                let _ = std::fs::remove_dir(&agent.workspace);
+            }
+        })?;
+    } else {
+        db.insert_agent(&agent)?;
+    }
     if setup_pending {
         db.set_setup_pending(&agent.id, true).inspect_err(|_| {
             let _ = db.delete_agent(&agent.id);
@@ -343,12 +366,21 @@ async fn update_agent(
     state: State<'_, AppState>,
     agent_id: String,
     changes: AgentChanges,
+    tools: Option<link::ToolChanges>,
 ) -> Result<Agent, String> {
-    save_agent(&app, &state.db, &state.runtime, &agent_id, changes).await
+    let agent = save_agent(&app, &state.db, &state.runtime, &agent_id, changes, tools.as_ref()).await?;
+    if let Some(tools) = tools {
+        for event in tools.events() {
+            let _ = app.emit(event, ());
+        }
+    }
+    Ok(agent)
 }
 
 /// Saves a familiar's settings, for the window or for a phone.
-async fn save_agent(app: &AppHandle, db: &Db, runtime: &Arc<Runtime>, agent_id: &str, changes: AgentChanges) -> Result<Agent, String> {
+async fn save_agent(
+    app: &AppHandle, db: &Db, runtime: &Arc<Runtime>, agent_id: &str, changes: AgentChanges, tools: Option<&link::ToolChanges>,
+) -> Result<Agent, String> {
     link::local_only(agent_id)?;
     let mut agent = db.get_agent(agent_id)?.ok_or("That familiar no longer exists.")?;
     changes.avatar.validate()?;
@@ -366,13 +398,17 @@ async fn save_agent(app: &AppHandle, db: &Db, runtime: &Arc<Runtime>, agent_id: 
     agent.effort = clean_effort(changes.effort)?;
     agent.coven_id = next_coven(db, agent.coven_id.take(), changes.coven_id)?;
     if switched {
-        runtime.switch_provider(&agent)?;
+        runtime.switch_provider(&agent, tools)?;
         agent.session_id = None;
         agent.active_model = None;
         let _ = app.emit("agents_changed", ());
         return Ok(agent);
     }
-    db.update_agent(&agent)?;
+    if let Some(tools) = tools {
+        tools.save(db, link::tools::Target::Local { agent: &agent, switch: false })?;
+    } else {
+        db.update_agent(&agent)?;
+    }
     if settings_changed {
         if agent.provider == Provider::Acp {
             runtime.stop_acp(agent_id)?;
@@ -1186,6 +1222,8 @@ pub fn run() {
             link::link_start_pairing,
             link::link_pair,
             link::link_unlink,
+            link::tools::link_familiar_tools,
+            link::tools::link_set_familiar_tools,
             connectors::connector_catalog,
             connectors::open_connector_guide,
             connectors::list_connectors,

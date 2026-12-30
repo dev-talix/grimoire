@@ -2,7 +2,8 @@
 
 A local connector is an MCP server you already installed on this Mac. A familiar's Claude or Codex starts it over stdio. Grimoire has presets for Convex, shadcn/ui and Mailgun, and takes any other server you installed yourself.
 
-Hosted connectors, like Linear or Notion, are a separate feature. See Settings, Connectors.
+Hosted connectors, like Linear or Notion, are a separate feature. Once you sign in on the home Mac,
+you can turn them on for a familiar from any linked Mac.
 
 ## What Grimoire does and doesn't do
 
@@ -17,7 +18,7 @@ Hosted connectors, like Linear or Notion, are a separate feature. See Settings, 
 Check each of these requirements before using a server.
 
 - You turned it on for that familiar, under Familiars on the server's row.
-- The familiar uses Claude or Codex and runs on this Mac. A familiar on another Mac over SSH can't have one, and neither can a familiar on a linked Mac.
+- The familiar uses Claude or Codex and runs on the Mac where you installed the server. Configure local servers on that Mac. SSH familiars can't use them.
 - The turn is in the familiar's main chat. Side conversations, helpers, check-ins and memory reviews run without local servers.
 - The executable still checks out and every named variable is set in Grimoire's environment. When one isn't, the server is left out of that turn, and Grimoire logs only the server's name and the reason.
 

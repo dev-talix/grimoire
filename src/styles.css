@@ -619,6 +619,26 @@ button:disabled {
   grid-column: 1 / -1;
 }
 
+.mac-choices {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.mac-choices .segmented {
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+
+.mac-choices button,
+.mac-choices + .hint,
+.linked-tools,
+.agent-form-head h1,
+.agent-form .form-actions .primary {
+  overflow-wrap: anywhere;
+}
+
 .field input {
   height: 34px;
   border: 1px solid var(--line);

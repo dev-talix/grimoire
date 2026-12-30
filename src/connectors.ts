@@ -128,8 +128,3 @@ export function addedFor(entry: CatalogEntry, added: Connector[]): Connector | u
   };
   return added.find((c) => c.catalogId === entry.id || same(c.url, entry.url));
 }
-
-/** The connector ids a familiar should have on after turning `id` on or off. */
-export function toggleId(ids: string[], id: string, on: boolean): string[] {
-  return on ? (ids.includes(id) ? ids : [...ids, id]) : ids.filter((x) => x !== id);
-}

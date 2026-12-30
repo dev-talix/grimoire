@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { companion, Refused, saveToken, token, Unauthorized } from "./api";
+
+// The native bridge registers window callbacks when the API module loads.
+const realWindow = globalThis.window;
+Object.assign(globalThis, { window: {} });
+const { companion, Refused, saveToken, token, Unauthorized } = await import("./api");
 
 const realFetch = globalThis.fetch;
 let answer: { status: number; body: unknown };
@@ -12,7 +16,8 @@ beforeEach(() => {
 });
 afterEach(() => {
   globalThis.fetch = realFetch;
-  Reflect.deleteProperty(globalThis, "window");
+  if (realWindow) globalThis.window = realWindow;
+  else Reflect.deleteProperty(globalThis, "window");
 });
 
 test("only a Mac that says it removed this phone ends the pairing", async () => {

@@ -126,9 +126,8 @@
 - **Outside agents** like Grok Bot and Claude Code can message your familiars and read their replies
   over MCP. Each app signs in with a code you make in Settings, which sets what it may do. See
   [Outside agents](docs/outside-agents.md).
-- **Remote familiars** run on another computer over SSH, like a Mac Studio at home or a Raspberry
-  Pi, while the menu bar app on your laptop drives them. See
-  [Familiars on another computer over SSH](#familiars-on-another-computer-over-ssh).
+- **[Linked Macs](#linked-macs)** let you choose which Mac runs a new Codex or Claude familiar.
+  You can chat with it on either Mac.
 
 <table>
   <tr>
@@ -376,12 +375,9 @@ answers its questions.
 
 ### Familiars on another computer over SSH
 
-Pick "Another computer over SSH" under "Runs on" when you summon a familiar, and enter an SSH
-destination like `me@studio.local`, `pi@raspberrypi.local`, or a `Host` alias from `~/.ssh/config`.
-The other computer can be a Mac or a Linux machine, including a Raspberry Pi on 64-bit Raspberry Pi
-OS. Grimoire runs the CLI there with the system `ssh` and talks to it over the same stdio stream it
-uses locally. Everything it runs there is POSIX shell, so nothing of Grimoire's gets installed on the
-other computer. Set it up first:
+For new familiars, choose a [linked Mac](#linked-macs) under **Runs on**. Existing and imported
+SSH familiars still run on their original hosts. Grimoire uses the system `ssh` to start the CLI
+on a Mac or Linux computer that doesn't need Grimoire installed. Follow these steps to reconnect.
 
 1. Turn on SSH. On a Mac, that's Remote Login in System Settings, General, Sharing. On Raspberry Pi
    OS, turn on SSH in Raspberry Pi Imager or with `sudo raspi-config`.
@@ -393,15 +389,10 @@ other computer. Set it up first:
    the CLI isn't there, as with one installed through nvm, Grimoire also takes PATH from an
    interactive shell (`.zshrc` or `.bashrc`).
 
-"Check connection" in the form shows whether the computer answers and where `codex` and `claude` are
-on it. The workspace is a path on that computer, a full path or one under `~/`, and defaults to a new
-folder in `~/Grimoire` there. Grimoire creates it when you summon the familiar.
-
-If the computer doesn't answer when you summon the familiar, Grimoire still saves it, and its host
-badge says "Setup pending". Grimoire finishes the setup the next time that computer answers: before
-the familiar's next turn, in a background retry every three minutes, or when you press "Check
-connection" in its settings. Other errors, like a workspace path the computer refuses, still stop
-the summon. When a chat turn, ritual, spell step, or side conversation can't reach the computer, the chat
+**Check connection** in the familiar's settings shows whether the computer answers and where
+`codex` and `claude` are installed. If the badge says **Setup pending**, Grimoire retries before
+the next turn, every three minutes in the background, or when you check the connection.
+When a chat turn, ritual, spell step, or side conversation can't reach the computer, the chat
 shows a plain "that computer is offline" message instead of the ssh error, and the badge says "Offline"
 until a later try gets through. A key ssh refuses or a changed host key still shows ssh's own
 message, since you have to fix those yourself.
@@ -416,14 +407,9 @@ stream.
 
 #### Offload work to a Raspberry Pi
 
-Give a research familiar a workspace on a Pi to run scripts, download files and process data
-there. You can share one Pi across familiars or give each its own computer. The CLI on the Pi
-contacts the model provider. Grimoire on the Mac starts each turn and keeps the chat and memory.
-
-Use 64-bit Raspberry Pi OS and follow the SSH steps above. Choose a dedicated user account on
-the Pi and sign in to the CLI there. In the Mac app, choose **Another computer over SSH**, enter
-the account and hostname, then press **Check connection**. Verify that Grimoire found your CLI
-before you summon the familiar.
+For a familiar already using a Pi, use 64-bit Raspberry Pi OS and follow the SSH steps above.
+The CLI on the Pi contacts the model provider. Grimoire on the Mac starts each turn and keeps
+the chat and memory.
 
 Keep the Mac awake and Grimoire running. SSH does not install Grimoire on the Pi or give the
 familiar Grimoire's browser or desktop controls. A Claude familiar with workspace access asks you
@@ -436,12 +422,27 @@ For the proposed standalone version, see [Grimoire on Raspberry Pi](docs/raspber
 Two Macs running Grimoire on the same Tailscale tailnet can link, with no SSH. Each familiar lives
 on one Mac, its home, which keeps its chats, memory, ledger, and rituals. Every linked Mac lists it
 with its home Mac's name, shows its chat as it streams, and can send it messages and stop its turns.
-Only the home Mac can edit it. Any linked Mac can delete it, and the home Mac then deletes it the
-same way it would locally. Deleting needs the home Mac online. A linked Mac can also summon a new
-familiar on another Mac, which then becomes its home.
+Any linked Mac can change its tools or delete it while the home Mac is online. Other settings,
+including full access, stay under the home Mac's control.
 
-To link, make a pairing code on one Mac, then enter that Mac's Tailscale name or address and the
-code on the other. A code is 8 characters, works once, lasts 10 minutes, and dies after 5 wrong
+To create a familiar on another Mac, open **Summon a familiar** and choose the Mac under
+**Runs on**. If you haven't paired the Macs yet, click **Link a Mac**. On the other Mac, open
+**Settings > Linked Macs > Show a pairing code**. Enter its Tailscale name or address and the
+code here, then close Settings and select that Mac. Your draft stays open.
+
+Choose Codex or Claude and sign in to it on the selected Mac. The **Summon** button names
+the Mac that will create the workspace. The familiar appears on both Macs and starts with
+workspace access. Open its settings on the home Mac to change access.
+If that Mac goes offline, wait for it to reconnect or choose a different Mac.
+
+Only link Macs you trust. Pairing lets either Mac grant access to Mac apps, Gmail, Slack, hosted
+connectors and skills on the other Mac. Choose tools while summoning a familiar or open the gear in
+its chat to change them later. The list shows the accounts and tools on the Mac that runs the
+familiar. Sign in, grant macOS permissions and approve requests there. If an account changes while
+you edit, click **Reload tools** and review your choices before saving. If the home Mac runs an
+older version, you can still summon a familiar without tools. Update both Macs to change tools remotely.
+
+A code is 8 characters, works once, lasts 10 minutes, and expires after 5 wrong
 tries. Unlinking on either Mac removes the link from both. If the other Mac is offline, it keeps its
 side. Once it's back, its Settings says it isn't linked here until you unlink it there too. Only
 Unlink removes a link: a Mac that's told it isn't linked keeps trying, and reconnects by itself if
@@ -454,9 +455,10 @@ It checks again every minute and moves to new addresses when they change. Withou
 back to tailnet-range addresses (100.64.0.0/10 and fd7a:115c:a1e0::/48) on Tailscale's own tunnel
 interfaces, never Wi-Fi or Ethernet, since ISPs and hotspots use 100.64.0.0/10 too. Tailscale
 encrypts the traffic. Each pair of Macs shares a token each way, kept in the Keychain. A linked Mac
-can only list familiars, read and send chat messages, stop turns, summon familiars that run on
-the home Mac itself with workspace access, and delete the home Mac's familiars. It can't reach the vault, approvals, settings, memory, or
-Grimoire's tools. Attachments don't cross yet. When a linked Mac is offline, its familiars stay
+can list familiars, read and send chat messages, stop turns, summon and delete familiars, and
+read and change each familiar's tool switches. The link doesn't expose the vault, credentials,
+approvals, general settings, memory or a way to call tools directly.
+Attachments don't cross yet. When a linked Mac is offline, its familiars stay
 listed as of the last time it answered. When it reconnects, it catches up on what it missed, or
 reloads open chats if it missed too much or the other Mac restarted. Switching chats on the home Mac
 reloads that familiar's chat on linked Macs.
@@ -855,8 +857,8 @@ it. Chromium offers a site only its own passkeys.
 ## Mac apps
 
 A familiar's settings have a Mac apps group with a switch for each app, all off at first. A familiar
-only sees the tools for the apps it has on, and Grimoire refuses the rest. The tools appear in the
-familiar's next new chat.
+only sees the tools for the apps it has on, and Grimoire refuses the rest. Changes take effect on
+the next turn in the same chat.
 
 <p align="center">
   <img src="docs/screenshots/mac-apps.png" width="480" alt="The Mac apps group in a familiar's settings, with Calendar and Contacts turned on">
@@ -885,7 +887,8 @@ Settings, Privacy & Security, then Calendars, Reminders, Contacts, or Automation
 Reminders, and Contacts go through Apple's EventKit and Contacts frameworks, Mail through
 JavaScript for Automation, and Shortcuts through the `shortcuts` command.
 
-Mac apps run on this Mac, so familiars on another computer over SSH or on a linked Mac don't get them.
+Mac apps run on the familiar's home Mac. You can choose them from any linked Mac.
+Familiars running over SSH can't use Mac apps.
 A familiar answering a question from a familiar on a linked Mac can't use them either, since its
 reply goes to that Mac.
 

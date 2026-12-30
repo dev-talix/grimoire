@@ -23,7 +23,7 @@ test("tells linked familiars and offline Macs apart", () => {
 
 test("words the offline notice and badge title", () => {
   expect(offlineNotice({ name: "Nigel", home: air })).toBe("Air is offline, so Nigel can't be reached right now. Try again when that Mac is back.");
-  expect(homeTitle({ name: "Nigel", home: studio })).toBe("Nigel lives on Studio. Open Grimoire there to change it.");
+  expect(homeTitle({ name: "Nigel", home: studio })).toBe("Nigel lives on Studio.");
   expect(homeTitle({ name: "Nigel", home: air })).toBe("Air can't be reached right now.");
 });
 
@@ -54,6 +54,7 @@ test("says a peer's state in words", () => {
   expect(peerState({ online: false, refused: false, lastSeen: null }, now)).toBe("Offline");
   expect(peerState({ online: false, refused: false, lastSeen: now - 2 * 3_600_000 }, now)).toBe("Offline, last seen 2 hours ago");
   expect(peerState({ online: false, refused: true, lastSeen: now }, now)).toBe("Not linked on that Mac");
+  expect(peerState({ online: true, refused: true, lastSeen: now }, now)).toBe("Not linked on that Mac");
 });
 
 test("counts down a pairing code", () => {
@@ -64,12 +65,22 @@ test("counts down a pairing code", () => {
   expect(countdown(0, 10)).toBeNull();
 });
 
-test("lists runs-on choices with offline Macs disabled", () => {
-  expect(runsOnOptions([{ id: "p1", name: "Studio", online: true }, { id: "p2", name: "Air", online: false }])).toEqual([
-    { value: "here", label: "This Mac" },
-    { value: "peer:p1", label: "Studio", disabled: false },
-    { value: "peer:p2", label: "Air (offline)", disabled: true },
-    { value: "ssh", label: "Another computer over SSH" },
+test("offers only this Mac until another Mac is linked", () => {
+  expect(runsOnOptions([])).toEqual([{ value: "", label: "This Mac" }]);
+});
+
+test("keeps linked Macs visible and disables unavailable destinations", () => {
+  expect(runsOnOptions([
+    { id: "p1", name: "Studio", online: true, refused: false },
+    { id: "p2", name: "Air", online: false, refused: false },
+    { id: "p3", name: "Mini", online: false, refused: true },
+    { id: "p4", name: "Pro", online: true, refused: true },
+  ])).toEqual([
+    { value: "", label: "This Mac" },
+    { value: "p1", label: "Studio", disabled: false },
+    { value: "p2", label: "Air (offline)", disabled: true },
+    { value: "p3", label: "Mini (not linked)", disabled: true },
+    { value: "p4", label: "Pro (not linked)", disabled: true },
   ]);
 });
 

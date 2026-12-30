@@ -6,7 +6,7 @@ export function parseRemoteId(id: string): { peerId: string; agentId: string } |
   return match ? { peerId: match[1], agentId: match[2] } : null;
 }
 
-/** Lives on a linked Mac, so only that Mac can change it. Any linked Mac can delete it. */
+/** Lives on a linked Mac. */
 export const isRemote = (agent: Pick<Agent, "home">) => !!agent.home;
 
 /**
@@ -51,7 +51,7 @@ export function remoteDeleteNotice(agent: Pick<Agent, "name" | "home">): string 
 export function homeTitle(agent: Pick<Agent, "name" | "home">): string {
   const mac = agent.home?.name ?? "another Mac";
   if (agent.home && !agent.home.online) return `${mac} can't be reached right now.`;
-  return `${agent.name} lives on ${mac}. Open Grimoire there to change it.`;
+  return `${agent.name} lives on ${mac}.`;
 }
 
 export interface HomeGroup<T> {
@@ -80,9 +80,12 @@ export function groupByHome<T extends Pick<Agent, "home">>(agents: T[]): HomeGro
   return [local, ...macs].filter((g) => g.agents.length > 0);
 }
 
+// A link refusal can arrive before the offline event.
+export const peerOnline = (peer: Pick<Peer, "online" | "refused"> | undefined) => !!peer?.online && !peer.refused;
+
 /** A linked Mac's state in words, so it never rests on the dot's color alone. */
 export function peerState(peer: Pick<Peer, "online" | "refused" | "lastSeen">, now = Date.now()): string {
-  if (peer.online) return "Online";
+  if (peerOnline(peer)) return "Online";
   if (peer.refused) return "Not linked on that Mac";
   return peer.lastSeen ? `Offline, last seen ${relativeTime(peer.lastSeen, now)}` : "Offline";
 }
@@ -100,11 +103,13 @@ export interface RunsOnOption {
   disabled?: boolean;
 }
 
-/** "Runs on" choices for a new familiar: this Mac, each linked Mac, then any computer over SSH, like a Mac or a Raspberry Pi. */
-export function runsOnOptions(peers: Pick<Peer, "id" | "name" | "online">[]): RunsOnOption[] {
+/** An empty peer id means this Mac. */
+export function runsOnOptions(peers: Pick<Peer, "id" | "name" | "online" | "refused">[]): RunsOnOption[] {
   return [
-    { value: "here", label: "This Mac" },
-    ...peers.map((p) => ({ value: `peer:${p.id}`, label: p.online ? p.name : `${p.name} (offline)`, disabled: !p.online })),
-    { value: "ssh", label: "Another computer over SSH" },
+    { value: "", label: "This Mac" },
+    ...peers.map((p) => {
+      const disabled = !peerOnline(p);
+      return { value: p.id, label: disabled ? `${p.name} (${p.refused ? "not linked" : "offline"})` : p.name, disabled };
+    }),
   ];
 }

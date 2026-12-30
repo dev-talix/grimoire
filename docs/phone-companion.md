@@ -106,8 +106,8 @@ chat, choose **Settings > Active Mac**. Linked chats still support text only.
 2. On the phone, open **Chat > + Summon**. Enter a name, choose a Mac and select Codex or Claude.
    The provider must be installed and signed in on that computer to answer messages.
 3. Tap **Summon familiar** to open the new chat. The Mac uses the provider's default model and
-   creates a new folder with workspace access. Edit the familiar on its home Mac for other
-   settings. Set up SSH hosts, including Raspberry Pis, in the desktop app.
+   creates a new folder with workspace access. Choose tools on the home Mac or any linked Mac.
+   Change other settings on the home Mac.
 
 If a connection drops while you summon, check the list before retrying. The Mac may have
 already created the familiar. A Mac running an older build won't offer Summon.

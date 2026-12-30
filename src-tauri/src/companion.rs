@@ -1049,7 +1049,7 @@ impl Companion {
         let name = crate::clean_name(&request.name)?;
         let input = link::NewFamiliar {
             avatar: Avatar::for_seed(&name), name, provider: request.provider,
-            model: None, effort: None, workspace: None, access: Access::Workspace,
+            model: None, effort: None, workspace: None, access: Access::Workspace, tools: None,
         };
         let linked = request.peer_id.is_some();
         let made = self.actions.summon(input, request.peer_id).await?;
@@ -1299,7 +1299,7 @@ impl Actions for AppActions {
                 name: agent.name, provider: None, model: Some(model), access: agent.access,
                 avatar: agent.avatar, effort, coven_id: None,
             };
-            crate::save_agent(&self.app, &self.db, &self.runtime, &agent_id, changes).await
+            crate::save_agent(&self.app, &self.db, &self.runtime, &agent_id, changes, None).await
         })
     }
 
@@ -1518,7 +1518,7 @@ mod tests {
     impl Actions for FakeActions {
         fn summon(&self, input: link::NewFamiliar, peer: Option<String>) -> BoxFuture<'_, Result<Value, String>> {
             assert_eq!(input.access, Access::Workspace);
-            assert!(input.workspace.is_none() && input.model.is_none());
+            assert!(input.workspace.is_none() && input.model.is_none() && input.tools.is_none());
             Box::pin(async move { Ok(json!({"name": input.name, "peer": peer})) })
         }
 
@@ -1946,6 +1946,9 @@ mod tests {
         assert_eq!(post(linked.clone()).await.0, 400);
         s.companion.update_phone(&id, "familiars", |p| p.linked_chat = true).unwrap();
         assert_eq!(post(linked.clone()).await.0, 200);
+        let mut with_tools = linked.clone();
+        with_tools["tools"] = json!({"macApps":{"calendar":true}});
+        assert_eq!(post(with_tools).await.0, 400);
         s.companion.update_phone(&id, "familiars", |p| p.summon = false).unwrap();
         assert_eq!(post(linked).await.0, 400);
     }

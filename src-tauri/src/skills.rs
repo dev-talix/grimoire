@@ -10,7 +10,7 @@
 //!   symlinks to every skill some familiar has on, and each thread's config turns off the ones that
 //!   familiar doesn't have. A skill nobody has on is in no root at all.
 //!
-//! Familiars on another Mac don't get skills yet: the folders live on this Mac.
+//! Linked Macs can select skills from the home Mac's library. The folders stay there.
 
 use crate::db::{now_ms, Agent, Db};
 use rusqlite::{params, Connection};
@@ -40,7 +40,7 @@ static DB: OnceLock<Arc<Db>> = OnceLock::new();
 /// Changes to the library take turns, so an ownership check and the write after it see the same skill.
 static WRITING: Mutex<()> = Mutex::new(());
 
-fn writing() -> MutexGuard<'static, ()> {
+pub(crate) fn writing() -> MutexGuard<'static, ()> {
     WRITING.lock().unwrap_or_else(|e| e.into_inner())
 }
 

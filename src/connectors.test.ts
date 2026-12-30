@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
-import { addedFor, connectorStatus, ELSEWHERE, filterCatalog, filterElsewhere, suggestConnectors, toggleId, type CatalogEntry, type Connector } from "./connectors";
+import { addedFor, connectorStatus, ELSEWHERE, filterCatalog, filterElsewhere, suggestConnectors, type CatalogEntry, type Connector } from "./connectors";
 
 const entry = (id: string, apps: string[]): CatalogEntry => ({ id, name: id, url: `https://mcp.${id}.com/mcp`, description: "", apps, exactApps: false, tokenHelp: null, docs: null });
 const catalog = [entry("linear", ["linear"]), entry("atlassian", ["atlassian", "jira", "confluence"]), entry("monday", ["monday", "monday.com"])];
@@ -39,12 +39,6 @@ describe("connectorStatus", () => {
     expect(connectorStatus({ ...base, auth: "oauth" }, {})).toBe("Signed in, not on for any familiar yet");
     expect(connectorStatus({ ...base, auth: "token", agents: ["a", "gone"] }, { a: "Scribe" })).toBe("Token saved, on for Scribe");
   });
-});
-
-test("toggleId adds and removes without duplicates", () => {
-  expect(toggleId(["a"], "b", true)).toEqual(["a", "b"]);
-  expect(toggleId(["a"], "a", true)).toEqual(["a"]);
-  expect(toggleId(["a", "b"], "a", false)).toEqual(["b"]);
 });
 
 test("addedFor finds a catalog entry added from the catalog or by its URL", () => {
