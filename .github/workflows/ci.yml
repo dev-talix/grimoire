@@ -93,7 +93,6 @@ jobs:
           key: rustup-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
 
       - uses: Swatinem/rust-cache@v2
-        id: rust-cache
         with:
           workspaces: src-tauri
           prefix-key: v1-rust
@@ -103,12 +102,8 @@ jobs:
       # Uses --lib because all unit tests live in grimoire_lib (add --tests if src-tauri/tests/ is added).
       - name: cargo test
         working-directory: src-tauri
-        env:
-          CARGO_NET_OFFLINE: ${{ steps.rust-cache.outputs.cache-hit == 'true' }}
         run: cargo test --lib --locked
 
       - name: cargo clippy
         working-directory: src-tauri
-        env:
-          CARGO_NET_OFFLINE: ${{ steps.rust-cache.outputs.cache-hit == 'true' }}
         run: cargo clippy --all-targets --locked -- -D warnings
