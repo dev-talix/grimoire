@@ -1,6 +1,6 @@
 import { createSignal, For, onCleanup, Show } from "solid-js";
 import { api, errorText, onEvent, onMountAsync, type LinkStatus, type PairingCode, type Peer } from "./api";
-import { countdown, peerState } from "./linked";
+import { countdown, peerOnline, peerState } from "./linked";
 import { RefreshIcon } from "./icons";
 import { Page } from "./ui";
 
@@ -156,6 +156,10 @@ export default function LinkedMacsPage() {
         </Show>
 
         <h2 class="section-title">Pair with another Mac</h2>
+        <p class="settings-intro">
+          Only link Macs you trust. Any linked Mac can give a familiar access to this Mac's apps, Gmail, Slack, connectors and skills.
+          Sign-ins and permission prompts stay on this Mac.
+        </p>
         <div class="list">
           <div class="list-row settings-row">
             <div class="list-main">
@@ -233,10 +237,6 @@ export default function LinkedMacsPage() {
           </p>
         </Show>
 
-        <p class="hint settings-footnote">
-          A linked Mac can chat with this Mac's familiars, with the access each one has here. Familiars it creates here get workspace access.
-        </p>
-
         <h2 class="section-title">Linked Macs</h2>
         <div class="list">
           <For
@@ -249,7 +249,7 @@ export default function LinkedMacsPage() {
           >
             {(peer) => (
               <div class="list-row settings-row">
-                <span class="status-dot" data-state={peer.online ? "ok" : "off"} aria-hidden="true" />
+                <span class="status-dot" data-state={peerOnline(peer) ? "ok" : "off"} aria-hidden="true" />
                 <div class="list-main">
                   <div class="list-title">{peer.name}</div>
                   <div class="list-sub">{peerState(peer, now())}</div>
@@ -277,8 +277,8 @@ export default function LinkedMacsPage() {
           </p>
         </Show>
         <p class="hint settings-footnote">
-          Both Macs need Tailscale running and signed in to the same tailnet. A familiar stays on the Mac it runs on and shows up on every linked
-          Mac. Only its own Mac can change or delete it.
+          Both Macs need Tailscale on the same tailnet. Any linked Mac can create a familiar with workspace access, change its tools,
+          chat with it or delete it. Change other settings on the Mac that runs it.
         </p>
       </div>
     </Page>

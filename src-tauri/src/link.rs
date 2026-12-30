@@ -1,7 +1,7 @@
 //! Linked Macs. Two Macs running Grimoire pair over the owner's Tailscale tailnet and show each
 //! other's familiars. A familiar lives only on its home Mac; other Macs list it, read its chat, send
-//! it messages, and stop its turns through this Mac's link server. Nothing else crosses: no vault,
-//! approvals, settings, memory, or tools.
+//! it messages, stop its turns and configure its tool switches. Credentials, approvals, memory and
+//! tool execution stay on the home Mac.
 //!
 //! The server listens on port 47620 on the addresses Tailscale reports for this Mac, and drops
 //! connections from anything Tailscale doesn't list as a peer. 100.64.0.0/10 alone proves nothing:
@@ -28,6 +28,9 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
 use tokio::task::AbortHandle;
 use tokio::time::Instant;
+
+pub(crate) mod tools;
+pub(crate) use tools::ToolChanges;
 
 pub const PORT: u16 = 47620;
 pub const REMOTE_PREFIX: &str = "peer:";
@@ -153,6 +156,8 @@ pub struct NewFamiliar {
     pub avatar: Avatar,
     #[serde(default)]
     pub workspace: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) tools: Option<ToolChanges>,
 }
 
 // ---------- Ids and addresses ----------
@@ -1169,6 +1174,9 @@ impl Link {
             ("GET", ["hello"]) => Ok(json!({ "installId": self.install_id, "name": self.name, "version": env!("CARGO_PKG_VERSION") })),
             ("POST", ["unlink"]) => self.forget(&peer).map(|_| json!({})),
             ("GET", ["familiars"]) => self.familiars_here(),
+            ("GET", ["familiar-tools"]) => tools::choices(&self.db, None),
+            ("GET", ["familiars", id, "tools"]) => tools::choices(&self.db, Some(id)),
+            ("POST", ["familiars", id, "tools"]) => self.update_tools(id, &request.body),
             ("POST", ["familiars"]) => match serde_json::from_slice::<NewFamiliar>(&request.body) {
                 // A linked Mac can only summon familiars that stay in their workspace. Full access is
                 // granted on the familiar's home Mac.
@@ -1657,8 +1665,12 @@ impl Link {
                 fields.insert("id".into(), remote_id(&row.id, id).into());
                 // Covens and SSH hosts belong to the home Mac.
                 fields.insert("covenId".into(), Value::Null);
+                let mut home = home.clone();
+                if familiar["host"].is_string() {
+                    home["ssh"] = Value::Bool(true);
+                }
                 fields.insert("host".into(), Value::Null);
-                fields.insert("home".into(), home.clone());
+                fields.insert("home".into(), home);
                 all.push(Value::Object(fields));
             }
         }
@@ -1848,7 +1860,11 @@ impl Local for AppLocal {
             if !input.provider.codex_or_claude() {
                 return Err("Only Codex and Claude familiars can be made from a linked Mac.".into());
             }
+            let events = input.tools.as_ref().map(ToolChanges::events).unwrap_or_default();
             let status = crate::new_agent(&self.db, input.into()).await?;
+            for event in events {
+                let _ = tauri::Emitter::emit(&self.app, event, ());
+            }
             let _ = tauri::Emitter::emit(&self.app, "agents_changed", ());
             serde_json::to_value(status).map_err(|e| e.to_string())
         })
@@ -2703,7 +2719,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn linked_macs_summon_with_workspace_access_only_and_reach_nothing_else() {
+    async fn linked_macs_summon_with_workspace_access_only_and_cannot_run_tools_directly() {
         let a = mac("Studio");
         let token = new_token();
         a.link.tokens.lock().unwrap().insert("b".into(), tokens("s", &[&token]));
@@ -2718,9 +2734,165 @@ mod tests {
         assert!(a.local.created.lock().unwrap().is_empty(), "nothing was made");
         assert_eq!(a.link.route(request("POST", "/v1/familiars", familiar("workspace"))).await.0, 200);
         assert_eq!(a.local.created.lock().unwrap()[0].access, Access::Workspace);
+        let mut with_tools = familiar("workspace");
+        with_tools["tools"] = json!({"macApps": {"calendar": true}});
+        assert_eq!(a.link.route(request("POST", "/v1/familiars", with_tools)).await.0, 200);
+        assert!(a.local.created.lock().unwrap()[1].tools.is_some());
+        for path in ["GET /v1/familiar-tools", "GET /v1/familiars/f1/tools", "POST /v1/familiars/f1/tools"] {
+            let unpaired = http::Request { head: http::parse_head(&format!("{path} HTTP/1.1")).unwrap(), body: vec![] };
+            assert_eq!(a.link.route(unpaired).await.0, 401);
+        }
         for (method, path) in [("GET", "/v1/vault"), ("POST", "/v1/approvals"), ("POST", "/v1/tools"), ("GET", "/v1/settings"), ("POST", "/v1/familiars/f1/access")] {
             assert_eq!(a.link.route(request(method, path, json!({}))).await.0, 404, "{method} {path}");
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn linked_tools_use_only_the_home_macs_catalog_and_change_only_selected_switches() {
+        let (home, laptop, peer) = linked().await;
+        home.db.set_setting("mailbox:gmail", r#"{"account":"ada@example.com"}"#).unwrap();
+        home.db.with(|c| c.execute_batch(
+            "INSERT INTO connectors(id,name,url,key,auth,created_at) VALUES('c','Work','https://private.test','work','oauth',1);
+             INSERT INTO skills(name,source,origin,created_at,updated_at) VALUES('proof','folder','/private/path',1,1);"
+        )).unwrap();
+        let get = |path: &'static str| laptop.link.peer_call(&peer, "GET", path, None, CALL_TIMEOUT);
+        let catalog = get("/v1/familiar-tools").await.unwrap();
+        assert_eq!(catalog["macApps"].as_array().unwrap().len(), 5);
+        assert_eq!(catalog["sources"][0]["account"]["account"], "ada@example.com");
+        assert_eq!(catalog["sources"][1]["account"], Value::Null);
+        assert_eq!(catalog["connectors"][0], json!({"id":"c","name":"Work","signedIn":true,"on":false}));
+        assert_eq!(catalog["skills"][0], json!({"name":"proof","on":false}));
+        let path = "/v1/familiars/f1/tools";
+        let changes = json!({
+            "macApps":{"calendar":true,"contacts":true}, "connectors":{"c":true}, "skills":{"proof":true},
+            "sources":{"gmail":{"account":{"account":"ada@example.com"},"on":true}}
+        });
+        laptop.link.peer_call(&peer, "POST", path, Some(&changes), CALL_TIMEOUT).await.unwrap();
+        assert_eq!(crate::mailbox::enabled(&home.db, "f1"), ["gmail"]);
+        assert_eq!(crate::mac_apps::enabled(&home.db, "f1").unwrap().len(), 2);
+        let definitions = crate::tools::definitions_for(&home.db, "f1");
+        assert!(definitions.as_array().unwrap().iter().any(|tool| tool["name"] == "gmail_unread"));
+        assert!(crate::mac_apps::enabled(&laptop.db, "f1").unwrap().is_empty());
+        let off = json!({"macApps":{"calendar":false}});
+        laptop.link.peer_call(&peer, "POST", path, Some(&off), CALL_TIMEOUT).await.unwrap();
+        let saved = get(path).await.unwrap();
+        assert_eq!(saved["macApps"][0]["on"], false);
+        assert_eq!(saved["macApps"][2]["on"], true);
+        for group in ["sources", "skills", "connectors"] {
+            assert_eq!(saved[group][0]["on"], true);
+        }
+        home.db.set_setting("mailbox:gmail", r#"{"account":"other@example.com"}"#).unwrap();
+        assert!(laptop.link.peer_call(&peer, "POST", path, Some(&changes), CALL_TIMEOUT).await.is_err());
+        assert_eq!(get(path).await.unwrap()["macApps"][0]["on"], false);
+        assert!(crate::mailbox::enabled(&home.db, "f1").is_empty());
+        for bad in [json!({"access":"full"}), json!({"macApps":{"notes":true}}), json!({"sources":{"vault":{"account":{},"on":true}}})] {
+            assert!(laptop.link.peer_call(&peer, "POST", path, Some(&bad), CALL_TIMEOUT).await.is_err());
+        }
+        assert!(get("/v1/familiars/missing/tools").await.is_err());
+    }
+
+    #[test]
+    fn linked_summon_commits_the_familiar_and_its_tools_together() {
+        let home = mac("Studio");
+        let f = agent("new", "Scout");
+        let save = |body| serde_json::from_value::<ToolChanges>(body).unwrap().save(&home.db, tools::Target::New(&f));
+        for changes in [
+            json!({"macApps":{"mail":true}, "connectors":{"missing":true}}),
+            json!({"macApps":{"mail":true}, "skills":{"missing":true}}),
+            json!({"macApps":{"mail":true}, "sources":{"gmail":{"account":{"account":"other@example.com"},"on":true}}}),
+        ] {
+            assert!(save(changes).is_err());
+            assert!(home.db.get_agent("new").unwrap().is_none());
+            assert!(crate::mac_apps::enabled(&home.db, "new").unwrap().is_empty());
+        }
+        let slack = json!({"account":"Ada","team":"Studio","userId":"U1"});
+        home.db.set_setting("mailbox:slack", &slack.to_string()).unwrap();
+        save(json!({"macApps":{"mail":true}, "sources":{"slack":{"account":slack,"on":true}}})).unwrap();
+        assert_eq!(home.db.get_agent("new").unwrap().unwrap().access, Access::Workspace);
+        assert_eq!(crate::mac_apps::enabled(&home.db, "new").unwrap(), [crate::mac_apps::App::Mail]);
+        assert_eq!(crate::mailbox::enabled(&home.db, "new"), ["slack"]);
+    }
+
+    #[test]
+    fn linked_tools_reject_ssh_and_text_only_familiars() {
+        let home = mac("Studio");
+        let mut ssh = agent("ssh", "Build");
+        ssh.host = Some("host".into());
+        let mut chat = agent("chat", "Chat");
+        chat.provider = Provider::Ollama;
+        for f in [ssh, chat] {
+            home.db.insert_agent(&f).unwrap();
+            assert!(tools::choices(&home.db, Some(&f.id)).is_err());
+            assert!(home.link.update_tools(&f.id, br#"{"macApps":{"mail":true}}"#).is_err());
+            assert!(crate::mac_apps::enabled(&home.db, &f.id).unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn rejected_tool_edits_leave_the_familiar_and_its_provider_session_intact() {
+        let home = mac("Studio");
+        let original = Agent { session_id: Some("active".into()), ..agent("f1", "Scribe") };
+        home.db.insert_agent(&original).unwrap();
+        let edits: ToolChanges = serde_json::from_value(json!({"macApps":{"mail":true}, "skills":{"missing":true}})).unwrap();
+        for switch in [false, true] {
+            let mut changed = agent("f1", "Renamed");
+            if switch {
+                changed.provider = Provider::Codex;
+            }
+            let error = edits.save(&home.db, tools::Target::Local { agent: &changed, switch }).unwrap_err();
+            assert!(error.contains("Reopen"));
+            let saved = home.db.get_agent("f1").unwrap().unwrap();
+            assert_eq!(saved.name, original.name);
+            assert_eq!(saved.provider, original.provider);
+            assert_eq!(saved.session_id, original.session_id);
+            assert!(crate::mac_apps::enabled(&home.db, "f1").unwrap().is_empty());
+        }
+        let next = Agent { provider: Provider::Codex, ..agent("f1", "Renamed") };
+        let edits: ToolChanges = serde_json::from_value(json!({"macApps":{"mail":true}})).unwrap();
+        edits.save(&home.db, tools::Target::Local { agent: &next, switch: true }).unwrap();
+        let saved = home.db.get_agent("f1").unwrap().unwrap();
+        assert_eq!(saved.provider, Provider::Codex);
+        assert_eq!(saved.session_id, None);
+        assert_eq!(crate::mac_apps::enabled(&home.db, "f1").unwrap(), [crate::mac_apps::App::Mail]);
+    }
+
+    #[test]
+    fn a_home_mac_edit_preserves_a_linked_macs_revocation() {
+        let home = mac("Studio");
+        let familiar = agent("f1", "Scribe");
+        home.db.insert_agent(&familiar).unwrap();
+        crate::mac_apps::set_for_agent(&home.db, "f1", &["calendar".into()]).unwrap();
+        home.link.update_tools("f1", br#"{"macApps":{"calendar":false}}"#).unwrap();
+        let local: ToolChanges = serde_json::from_value(json!({"macApps":{"contacts":true}})).unwrap();
+        local.save(&home.db, tools::Target::Local { agent: &familiar, switch: false }).unwrap();
+        assert_eq!(crate::mac_apps::enabled(&home.db, "f1").unwrap(), [crate::mac_apps::App::Contacts]);
+
+        // Only the home Mac may select a connector that isn't signed in yet.
+        home.db.with(|c| c.execute_batch("INSERT INTO connectors(id,name,url,key,created_at) VALUES('c','Work','https://example.com','work',1)")).unwrap();
+        let connector: ToolChanges = serde_json::from_value(json!({"connectors":{"c":true}})).unwrap();
+        assert!(connector.save(&home.db, tools::Target::Linked("f1")).is_err());
+        connector.save(&home.db, tools::Target::Local { agent: &familiar, switch: false }).unwrap();
+        assert_eq!(tools::choices(&home.db, Some("f1")).unwrap()["connectors"][0]["on"], true);
+        home.link.update_tools("f1", br#"{"connectors":{"c":false}}"#).unwrap();
+        assert_eq!(tools::choices(&home.db, Some("f1")).unwrap()["connectors"][0]["on"], false);
+    }
+
+    #[tokio::test]
+    async fn older_macs_can_still_summon_without_tools() {
+        let address = fake_peer(|path, _| match path {
+            "/v1/familiar-tools" => (404, error("Not found.")),
+            "/v1/familiars/f1/tools" => (200, json!({"macApps":[null], "connectors":[], "skills":[], "sources":[]})),
+            _ => (200, json!({"unexpected":true})),
+        }).await;
+        let b = mac("Laptop");
+        save_peer(&b.db, "mac-a", "Studio", &address).unwrap();
+        b.link.tokens.lock().unwrap().insert("mac-a".into(), tokens(&new_token(), &[&new_token()]));
+        assert!(b.link.tool_choices("mac-a", None).await.unwrap().is_none());
+        assert!(b.link.tool_choices("mac-a", Some("f1")).await.is_err());
+        let familiar: NewFamiliar = serde_json::from_value(json!({
+            "name":"Scout", "provider":"claude", "access":"workspace", "avatar":Avatar::for_seed("x")
+        })).unwrap();
+        assert!(serde_json::to_value(familiar).unwrap().get("tools").is_none());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

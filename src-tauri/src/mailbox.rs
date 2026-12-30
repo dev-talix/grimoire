@@ -108,17 +108,21 @@ async fn read_with(db: &Db, secrets: &dyn SecretStore, at: &Endpoints, source: &
 // Keep Keychain changes and account metadata together, including the end of a token refresh.
 static UPDATING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+pub(crate) fn updating() -> Result<std::sync::MutexGuard<'static, ()>, String> {
+    UPDATING.lock().map_err(|_| "The connection is busy.".into())
+}
+
 /// Forgets a source: its Keychain item, then its setting.
 fn disconnect(db: &Db, secrets: &dyn SecretStore, source: &str) -> Result<(), String> {
     let source = check_source(source)?;
-    let _guard = UPDATING.lock().map_err(|_| "The connection is busy.")?;
+    let _guard = updating()?;
     secrets.delete(&key(source)).map_err(|e| format!("Couldn't delete the {} sign-in from the Keychain: {e}", name(source)))?;
     db.with(|c| c.execute("DELETE FROM settings WHERE key = ?1", [key(source)]).map(|_| ()))
 }
 
 /// Saves the Keychain item, then the setting, undoing the first if the second fails.
 fn save(db: &Db, secrets: &dyn SecretStore, source: &str, secret: &str, account: &Account) -> Result<(), String> {
-    let _guard = UPDATING.lock().map_err(|_| "The connection is busy.")?;
+    let _guard = updating()?;
     if self::account(db, source).is_some() {
         return Err(format!("Disconnect {} before connecting another account.", name(source)));
     }
@@ -271,7 +275,7 @@ async fn gmail_token(db: &Db, secrets: &dyn SecretStore, at: &Endpoints, stale: 
     let body = json_of(&answer).filter(|_| (200..300).contains(&answer.status)).ok_or_else(|| google_refusal(&answer))?;
     tokens.access_token = body["access_token"].as_str().filter(|t| !t.is_empty()).ok_or("Google sent no access token.")?.into();
     tokens.expires_at = now_ms() + body["expires_in"].as_i64().unwrap_or(0) * 1000;
-    let _guard = UPDATING.lock().map_err(|_| "The connection is busy.")?;
+    let _guard = updating()?;
     if account(db, GMAIL).is_none() || load_gmail(secrets)?.refresh_token != tokens.refresh_token {
         return Err("The Gmail connection changed during this check. Try again.".into());
     }
@@ -697,6 +701,49 @@ pub(crate) fn tools_key(agent_id: &str) -> String {
     format!("mailbox_tools:{agent_id}")
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SourceChange {
+    account: Account,
+    on: bool,
+}
+
+/// Compare against the account on screen inside the same transaction as the other tool switches.
+pub(crate) fn change_sources(c: &rusqlite::Connection, id: &str, changes: &BTreeMap<String, SourceChange>) -> rusqlite::Result<bool> {
+    use rusqlite::OptionalExtension;
+    let read = |key: &str| c.query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| r.get::<_, String>(0)).optional();
+    let grant_key = tools_key(id);
+    let mut saved: BTreeMap<String, Account> = match read(&grant_key)? {
+        Some(text) => match serde_json::from_str(&text) {
+            Ok(grants) => grants,
+            Err(_) => return Ok(false),
+        },
+        None => BTreeMap::new(),
+    };
+    for (source, change) in changes {
+        let Ok(source) = check_source(source) else { return Ok(false) };
+        if change.on {
+            let current: Option<Account> = read(&key(source))?.and_then(|text| serde_json::from_str(&text).ok());
+            if current.as_ref() != Some(&change.account) {
+                return Ok(false);
+            }
+            saved.insert(source.to_string(), change.account.clone());
+        } else {
+            // A disconnect must not prevent revocation, but a newer grant belongs to a different account.
+            if saved.get(source).is_some_and(|account| account != &change.account) {
+                return Ok(false);
+            }
+            saved.remove(source);
+        }
+    }
+    if saved.is_empty() {
+        c.execute("DELETE FROM settings WHERE key = ?1", [grant_key])?;
+    } else {
+        c.execute("INSERT OR REPLACE INTO settings (key,value) VALUES (?1,?2)", [grant_key, json!(saved).to_string()])?;
+    }
+    Ok(true)
+}
+
 fn grants(db: &Db, agent_id: &str) -> BTreeMap<String, Account> {
     db.setting(&tools_key(agent_id)).ok().flatten().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
 }
@@ -1057,7 +1104,7 @@ pub struct FamiliarSource {
     on: bool,
 }
 
-fn sources_for(db: &Db, agent_id: Option<&str>) -> Vec<FamiliarSource> {
+pub(crate) fn sources_for(db: &Db, agent_id: Option<&str>) -> Vec<FamiliarSource> {
     let saved = agent_id.map(|id| grants(db, id)).unwrap_or_default();
     [(GMAIL, "Read unread subjects and senders, never bodies"), (SLACK, "Read mentions and search messages, including your DMs and private channels")]
         .into_iter()
@@ -1357,6 +1404,24 @@ mod tests {
         save(db, secrets, GMAIL, &gmail_tokens("ok", now_ms() + 3_600_000), &Account { account: "me@example.com".into(), ..Default::default() }).unwrap();
         let slack = Account { account: "grace".into(), team: Some("Acme".into()), user_id: Some("W123".into()) };
         save(db, secrets, SLACK, &json!({ "token": SLACK_TOKEN }).to_string(), &slack).unwrap();
+    }
+
+    #[test]
+    fn revoking_an_account_after_disconnect_never_revokes_a_new_grant() {
+        let db = Db::open_in_memory().unwrap();
+        let secrets = MemoryStore::new();
+        familiar(&db, "a1", None);
+        connect_both(&db, &secrets);
+        grant(&db, "a1", &[GMAIL.into(), SLACK.into()]).unwrap();
+        let revoke = BTreeMap::from([(GMAIL.into(), SourceChange { account: account(&db, GMAIL).unwrap(), on: false })]);
+        disconnect(&db, &secrets, GMAIL).unwrap();
+        assert!(db.with(|c| change_sources(c, "a1", &revoke)).unwrap());
+        assert!(!grants(&db, "a1").contains_key(GMAIL));
+        assert_eq!(enabled(&db, "a1"), [SLACK]);
+        db.set_setting("mailbox:gmail", r#"{"account":"other@example.com"}"#).unwrap();
+        grant(&db, "a1", &[GMAIL.into()]).unwrap();
+        assert!(!db.with(|c| change_sources(c, "a1", &revoke)).unwrap());
+        assert_eq!(enabled(&db, "a1"), [GMAIL]);
     }
 
     #[test]

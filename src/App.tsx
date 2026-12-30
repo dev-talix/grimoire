@@ -2,6 +2,7 @@ import { createEffect, createMemo, createSignal, createStore, For, Match, onSett
 import type { JSX } from "@solidjs/web";
 import FamiliarTools, { ComputerStop } from "./FamiliarTools";
 import AgentForm from "./AgentForm";
+import { LinkedToolSettings } from "./ToolFields";
 import Approvals from "./Approvals";
 import BotAvatar from "./BotAvatar";
 import Chat, { type ChatIntent } from "./Chat";
@@ -234,11 +235,9 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKey);
   });
 
-  // A familiar saved while its Mac was offline opens later, so the list may already have it, newer.
   const created = (agent: Agent) => {
     setAgents((list) => withAgent(list, agent));
     openAgent(agent.id);
-    if (agent.setupPending) void api.listAgents().then(setAgents, () => {});
   };
 
   const imported = (id: string) =>
@@ -426,13 +425,17 @@ export default function App() {
                   <Show when={editing()} keyed>
                     {(opening) => (
                       <SidePanel label="Familiar settings" opener={settingsOpener} onClose={() => setEditing(0)}>
-                        <AgentForm
-                          agent={agent()}
-                          covens={covens()}
-                          onSaved={(saved) => updated(saved, opening)}
-                          onCancel={() => setEditing(0)}
-                          onDeleted={deleted}
-                        />
+                        <Show when={agent().home} fallback={
+                          <AgentForm
+                            agent={agent()}
+                            covens={covens()}
+                            onSaved={(saved) => updated(saved, opening)}
+                            onCancel={() => setEditing(0)}
+                            onDeleted={deleted}
+                          />
+                        }>
+                          <LinkedToolSettings agent={agent()} onClose={() => { if (editing() === opening) setEditing(0); }} />
+                        </Show>
                       </SidePanel>
                     )}
                   </Show>
@@ -445,7 +448,15 @@ export default function App() {
             <Match when={is("new")}>
               <div class="form-page" data-tauri-drag-region>
                 <Show when={summonCount()} keyed>
-                  {(_count) => <AgentForm covens={covens()} onSaved={created} onImported={imported} onCancel={agents().length ? () => setView("home") : undefined} />}
+                  {(_count) => (
+                    <AgentForm
+                      covens={covens()}
+                      onSaved={created}
+                      onImported={imported}
+                      onLinkMac={() => openSettings("links")}
+                      onCancel={agents().length ? () => setView("home") : undefined}
+                    />
+                  )}
                 </Show>
               </div>
             </Match>

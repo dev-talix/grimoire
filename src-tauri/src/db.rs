@@ -713,38 +713,42 @@ impl Db {
     }
 
     pub fn get_agent(&self, id: &str) -> Result<Option<Agent>, String> {
-        self.with(|c| {
-            c.prepare_cached(
-                "SELECT id, name, provider, model, workspace, access, session_id, created_at, avatar, effort, active_model, coven_id, host
-                 FROM agents WHERE id = ?1",
-            )?
-            .query_row(params![id], row_to_agent)
-            .optional()
-        })
+        self.with(|c| Self::get_agent_on(c, id))
+    }
+
+    pub(crate) fn get_agent_on(c: &Connection, id: &str) -> rusqlite::Result<Option<Agent>> {
+        c.prepare_cached(
+            "SELECT id, name, provider, model, workspace, access, session_id, created_at, avatar, effort, active_model, coven_id, host
+             FROM agents WHERE id = ?1",
+        )?
+        .query_row(params![id], row_to_agent)
+        .optional()
     }
 
     pub fn insert_agent(&self, agent: &Agent) -> Result<(), String> {
-        self.with(|c| {
-            c.execute(
-                "INSERT INTO agents (id, name, provider, model, workspace, access, session_id, created_at, avatar, effort, coven_id, host)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-                params![
-                    agent.id,
-                    agent.name,
-                    agent.provider.as_str(),
-                    agent.model,
-                    agent.workspace,
-                    agent.access.as_str(),
-                    agent.session_id,
-                    agent.created_at,
-                    agent.avatar.to_column(),
-                    agent.effort,
-                    agent.coven_id,
-                    agent.host
-                ],
-            )
-            .map(|_| ())
-        })
+        self.with(|c| Self::insert_agent_on(c, agent))
+    }
+
+    pub(crate) fn insert_agent_on(c: &Connection, agent: &Agent) -> rusqlite::Result<()> {
+        c.execute(
+            "INSERT INTO agents (id, name, provider, model, workspace, access, session_id, created_at, avatar, effort, coven_id, host)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            params![
+                agent.id,
+                agent.name,
+                agent.provider.as_str(),
+                agent.model,
+                agent.workspace,
+                agent.access.as_str(),
+                agent.session_id,
+                agent.created_at,
+                agent.avatar.to_column(),
+                agent.effort,
+                agent.coven_id,
+                agent.host
+            ],
+        )
+        .map(|_| ())
     }
 
     pub fn update_agent(&self, agent: &Agent) -> Result<(), String> {
@@ -757,20 +761,27 @@ impl Db {
     pub fn switch_provider(&self, agent: &Agent) -> Result<bool, String> {
         self.with(|c| {
             let tx = c.unchecked_transaction()?;
-            if tx.query_row("SELECT EXISTS(SELECT 1 FROM room_members WHERE agent_id = ?1 AND speaking = 1)", params![agent.id], |r| r.get(0))? {
+            if !Self::switch_provider_on(&tx, agent)? {
                 return Ok(false);
             }
-            save_settings(&tx, agent)?;
-            tx.execute(
-                "UPDATE agents SET provider = ?2, session_id = NULL, active_model = NULL WHERE id = ?1",
-                params![agent.id, agent.provider.as_str()],
-            )?;
-            tx.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)", params![switched_key(&agent.id), now_ms().to_string()])?;
-            tx.execute("UPDATE chats SET session_id = NULL WHERE agent_id = ?1", params![agent.id])?;
-            tx.execute("UPDATE room_members SET session_id = NULL, seen = 0 WHERE agent_id = ?1", params![agent.id])?;
             tx.commit()?;
             Ok(true)
         })
+    }
+
+    pub(crate) fn switch_provider_on(c: &Connection, agent: &Agent) -> rusqlite::Result<bool> {
+        if c.query_row("SELECT EXISTS(SELECT 1 FROM room_members WHERE agent_id = ?1 AND speaking = 1)", params![agent.id], |r| r.get(0))? {
+            return Ok(false);
+        }
+        save_settings(c, agent)?;
+        c.execute(
+            "UPDATE agents SET provider = ?2, session_id = NULL, active_model = NULL WHERE id = ?1",
+            params![agent.id, agent.provider.as_str()],
+        )?;
+        c.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)", params![switched_key(&agent.id), now_ms().to_string()])?;
+        c.execute("UPDATE chats SET session_id = NULL WHERE agent_id = ?1", params![agent.id])?;
+        c.execute("UPDATE room_members SET session_id = NULL, seen = 0 WHERE agent_id = ?1", params![agent.id])?;
+        Ok(true)
     }
 
     /// Adds the row that marks a switch in the familiar's current chat, for the person. Its text is the new
@@ -1058,7 +1069,7 @@ impl Db {
     }
 }
 
-fn save_settings(c: &Connection, agent: &Agent) -> rusqlite::Result<()> {
+pub(crate) fn save_settings(c: &Connection, agent: &Agent) -> rusqlite::Result<()> {
     c.execute(
         "UPDATE agents SET name = ?2, model = ?3, access = ?4, avatar = ?5, effort = ?6, coven_id = ?7 WHERE id = ?1",
         params![agent.id, agent.name, agent.model, agent.access.as_str(), agent.avatar.to_column(), agent.effort, agent.coven_id],

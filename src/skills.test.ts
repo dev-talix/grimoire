@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { enabledLabel, skillChanges, nameFrom, skillRowProblem, sourceLabel, templateSkills, validName, type Skill } from "./skills";
+import { enabledLabel, nameFrom, skillRowProblem, sourceLabel, templateSkills, validName, type Skill } from "./skills";
 
 const skill = (over: Partial<Skill>): Skill => ({
   name: "brief",
@@ -53,9 +53,4 @@ describe("templateSkills", () => {
     expect(skillRowProblem({ ...row, description: "x".repeat(1025) })).toContain("1024");
     expect(skillRowProblem({ ...row, body: "" })).toContain("instructions");
   });
-});
-
-test("saving familiar settings sends only the flipped switches", () => {
-  expect(skillChanges(["a", "b"], ["b", "c"])).toEqual({ on: ["c"], off: ["a"] });
-  expect(skillChanges(["a"], ["a"])).toEqual({ on: [], off: [] });
 });

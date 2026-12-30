@@ -43,7 +43,7 @@ impl App {
         }
     }
 
-    fn parse(id: &str) -> Option<App> {
+    pub(crate) fn parse(id: &str) -> Option<App> {
         App::ALL.into_iter().find(|a| a.id() == id)
     }
 
@@ -189,7 +189,7 @@ pub struct MacApp {
     on: bool,
 }
 
-fn rows_for(db: &Db, agent_id: Option<&str>) -> Result<Vec<MacApp>, String> {
+pub(crate) fn rows_for(db: &Db, agent_id: Option<&str>) -> Result<Vec<MacApp>, String> {
     let on = match agent_id {
         Some(id) => enabled(db, id)?,
         None => vec![],

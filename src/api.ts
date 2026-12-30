@@ -9,6 +9,7 @@ import type * as Transfer from "./transfer";
 import type * as Templates from "./templates";
 import type * as Connectors from "./connectors";
 import type * as Skills from "./skills";
+import type { ToolChanges, ToolOptions } from "./toolChoices";
 import type { Ledger } from "./ledgers";
 import type { Output } from "./outputs";
 import type { CheckInRun, CheckInSettings, CheckInStatus } from "./checkins";
@@ -101,11 +102,12 @@ export interface Agent {
   createdAt: number;
 }
 
-/** The linked Mac a familiar lives on. Only that Mac can change or delete it. */
+/** The linked Mac that owns the familiar and runs its tools. */
 export interface AgentHome {
   peerId: string;
   name: string;
   online: boolean;
+  ssh?: boolean;
 }
 
 /** This Mac's side of linking. */
@@ -637,6 +639,7 @@ export interface NewAgentInput {
   host?: string;
   /** A linked Mac to create it on. It then lives there, so host and workspace are left out. */
   peerId?: string;
+  tools?: ToolChanges;
 }
 
 export interface AgentChanges {
@@ -842,7 +845,7 @@ export const api = {
   listAgents: () => invoke<Agent[]>("list_agents"),
   busyAgents: () => invoke<string[]>("busy_agents"),
   createAgent: (input: NewAgentInput) => invoke<Agent>("create_agent", { input }),
-  updateAgent: (agentId: string, changes: AgentChanges) => invoke<Agent>("update_agent", { agentId, changes }),
+  updateAgent: (agentId: string, changes: AgentChanges, tools?: ToolChanges) => invoke<Agent>("update_agent", { agentId, changes, tools }),
   deleteAgent: (agentId: string) => invoke<void>("delete_agent", { agentId }),
   openWorkspace: (agentId: string) => invoke<void>("open_workspace", { agentId }),
   listMessages: (agentId: string, beforeId?: number) =>
@@ -1042,6 +1045,8 @@ export const api = {
   telegramStartPairing: () => invoke<TelegramCode>("telegram_start_pairing"),
   telegramUnpair: () => invoke<TelegramStatus>("telegram_unpair"),
   linkStatus: () => invoke<LinkStatus>("link_status"),
+  linkFamiliarTools: (peerId: string, agentId: string | null) => invoke<ToolOptions | null>("link_familiar_tools", { peerId, agentId }),
+  linkSetFamiliarTools: (agentId: string, changes: ToolChanges) => invoke<void>("link_set_familiar_tools", { agentId, changes }),
   linkStartPairing: () => invoke<PairingCode>("link_start_pairing"),
   linkPair: (address: string, code: string) => invoke<Peer>("link_pair", { address, code }),
   linkUnlink: (peerId: string) => invoke<void>("link_unlink", { peerId }),

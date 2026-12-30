@@ -258,7 +258,7 @@ export default function Chat(props: {
   onEdit: (opener: HTMLElement) => void;
   onMemory?: () => void;
   onAgentUpdated: (agent: Agent) => void;
-  /** After a familiar on a linked Mac is deleted there. Its settings stay on that Mac, so this is the only way here. */
+  /** After a familiar on a linked Mac is deleted there. */
   onDeleted?: (id: string) => void;
   compact?: { onClose: () => void; onOpenMain: () => void };
   intent?: ChatIntent | null;
@@ -267,7 +267,7 @@ export default function Chat(props: {
   const [draft, setDraft] = createSignal("");
   const [actionError, setActionError] = createSignal("");
   const [listening, setListening] = createSignal(false);
-  // A familiar on a linked Mac: chat and stop work here; its settings, chats, memory, and files stay on that Mac.
+  // Linked familiars expose tool switches here. Their files and memory stay on the home Mac.
   const remote = () => isRemote(props.agent);
   const local = () => isTextOnly(props.agent.provider);
   const acp = () => props.agent.provider === "acp";
@@ -779,7 +779,7 @@ export default function Chat(props: {
           <Show
             when={props.compact}
             fallback={
-              <Show when={!remote()}>
+              <Show when={!remote() || (!local() && !props.agent.home?.ssh)}>
                 <button class="icon-button" aria-label="Familiar settings" title="Familiar settings" onClick={(e) => props.onEdit(e.currentTarget)}>
                   <GearIcon />
                 </button>

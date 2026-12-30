@@ -1,7 +1,7 @@
 # Grimoire on Raspberry Pi
 
-**Design proposal.** The [interactive example](raspberry-pi.html) uses sample data. For the
-existing SSH option, see [Offload work to a Raspberry Pi](../README.md#offload-work-to-a-raspberry-pi).
+**Design proposal.** The [interactive example](raspberry-pi.html) uses sample data. For an
+existing SSH familiar, see [Offload work to a Raspberry Pi](../README.md#offload-work-to-a-raspberry-pi).
 
 Give a familiar its own computer. Ask Fern to research something on your phone, close the
 laptop, then come back to a short answer with sources. The Pi runs the provider CLI, browser
