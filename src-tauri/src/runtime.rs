@@ -732,7 +732,7 @@ impl Runtime {
         self.claude.forget(key);
     }
 
-    /// Reloads a local CLI familiar's cached tool list when a project, chief or computer permission changed.
+    /// Reloads a familiar's cached tool list when its permissions change.
     async fn sync_tools(&self, agent: &Agent) {
         if agent.host.is_some() || agent.provider.text_only() {
             return;

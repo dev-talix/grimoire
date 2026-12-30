@@ -55,7 +55,10 @@ pub(crate) fn session_signature(db: &Db, agent_id: &str) -> String {
     };
     let computer = crate::computer::enabled(db, agent_id).unwrap_or(false);
     let projects = crate::projects::is_member(db, agent_id);
-    format!("{computer}|{projects}|{role}")
+    let apps = crate::mac_apps::enabled(db, agent_id).unwrap_or_default();
+    let sources = crate::mailbox::enabled(db, agent_id);
+    let connectors = crate::connectors::servers_in(db, agent_id).unwrap_or_default();
+    format!("{computer}|{projects}|{role}|{apps:?}|{sources:?}|{connectors:?}")
 }
 
 fn main_chat(db: &Db, agent_id: &str) -> bool {
